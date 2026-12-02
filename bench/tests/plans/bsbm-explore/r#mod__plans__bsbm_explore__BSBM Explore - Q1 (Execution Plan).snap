@@ -4,8 +4,8 @@ expression: "&string"
 ---
 ProjectionExec: expr=[first_value(product) ORDER BY [AS_SORTABLE_BYTES(ENC_TF(label)) ASC NULLS FIRST, product ASC NULLS FIRST]@2 as product, first_value(label) ORDER BY [AS_SORTABLE_BYTES(ENC_TF(label)) ASC NULLS FIRST, product ASC NULLS FIRST]@3 as label]
   SortExec: TopK(fetch=10), expr=[AS_SORTABLE_BYTES(ENC_TF(label))@0 ASC, product@1 ASC], preserve_partitioning=[false]
-    AggregateExec: mode=Single, gby=[__common_expr_1@0 as AS_SORTABLE_BYTES(ENC_TF(label)), product@1 as product], aggr=[first_value(product) ORDER BY [__common_expr_1 AS AS_SORTABLE_BYTES(ENC_TF(label)) ASC NULLS FIRST, product ASC NULLS FIRST] as first_value(product) ORDER BY [AS_SORTABLE_BYTES(ENC_TF(label)) ASC NULLS FIRST, product ASC NULLS FIRST], first_value(label) ORDER BY [__common_expr_1 AS AS_SORTABLE_BYTES(ENC_TF(label)) ASC NULLS FIRST, product ASC NULLS FIRST] as first_value(label) ORDER BY [AS_SORTABLE_BYTES(ENC_TF(label)) ASC NULLS FIRST, product ASC NULLS FIRST]]
-      ProjectionExec: expr=[AS_SORTABLE_BYTES(ENC_TF(label@2)) as __common_expr_1, product@0 as product, label@2 as label]
+    AggregateExec: mode=Single, gby=[AS_SORTABLE_BYTES(ENC_TF(label@1)) as AS_SORTABLE_BYTES(ENC_TF(label)), product@0 as product], aggr=[first_value(product) ORDER BY [AS_SORTABLE_BYTES(ENC_TF(label)) ASC NULLS FIRST, product ASC NULLS FIRST], first_value(label) ORDER BY [AS_SORTABLE_BYTES(ENC_TF(label)) ASC NULLS FIRST, product ASC NULLS FIRST]]
+      ProjectionExec: expr=[product@0 as product, label@2 as label]
         DecodeObjectIdsExec: projections=[decode(product) as product, value1, decode(label) as label]
           FilterExec: EBV(GT(ENC_TF(value1@1), 5:4:136))
             DecodeObjectIdsExec: projections=[product, decode(value1) as value1, label]

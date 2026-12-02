@@ -1,105 +1,248 @@
 use crate::sparql::OptimizationLevel;
 use datafusion::optimizer::decorrelate_predicate_subquery::DecorrelatePredicateSubquery;
+use datafusion::optimizer::eliminate_cross_join::EliminateCrossJoin;
+use datafusion::optimizer::eliminate_filter::EliminateFilter;
+use datafusion::optimizer::eliminate_group_by_constant::EliminateGroupByConstant;
+use datafusion::optimizer::eliminate_join::EliminateJoin;
 use datafusion::optimizer::eliminate_limit::EliminateLimit;
+use datafusion::optimizer::extract_equijoin_predicate::ExtractEquijoinPredicate;
+use datafusion::optimizer::optimize_projections::OptimizeProjections;
+use datafusion::optimizer::optimize_unions::OptimizeUnions;
+use datafusion::optimizer::propagate_empty_relation::PropagateEmptyRelation;
+use datafusion::optimizer::push_down_filter::PushDownFilter;
+use datafusion::optimizer::push_down_limit::PushDownLimit;
 use datafusion::optimizer::replace_distinct_aggregate::ReplaceDistinctWithAggregate;
 use datafusion::optimizer::scalar_subquery_to_join::ScalarSubqueryToJoin;
+use datafusion::optimizer::simplify_expressions::SimplifyExpressions;
 use datafusion::optimizer::{Optimizer, OptimizerRule};
 use datafusion::physical_optimizer::PhysicalOptimizerRule;
+use datafusion::physical_optimizer::aggregate_statistics::AggregateStatistics;
+use datafusion::physical_optimizer::combine_partial_final_agg::CombinePartialFinalAggregate;
+use datafusion::physical_optimizer::ensure_coop::EnsureCooperative;
+use datafusion::physical_optimizer::ensure_requirements::EnsureRequirements;
+use datafusion::physical_optimizer::filter_pushdown::FilterPushdown;
+use datafusion::physical_optimizer::join_selection::JoinSelection;
+use datafusion::physical_optimizer::limit_pushdown::LimitPushdown;
+use datafusion::physical_optimizer::limited_distinct_aggregation::LimitedDistinctAggregation;
 use datafusion::physical_optimizer::optimizer::PhysicalOptimizer;
+use datafusion::physical_optimizer::output_requirements::OutputRequirements;
+use datafusion::physical_optimizer::projection_pushdown::ProjectionPushdown;
+use datafusion::physical_optimizer::pushdown_sort::PushdownSort;
+use datafusion::physical_optimizer::sanity_checker::SanityCheckPlan;
+use datafusion::physical_optimizer::update_aggr_exprs::OptimizeAggregateOrder;
 use rdf_fusion_extensions::RdfFusionContextView;
 use rdf_fusion_logical::bgp::BgpPushdownRule;
 use rdf_fusion_logical::expr::SimplifySparqlExpressionsRule;
 use rdf_fusion_logical::lowering::RdfFusionLoweringRule;
 use std::sync::Arc;
 
+type OptimizerRuleRef = Arc<dyn OptimizerRule + Send + Sync>;
+type PhysicalOptimizerRuleRef = Arc<dyn PhysicalOptimizerRule + Send + Sync>;
+
 /// Creates a list of optimizer rules based on the given `optimization_level`.
+///
+/// All levels start with the rules that lower the SPARQL-specific logical plan nodes into
+/// DataFusion nodes. The levels differ in the DataFusion optimizer rules that run afterward:
+///
+/// - [`OptimizationLevel::None`] only runs the rules that are necessary for executing a query.
+/// - [`OptimizationLevel::Default`] runs the subset of DataFusion's rules that changes plans
+///   created for SPARQL queries.
+/// - [`OptimizationLevel::Full`] runs all of DataFusion's rules ([`Optimizer::new`]).
 pub fn create_optimizer_rules(
     context: RdfFusionContextView,
     optimization_level: OptimizationLevel,
-) -> Vec<Arc<dyn OptimizerRule + Send + Sync>> {
-    let lowering_rules: Vec<Arc<dyn OptimizerRule + Send + Sync>> = vec![
+) -> Vec<OptimizerRuleRef> {
+    let simplify_sparql_expressions = || -> OptimizerRuleRef {
+        Arc::new(SimplifySparqlExpressionsRule::new(
+            context.encodings().clone(),
+            Arc::clone(context.functions()),
+        ))
+    };
+
+    let mut rules: Vec<OptimizerRuleRef> = vec![
         Arc::new(RdfFusionLoweringRule::new(context.clone())),
         Arc::new(BgpPushdownRule),
     ];
 
     match optimization_level {
         OptimizationLevel::None => {
-            let mut rules = Vec::new();
-            rules.extend(lowering_rules);
             rules.extend(create_essential_datafusion_optimizers());
-            rules
         }
         OptimizationLevel::Default => {
-            let mut rules: Vec<Arc<dyn OptimizerRule + Send + Sync>> = Vec::new();
-
-            rules.extend(lowering_rules);
-            rules.push(Arc::new(SimplifySparqlExpressionsRule::new(
-                context.encodings().clone(),
-                Arc::clone(context.functions()),
-            )));
-
-            // DataFusion Optimizers
-            // TODO: Replace with a good subset
-            rules.extend(create_essential_datafusion_optimizers());
-
-            rules.push(Arc::new(SimplifySparqlExpressionsRule::new(
-                context.encodings().clone(),
-                Arc::clone(context.functions()),
-            )));
-            rules
+            rules.push(simplify_sparql_expressions());
+            rules.extend(create_default_datafusion_optimizers());
+            rules.push(simplify_sparql_expressions());
         }
         OptimizationLevel::Full => {
-            let mut rules: Vec<Arc<dyn OptimizerRule + Send + Sync>> = Vec::new();
-
-            rules.extend(lowering_rules);
-            rules.push(Arc::new(SimplifySparqlExpressionsRule::new(
-                context.encodings().clone(),
-                Arc::clone(context.functions()),
-            )));
-
-            rules.extend(Optimizer::default().rules);
-
-            rules.push(Arc::new(SimplifySparqlExpressionsRule::new(
-                context.encodings().clone(),
-                Arc::clone(context.functions()),
-            )));
-            rules
+            rules.push(simplify_sparql_expressions());
+            rules.extend(Optimizer::new().rules);
+            rules.push(simplify_sparql_expressions());
         }
     }
+
+    rules
 }
 
-fn create_essential_datafusion_optimizers() -> Vec<Arc<dyn OptimizerRule + Send + Sync>> {
+/// The DataFusion optimizer rules that are necessary for executing the plans created for SPARQL
+/// queries.
+fn create_essential_datafusion_optimizers() -> Vec<OptimizerRuleRef> {
     vec![
+        Arc::new(SimplifyExpressions::new()),
         Arc::new(ReplaceDistinctWithAggregate::new()),
         Arc::new(DecorrelatePredicateSubquery::new()),
-        Arc::new(EliminateLimit::new()),
         Arc::new(ScalarSubqueryToJoin::new()),
+        Arc::new(EliminateLimit::new()),
+    ]
+}
+
+/// The DataFusion optimizer rules that are used by [`OptimizationLevel::Default`].
+///
+/// The list is DataFusion's default list ([`Optimizer::new`]) in the same order, without the
+/// rules that never change the plans created for SPARQL queries or that do not pay off for them.
+/// Each rule has a fixed cost, as it traverses the entire plan in each optimizer pass.
+fn create_default_datafusion_optimizers() -> Vec<OptimizerRuleRef> {
+    vec![
+        Arc::new(OptimizeUnions::new()),
+        Arc::new(SimplifyExpressions::new()),
+        Arc::new(ReplaceDistinctWithAggregate::new()),
+        Arc::new(EliminateJoin::new()),
+        Arc::new(DecorrelatePredicateSubquery::new()),
+        Arc::new(ScalarSubqueryToJoin::new()),
+        Arc::new(ExtractEquijoinPredicate::new()),
+        Arc::new(EliminateFilter::new()),
+        Arc::new(EliminateCrossJoin::new()),
+        Arc::new(EliminateLimit::new()),
+        Arc::new(PropagateEmptyRelation::new()),
+        // Filters can't be pushed down past Limits, we should do PushDownFilter after PushDownLimit
+        Arc::new(PushDownLimit::new()),
+        Arc::new(PushDownFilter::new()),
+        Arc::new(EliminateGroupByConstant::new()),
+        Arc::new(OptimizeProjections::new()),
     ]
 }
 
 /// Creates a list of physical optimizer rules based on the given `optimization_level`.
 ///
-/// The list is DataFusion's default list ([`PhysicalOptimizer::new`]) without the rules that never
-/// apply to the plans created for SPARQL queries (e.g., rules for window functions) and the final
-/// sanity check. Running a rule has a fixed cost, which is significant for small queries.
+/// All lists are subsets of DataFusion's default list ([`PhysicalOptimizer::new`]) in the same
+/// order.
+///
+/// - [`OptimizationLevel::None`] only runs the rules that are necessary for executing a query and
+///   the sanity check.
+/// - [`OptimizationLevel::Default`] runs the subset of DataFusion's rules that can apply to the
+///   plans created for SPARQL queries.
+/// - [`OptimizationLevel::Full`] runs all of DataFusion's rules ([`PhysicalOptimizer::new`]).
 pub fn create_pyhsical_optimizer_rules(
-    _optimization_level: OptimizationLevel,
-) -> Vec<Arc<dyn PhysicalOptimizerRule + Send + Sync>> {
-    PhysicalOptimizer::new()
-        .rules
-        .into_iter()
-        .filter(|rule| !REMOVED_PHYSICAL_OPTIMIZER_RULES.contains(&rule.name()))
-        .collect()
+    optimization_level: OptimizationLevel,
+) -> Vec<PhysicalOptimizerRuleRef> {
+    match optimization_level {
+        OptimizationLevel::None => create_essential_physical_optimizers(),
+        OptimizationLevel::Default => create_default_physical_optimizers(),
+        OptimizationLevel::Full => PhysicalOptimizer::new().rules,
+    }
 }
 
-/// The names of the physical optimizer rules that are removed from DataFusion's default list.
+/// The physical optimizer rules that are necessary for executing a query.
+///
+/// - [`OutputRequirements`] (added and removed again) preserves the ordering and distribution of
+///   the query's result (e.g., for `ORDER BY`).
+/// - [`JoinSelection`] resolves the partition mode of hash joins. Hash joins in the `Auto` mode
+///   cannot be executed.
+/// - [`EnsureRequirements`] inserts the repartitioning and sorting that operators require (e.g.,
+///   hash partitioning for a partitioned aggregation).
+/// - [`EnsureCooperative`] makes long-running operators yield to the runtime, such that queries can
+///   be cancelled.
+/// - [`SanityCheckPlan`] does not change the plan but rejects plans that violate the ordering or
+///   distribution requirements of their operators (see [`create_default_physical_optimizers`]).
+fn create_essential_physical_optimizers() -> Vec<PhysicalOptimizerRuleRef> {
+    vec![
+        Arc::new(OutputRequirements::new_add_mode()),
+        Arc::new(JoinSelection::new()),
+        Arc::new(EnsureRequirements::new()),
+        Arc::new(OutputRequirements::new_remove_mode()),
+        Arc::new(EnsureCooperative::new()),
+        Arc::new(SanityCheckPlan::new()),
+    ]
+}
+
+/// The physical optimizer rules that are used by [`OptimizationLevel::Default`].
+///
+/// The list is DataFusion's default list ([`PhysicalOptimizer::new`]) in the same order, without
+/// the rules that cannot apply to the plans created for SPARQL queries. Running a rule has a fixed
+/// cost, which is significant for small queries:
 ///
 /// - SPARQL queries do not produce window functions (`WindowTopN`, `LimitPushPastWindows`).
 /// - `HashJoinBuffering` is a no-op unless `hash_join_buffering_capacity` is configured.
-/// - `SanityCheckPlan` only validates the plan.
-const REMOVED_PHYSICAL_OPTIMIZER_RULES: &[&str] = &[
-    "WindowTopN",
-    "LimitPushPastWindows",
-    "HashJoinBuffering",
-    "SanityCheckPlan",
-];
+/// - `TopKAggregation` (`LimitAggregation`) and `TopKRepartition` require a sort on a plain
+///   column. SPARQL's `ORDER BY` always sorts by an expression that computes a sortable encoding
+///   of the terms.
+///
+/// [`SanityCheckPlan`] is kept, although it only validates the plan. It turns bugs in the planning
+/// (e.g., in custom operators that misreport their requirements) into errors instead of silently
+/// wrong results. For example, a partitioned aggregation without the required hash partitioning
+/// returns duplicate groups. The check is cheap (tens of microseconds for BSBM queries).
+///
+/// Rules that did not change the plans of the evaluated queries (BSBM, W3C test suite) but
+/// can apply to SPARQL queries are kept. For example, [`LimitPushdown`] and [`PushdownSort`] apply
+/// to the Parquet quad scans, which support limits and sort orders.
+fn create_default_physical_optimizers() -> Vec<PhysicalOptimizerRuleRef> {
+    vec![
+        Arc::new(OutputRequirements::new_add_mode()),
+        Arc::new(AggregateStatistics::new()),
+        Arc::new(JoinSelection::new()),
+        Arc::new(LimitedDistinctAggregation::new()),
+        Arc::new(FilterPushdown::new()),
+        Arc::new(EnsureRequirements::new()),
+        Arc::new(CombinePartialFinalAggregate::new()),
+        Arc::new(OptimizeAggregateOrder::new()),
+        Arc::new(ProjectionPushdown::new()),
+        Arc::new(OutputRequirements::new_remove_mode()),
+        Arc::new(LimitPushdown::new()),
+        Arc::new(ProjectionPushdown::new()),
+        Arc::new(PushdownSort::new()),
+        Arc::new(EnsureCooperative::new()),
+        Arc::new(FilterPushdown::new_post_optimization()),
+        Arc::new(SanityCheckPlan::new()),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn is_ordered_subsequence(needle: &[&str], haystack: &[&str]) -> bool {
+        let mut haystack_iter = haystack.iter();
+        needle
+            .iter()
+            .all(|item| haystack_iter.any(|candidate| candidate == item))
+    }
+
+    #[test]
+    fn logical_optimizer_levels_are_ordered_subsets() {
+        let none = create_essential_datafusion_optimizers();
+        let default = create_default_datafusion_optimizers();
+        let full = Optimizer::new().rules;
+
+        let none_names = none.iter().map(|rule| rule.name()).collect::<Vec<_>>();
+        let default_names = default.iter().map(|rule| rule.name()).collect::<Vec<_>>();
+        let full_names = full.iter().map(|rule| rule.name()).collect::<Vec<_>>();
+
+        assert!(is_ordered_subsequence(&none_names, &default_names));
+        assert!(is_ordered_subsequence(&default_names, &full_names));
+        assert!(none.len() < default.len() && default.len() < full.len());
+    }
+
+    #[test]
+    fn physical_optimizer_levels_are_ordered_subsets() {
+        let none = create_pyhsical_optimizer_rules(OptimizationLevel::None);
+        let default = create_pyhsical_optimizer_rules(OptimizationLevel::Default);
+        let full = create_pyhsical_optimizer_rules(OptimizationLevel::Full);
+
+        let none_names = none.iter().map(|rule| rule.name()).collect::<Vec<_>>();
+        let default_names = default.iter().map(|rule| rule.name()).collect::<Vec<_>>();
+        let full_names = full.iter().map(|rule| rule.name()).collect::<Vec<_>>();
+
+        assert!(is_ordered_subsequence(&none_names, &default_names));
+        assert!(is_ordered_subsequence(&default_names, &full_names));
+        assert!(none.len() < default.len() && default.len() < full.len());
+    }
+}

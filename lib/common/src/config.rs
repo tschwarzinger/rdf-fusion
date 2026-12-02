@@ -53,18 +53,18 @@ impl Default for ExecutionOptions {
 
 /// Defines how many optimizations the query optimizer should apply.
 ///
-/// Currently, the default value is [OptimizationLevel::Full], as we are still searching for a
-/// subset that performs well on many queries. Once this subset has been identified, the default
-/// value will be [OptimizationLevel::Default].
+/// The level can be set with the `rdf_fusion.execution.optimization_level` config key or the
+/// `RDF_FUSION_EXECUTION_OPTIMIZATION_LEVEL` environment variable (`none`, `default`, or `full`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum OptimizationLevel {
     /// No optimizations, except rewrites that are necessary for a working query.
     None,
-    /// A balanced default optimization level. Suitable for simple queries or those handling modest
-    /// data volumes.
-    Default,
-    /// Runs all optimizations. Ideal for complex queries or those processing large datasets.
+    /// Runs the subset of DataFusion's optimizations that is useful for SPARQL queries. Rules that
+    /// never apply to the plans created for SPARQL queries or that do not pay off are skipped,
+    /// as each rule adds to the planning time.
     #[default]
+    Default,
+    /// Runs all of DataFusion's optimizations.
     Full,
 }
 
@@ -599,6 +599,18 @@ mod tests {
     }
 
     #[test]
+    fn test_config_from_env_optimization_level() {
+        unsafe {
+            std::env::set_var("RDF_FUSION_EXECUTION_OPTIMIZATION_LEVEL", "full");
+        }
+        let config = RdfFusionOptions::from_env().unwrap();
+        unsafe {
+            std::env::remove_var("RDF_FUSION_EXECUTION_OPTIMIZATION_LEVEL");
+        }
+        assert_eq!(config.execution.optimization_level, OptimizationLevel::Full);
+    }
+
+    #[test]
     fn test_env_mappings() {
         let mappings = RdfFusionOptions::env_mappings();
         assert_eq!(mappings.len(), 19);
@@ -688,7 +700,10 @@ mod tests {
     #[test]
     fn test_set_optimization_level() {
         let mut config = RdfFusionOptions::default();
-        assert_eq!(config.execution.optimization_level, OptimizationLevel::Full);
+        assert_eq!(
+            config.execution.optimization_level,
+            OptimizationLevel::Default
+        );
         config
             .set("rdf_fusion.execution.optimization_level", "None")
             .unwrap();

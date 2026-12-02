@@ -4,10 +4,10 @@ expression: "&explanation.optimized_logical_plan.to_string()"
 ---
 Projection: reviewer AS reviewer, ENC_PT(reviewerAvgScore) AS reviewerAvgScore
   DecodeObjectIds: columns=[reviewer]
-    Projection: reviewer, __common_expr_2 AS reviewerAvgScore
-      Filter: EBV(GT(__common_expr_2, MUL(<uuid>, Union 5:2:1.500000000000000000)))
-        Aggregate: groupBy=[[reviewer AS reviewer]], aggr=[[AVG(__common_expr_1) AS __common_expr_2, MIN(avgScore) AS <uuid>]]
-          Projection: xsd:float(ENC_TF(score)) AS __common_expr_1, avgScore, reviewer
+    Projection: reviewer, reviewerAvgScore
+      Filter: EBV(GT(<uuid>, MUL(<uuid>, Union 5:2:1.500000000000000000)))
+        Aggregate: groupBy=[[reviewer AS reviewer]], aggr=[[AVG(xsd:float(ENC_TF(score))) AS <uuid>, MIN(avgScore) AS <uuid>, AVG(xsd:float(ENC_TF(score))) AS reviewerAvgScore]]
+          Projection: avgScore, reviewer, score
             DecodeObjectIds: columns=[score]
               Projection: lhs.avgScore AS avgScore, lhs.product AS product, lhs.review AS review, lhs.reviewer AS reviewer, rhs.score AS score
                 Inner Join: lhs.review = rhs.review

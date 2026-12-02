@@ -21,6 +21,7 @@ mod bgp;
 mod exists;
 mod memory;
 mod minus;
+mod optimization_level;
 
 /// Encapsulates all setup and data manipulation via the public `Store` API.
 pub struct StoreTestContext {
