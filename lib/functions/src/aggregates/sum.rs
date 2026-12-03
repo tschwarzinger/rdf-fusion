@@ -184,7 +184,7 @@ impl SparqlSumGroupsAccumulator {
 
         let arr = self.encoding.try_new_array(Arc::clone(&values[0]))?;
 
-        let null_type_id = self.encoding.null_type_id();
+        let null_type_id = self.encoding.null_family_type_id();
         let numeric_type_id = self
             .encoding
             .find_typed_family_type_id(TypedFamilyId::Numeric)

@@ -7,7 +7,7 @@ use datafusion::arrow::error::ArrowError;
 use rdf_fusion_common::{AResult, NamedNode};
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
-use std::fmt::Debug;
+use std::fmt::{Debug, Display};
 use std::hash::Hash;
 use std::marker::PhantomData;
 
@@ -159,6 +159,19 @@ impl TypeClaim {
     /// Returns whether this claim is for a literal.
     pub fn is_literal(&self) -> bool {
         matches!(self, TypeClaim::Literal(_) | TypeClaim::UnknownLiterals)
+    }
+}
+
+impl Display for TypeClaim {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let str = match self {
+            Self::Iri => "iri".to_string(),
+            Self::BlankNode => "blank_node".to_string(),
+            Self::Literal(btree_set) => format!("literal:\n\t{btree_set:#?}"),
+            Self::UnknownLiterals => "unknown_literals".to_string(),
+            Self::Null => "null".to_string(),
+        };
+        f.write_str(str.as_str())
     }
 }
 

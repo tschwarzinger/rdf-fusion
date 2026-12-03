@@ -4945,6 +4945,7 @@ dependencies = [
  "criterion",
  "datafusion",
  "foldhash 0.2.0",
+ "indexmap",
  "insta",
  "rdf-fusion-common",
  "thiserror 2.0.21",
