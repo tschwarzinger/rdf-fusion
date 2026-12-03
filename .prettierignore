@@ -4,3 +4,4 @@ node_modules/
 .idea/
 misc/pages/public/
 misc/pages/static/generated
+misc/pages/test-results

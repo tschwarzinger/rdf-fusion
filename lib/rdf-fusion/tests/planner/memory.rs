@@ -14,8 +14,8 @@ async fn test_memory_patterns_with_equal_estimates_are_joined_in_query_order() {
 
     let query =
         format!("SELECT * WHERE {{ ?s <{P3}> ?a . ?s <{P2}> ?b . ?s <{P1}> ?c }}");
-    assert_join_order(&ctx, &query, &[P3, P2, P1]).await;
-    assert_eq!(ctx.count_solutions(&query).await, 2);
+    ctx.assert_join_order(&query, &[P3, P2, P1]).await;
+    ctx.assert_solution_count(&query, 2).await;
 }
 
 /// Patterns with more bound components are joined first.
@@ -26,8 +26,8 @@ async fn test_memory_patterns_with_bound_object_are_joined_first() {
     let object = quad(0, P3).object.to_string();
     let query =
         format!("SELECT * WHERE {{ ?s <{P1}> ?a . ?s <{P3}> {object} . ?s <{P2}> ?b }}");
-    assert_join_order(&ctx, &query, &[P3, P1, P2]).await;
-    assert_eq!(ctx.count_solutions(&query).await, 1);
+    ctx.assert_join_order(&query, &[P3, P1, P2]).await;
+    ctx.assert_solution_count(&query, 1).await;
 }
 
 /// Creates an in-memory store in which [`P1`] has the fewest and [`P3`] the most matches.
@@ -60,21 +60,4 @@ fn quad(i: usize, predicate: &str) -> Quad {
         NamedNode::new_unchecked(format!("http://example.org/object/{i}")),
         GraphName::DefaultGraph,
     )
-}
-
-/// Asserts that the scans of the `predicates` appear in this order in the physical plan of
-/// `query`.
-async fn assert_join_order(ctx: &StoreTestContext, query: &str, predicates: &[&str]) {
-    let (_, plan) = ctx.get_query_plans(query).await;
-    let positions = predicates
-        .iter()
-        .map(|predicate| {
-            plan.find(&format!("<{predicate}>"))
-                .unwrap_or_else(|| panic!("{predicate} not in plan:\n{plan}"))
-        })
-        .collect::<Vec<_>>();
-    assert!(
-        positions.is_sorted(),
-        "Expected join order {predicates:?} in plan:\n{plan}"
-    );
 }

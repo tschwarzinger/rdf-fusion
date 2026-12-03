@@ -98,7 +98,17 @@ impl AggregateUDFImpl for SparqlCount {
     }
 
     fn value_from_stats(&self, statistics_args: &StatisticsArgs) -> Option<ScalarValue> {
-        self.inner.inner().value_from_stats(statistics_args)
+        let ScalarValue::Int64(Some(count_val)) =
+            self.inner.inner().value_from_stats(statistics_args)?
+        else {
+            return None;
+        };
+
+        let count = NumericFamilyArray::new_integer_scalar(count_val);
+        self.encoding
+            .create_scalar_from_family::<NumericFamily>(count.to_scalar_value())
+            .ok()
+            .map(EncodingScalar::into_scalar_value)
     }
 
     fn default_value(&self, _data_type: &DataType) -> DFResult<ScalarValue> {

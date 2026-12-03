@@ -20,6 +20,7 @@ use rdf_fusion_common::{RdfSortOrder, Variable};
 use rdf_fusion_encoding::object_id::ObjectIdEncoding;
 use rdf_fusion_encoding::plain_term::PLAIN_TERM_ENCODING;
 use rdf_fusion_encoding::{EncodingName, TermEncoding};
+use rdf_fusion_extensions::functions::BuiltinName;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -728,11 +729,16 @@ fn create_decoded_schema(
     }
 }
 
-/// Collects the columns referenced in `expr`.
+/// Collects the columns referenced in `expr` that require decoding from object IDs.
 ///
 /// Columns that are only referenced within an `EXISTS` subquery are only collected if the subquery
 /// expects them to be decoded (i.e., the outer reference is not of the `object_id_type`). This
 /// allows evaluating `EXISTS` subqueries directly on object ids.
+///
+/// Similarly, direct column arguments of `COUNT` (e.g., `COUNT(?x)` and `COUNT(DISTINCT ?x)`) are
+/// not collected because `COUNT` only depends on nullness and term equality, both of which are
+/// preserved by object IDs. Complex expressions inside `COUNT` (e.g., `COUNT(STR(?x))`) still
+/// collect their referenced columns.
 fn collect_referenced_columns(
     expr: &Expr,
     object_id_type: &DataType,
@@ -745,6 +751,25 @@ fn collect_referenced_columns(
             }
             Expr::OuterReferenceColumn(_, c) => {
                 columns.insert(c.clone());
+            }
+            Expr::AggregateFunction(agg)
+                if matches!(
+                    BuiltinName::try_from(agg.func.name()),
+                    Ok(BuiltinName::Count)
+                ) =>
+            {
+                for arg in &agg.params.args {
+                    if !matches!(arg, Expr::Column(_)) {
+                        collect_referenced_columns(arg, object_id_type, columns)?;
+                    }
+                }
+                if let Some(filter) = &agg.params.filter {
+                    collect_referenced_columns(filter, object_id_type, columns)?;
+                }
+                for sort_expr in &agg.params.order_by {
+                    collect_referenced_columns(&sort_expr.expr, object_id_type, columns)?;
+                }
+                return Ok(TreeNodeRecursion::Jump);
             }
             Expr::Exists(exists) => {
                 for outer_ref in &exists.subquery.outer_ref_columns {

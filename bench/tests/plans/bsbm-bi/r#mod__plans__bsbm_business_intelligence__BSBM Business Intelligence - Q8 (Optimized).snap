@@ -10,8 +10,8 @@ Projection: vendor, ENC_PT(cheapExpensiveRatio) AS cheapExpensiveRatio
           SubqueryAlias: lhs
             Aggregate: groupBy=[[vendor AS vendor]], aggr=[[COUNT(offer) AS belowAvg]]
               Projection: offer, vendor
-                DecodeObjectIds: columns=[offer]
-                  Filter: EBV(LT(xsd:float(xsd:string(ENC_TF(price))), avgPrice))
+                Filter: EBV(LT(xsd:float(xsd:string(ENC_TF(price))), avgPrice))
+                  Projection: offer, vendor, price, avgPrice
                     DecodeObjectIds: columns=[price]
                       Projection: lhs.product AS product, lhs.offer AS offer, lhs.vendor AS vendor, lhs.price AS price, rhs.avgPrice AS avgPrice
                         Inner Join: lhs.product = rhs.product
@@ -30,7 +30,7 @@ Projection: vendor, ENC_PT(cheapExpensiveRatio) AS cheapExpensiveRatio
                                 QuadPattern: triple_pattern=[?offer <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/price> ?price]
           SubqueryAlias: rhs
             Aggregate: groupBy=[[vendor AS vendor]], aggr=[[COUNT(offer) AS offerCount]]
-              BasicGraphPattern: projection=[offer, vendor], columns_to_decode=[offer], 
+              BasicGraphPattern: projection=[offer, vendor], 
                 QuadPattern: triple_pattern=[?product <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/instances/ProductType4>]
                 QuadPattern: triple_pattern=[?offer <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/product> ?product]
                 QuadPattern: triple_pattern=[?offer <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/vendor> ?vendor]

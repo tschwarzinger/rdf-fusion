@@ -1,6 +1,7 @@
 #![cfg(test)]
 #![allow(clippy::panic_in_result_fn)]
 
+use crate::common::StoreTestContext;
 use crate::store::create_store_for_result;
 use deltalake::arrow::util::pretty::pretty_format_batches;
 use futures::StreamExt;
@@ -80,17 +81,12 @@ fn quads(graph_name: impl Into<GraphNameRef<'static>>) -> Vec<QuadRef<'static>> 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn test_load_graph() -> Result<(), Box<dyn Error>> {
-    let store = Store::new_in_memory();
-    store
-        .load_from_reader(
-            File::open("../../examples/data/paris.ttl").await.unwrap(),
-            RdfFileScanOptions::with_format(RdfFormat::Turtle),
-        )
-        .await?;
+    let ctx = StoreTestContext::new_in_memory();
+    ctx.load_ttl("../../examples/data/paris.ttl").await;
     for q in quads(GraphNameRef::DefaultGraph) {
-        assert!(store.contains(q).await?);
+        assert!(ctx.store.contains(q).await?);
     }
-    store.validate().await?;
+    ctx.store.validate().await?;
     Ok(())
 }
 
@@ -212,17 +208,9 @@ async fn test_dump_graph_with_no_quad_in_graph() -> Result<(), Box<dyn Error>> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn test_query_empty_store() -> Result<(), Box<dyn Error>> {
-    let store = Store::new_in_memory();
-    let QueryResults::Solutions(result) =
-        store.query("SELECT ?s WHERE { ?s ?p ?o }").await?
-    else {
-        panic!("Wrong query result failed");
-    };
-
-    let stream = result.into_record_batch_stream()?;
-    let collected = stream.collect::<Vec<_>>().await;
-    assert_eq!(collected.len(), 0);
-
+    let ctx = StoreTestContext::new_in_memory();
+    ctx.assert_solution_count("SELECT ?s WHERE { ?s ?p ?o }", 0)
+        .await;
     Ok(())
 }
 
@@ -267,16 +255,16 @@ async fn test_construct_with_duplicate_triples() -> Result<(), Box<dyn Error>> {
 
 #[tokio::test]
 async fn query_with_string_encoding_option() -> Result<(), Box<dyn Error>> {
-    let store = Store::new_in_memory();
-    let ex = NamedNode::new_unchecked("http://example.com");
-    let quad = Quad::new(ex.clone(), ex.clone(), ex.clone(), GraphName::DefaultGraph);
-    store.insert(&quad).await?;
+    let ctx = StoreTestContext::new_in_memory();
+    ctx.load_ttl_str("<http://example.com> <http://example.com> <http://example.com> .")
+        .await;
 
     let options = QueryOptions {
         output_encoding_name: Some(EncodingName::String),
         ..Default::default()
     };
-    let (results, _) = store
+    let (results, _) = ctx
+        .store
         .explain_query_opt("SELECT ?s WHERE { ?s ?p ?o }", options)
         .await?;
 
@@ -306,13 +294,13 @@ async fn test_limit_is_not_pushed_into_join_inputs() -> Result<(), Box<dyn Error
     // Uses the Delta Lake storage so that a limit pushed into its scans is detected as well.
     let storage =
         DeltaQuadsStorage::new_in_memory(QuadStorageEncodingName::ObjectId, vec![]).await;
-    let store = Store::with_storage(Arc::new(storage));
+    let ctx = StoreTestContext::from_store(Store::with_storage(Arc::new(storage)));
     let p1 = NamedNode::new_unchecked("http://example.com/p1");
     let p2 = NamedNode::new_unchecked("http://example.com/p2");
     let o = NamedNode::new_unchecked("http://example.com/o");
     for i in 0..100 {
         let s = NamedNode::new_unchecked(format!("http://example.com/s{i:03}"));
-        store
+        ctx.store
             .insert(&Quad::new(
                 s.clone(),
                 p1.clone(),
@@ -321,7 +309,7 @@ async fn test_limit_is_not_pushed_into_join_inputs() -> Result<(), Box<dyn Error
             ))
             .await?;
         if i == 99 {
-            store
+            ctx.store
                 .insert(&Quad::new(
                     s,
                     p2.clone(),
@@ -340,17 +328,7 @@ async fn test_limit_is_not_pushed_into_join_inputs() -> Result<(), Box<dyn Error
             FILTER(?p IN (<http://example.com/p1>))
         } LIMIT 1",
     ] {
-        let QueryResults::Solutions(solutions) = store.query(query).await? else {
-            panic!("Expected QueryResults::Solutions");
-        };
-        let batches = solutions
-            .into_record_batch_stream()?
-            .collect::<Vec<_>>()
-            .await
-            .into_iter()
-            .collect::<Result<Vec<_>, _>>()?;
-        let num_rows = batches.iter().map(|b| b.num_rows()).sum::<usize>();
-        assert_eq!(num_rows, 1, "Wrong number of solutions for {query}");
+        ctx.assert_solution_count(query, 1).await;
     }
 
     Ok(())

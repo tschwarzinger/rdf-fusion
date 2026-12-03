@@ -12,12 +12,11 @@ Projection: country AS country, product AS product, ENC_PT(nrOfReviews) AS nrOfR
               DecodeObjectIds: columns=[country]
                 Aggregate: groupBy=[[country AS country]], aggr=[[MAX(nrOfReviews) AS maxReviews]]
                   Aggregate: groupBy=[[country AS country, product AS product]], aggr=[[COUNT(review) AS nrOfReviews]]
-                    DecodeObjectIds: columns=[review]
-                      BasicGraphPattern: 
-                        QuadPattern: triple_pattern=[?product <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/instances/ProductType111>]
-                        QuadPattern: triple_pattern=[?review <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/reviewFor> ?product]
-                        QuadPattern: triple_pattern=[?review <http://purl.org/stuff/rev#reviewer> ?reviewer]
-                        QuadPattern: triple_pattern=[?reviewer <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/country> ?country]
+                    BasicGraphPattern: 
+                      QuadPattern: triple_pattern=[?product <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/instances/ProductType111>]
+                      QuadPattern: triple_pattern=[?review <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/reviewFor> ?product]
+                      QuadPattern: triple_pattern=[?review <http://purl.org/stuff/rev#reviewer> ?reviewer]
+                      QuadPattern: triple_pattern=[?reviewer <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/country> ?country]
               Aggregate: groupBy=[[Struct({term_type:,value:,data_type:,language_tag:}) AS country, product AS product]], aggr=[[AVG(xsd:float(xsd:string(ENC_TF(price)))) AS avgPrice]]
                 DecodeObjectIds: columns=[price]
                   BasicGraphPattern: 
@@ -26,9 +25,8 @@ Projection: country AS country, product AS product, ENC_PT(nrOfReviews) AS nrOfR
                     QuadPattern: triple_pattern=[?offer <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/price> ?price]
             DecodeObjectIds: columns=[country]
               Aggregate: groupBy=[[country AS country, product AS product]], aggr=[[COUNT(review) AS nrOfReviews]]
-                DecodeObjectIds: columns=[review]
-                  BasicGraphPattern: 
-                    QuadPattern: triple_pattern=[?product <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/instances/ProductType111>]
-                    QuadPattern: triple_pattern=[?review <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/reviewFor> ?product]
-                    QuadPattern: triple_pattern=[?review <http://purl.org/stuff/rev#reviewer> ?reviewer]
-                    QuadPattern: triple_pattern=[?reviewer <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/country> ?country]
+                BasicGraphPattern: 
+                  QuadPattern: triple_pattern=[?product <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/instances/ProductType111>]
+                  QuadPattern: triple_pattern=[?review <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/reviewFor> ?product]
+                  QuadPattern: triple_pattern=[?review <http://purl.org/stuff/rev#reviewer> ?reviewer]
+                  QuadPattern: triple_pattern=[?reviewer <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/country> ?country]
