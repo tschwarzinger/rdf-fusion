@@ -23,7 +23,7 @@ use datafusion::physical_optimizer::PhysicalOptimizerRule;
 use datafusion::physical_optimizer::ensure_requirements::EnsureRequirements;
 use datafusion::physical_optimizer::sanity_checker::SanityCheckPlan;
 use datafusion::physical_plan::empty::EmptyExec;
-use datafusion::physical_plan::filter::FilterExec;
+use datafusion::physical_plan::filter::FilterExecBuilder;
 use datafusion::physical_plan::joins::{HashJoinExec, PartitionMode};
 use datafusion::physical_plan::projection::ProjectionExec;
 use datafusion::physical_plan::sorts::sort::SortExec;
@@ -496,10 +496,8 @@ impl DeltaQuadsStorageScanPlanBuilder {
         projections: Option<&[usize]>,
         filters: &[Expr],
     ) -> Result<Arc<dyn ExecutionPlan>, DeltaQuadsStorageError> {
-        let mut current_plan = plan;
-
         if let Some(filter_expr) = conjunction(filters.iter().cloned()) {
-            let schema = current_plan.schema();
+            let schema = plan.schema();
             let df_schema = DFSchema::try_from(schema.as_ref().clone())?;
             let phys_filter = create_physical_expr(
                 &filter_expr,
@@ -507,11 +505,14 @@ impl DeltaQuadsStorageScanPlanBuilder {
                 self.session_state.execution_props(),
                 &PhysicalPlanningContext::default(),
             )?;
-            current_plan = Arc::new(FilterExec::try_new(phys_filter, current_plan)?);
+            let filter = FilterExecBuilder::new(phys_filter, plan)
+                .apply_projection(projections.map(<[usize]>::to_vec))?
+                .build()?;
+            return Ok(Arc::new(filter));
         }
 
         if let Some(projections) = projections {
-            let schema = current_plan.schema();
+            let schema = plan.schema();
             let mut exprs = Vec::with_capacity(projections.len());
             for &idx in projections {
                 let field = schema.field(idx);
@@ -519,9 +520,9 @@ impl DeltaQuadsStorageScanPlanBuilder {
                     Arc::new(PhysColumn::new(field.name(), idx)) as Arc<dyn PhysicalExpr>;
                 exprs.push((expr, field.name().to_string()));
             }
-            Ok(Arc::new(ProjectionExec::try_new(exprs, current_plan)?))
+            Ok(Arc::new(ProjectionExec::try_new(exprs, plan)?))
         } else {
-            Ok(current_plan)
+            Ok(plan)
         }
     }
 }

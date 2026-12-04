@@ -42,7 +42,7 @@ use rdf_fusion_encoding::{
     EncodingArray, QuadStorageEncoding, TermDecoder, TermEncoding,
 };
 use std::fmt::{Display, Formatter};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// The constants of a [`QuadPattern`] that can be looked up in the indexes of a dataset.
 #[derive(Debug, Clone, Default)]
@@ -312,7 +312,13 @@ pub(super) struct MemoryQuadScanExec {
     snapshot: MemoryQuadStorageSnapshot,
     scan: MemoryQuadScan,
     /// The dynamic filters of joins above the scan (see [`MemoryQuadScan::apply_dynamic_filters`]).
-    dynamic_filters: Vec<Arc<DynamicFilterPhysicalExpr>>,
+    ///
+    /// The filters are added in place when they are pushed down (see
+    /// [`ExecutionPlan::handle_child_pushdown_result`]), such that the scan does not have to be
+    /// replaced. Replacing the scan would require DataFusion to rebuild every operator above the
+    /// scan (e.g., recomputing the properties of the joins), which dominates the cost of the
+    /// filter pushdown.
+    dynamic_filters: Mutex<Vec<Arc<DynamicFilterPhysicalExpr>>>,
     batch_size: usize,
     schema: SchemaRef,
     statistics: Arc<Statistics>,
@@ -337,7 +343,7 @@ impl MemoryQuadScanExec {
         Self {
             snapshot,
             scan,
-            dynamic_filters: Vec::new(),
+            dynamic_filters: Mutex::new(Vec::new()),
             batch_size: batch_size.max(1),
             schema,
             statistics,
@@ -346,14 +352,24 @@ impl MemoryQuadScanExec {
     }
 }
 
+impl MemoryQuadScanExec {
+    /// Returns the dynamic filters that have been pushed into the scan.
+    fn dynamic_filters(&self) -> Vec<Arc<DynamicFilterPhysicalExpr>> {
+        self.dynamic_filters
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
 impl DisplayAs for MemoryQuadScanExec {
     fn fmt_as(&self, t: DisplayFormatType, f: &mut Formatter<'_>) -> std::fmt::Result {
         match t {
             DisplayFormatType::Default | DisplayFormatType::Verbose => {
                 write!(f, "MemoryQuadScanExec: {}", self.scan)?;
-                if !self.dynamic_filters.is_empty() {
-                    let filters = self
-                        .dynamic_filters
+                let dynamic_filters = self.dynamic_filters();
+                if !dynamic_filters.is_empty() {
+                    let filters = dynamic_filters
                         .iter()
                         .map(ToString::to_string)
                         .collect::<Vec<_>>();
@@ -383,8 +399,8 @@ impl ExecutionPlan for MemoryQuadScanExec {
         &self,
         f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> DFResult<TreeNodeRecursion>,
     ) -> DFResult<TreeNodeRecursion> {
-        for filter in &self.dynamic_filters {
-            let filter = Arc::clone(filter) as Arc<dyn PhysicalExpr>;
+        for filter in self.dynamic_filters() {
+            let filter = filter as Arc<dyn PhysicalExpr>;
             if f(&filter)? == TreeNodeRecursion::Stop {
                 return Ok(TreeNodeRecursion::Stop);
             }
@@ -420,15 +436,11 @@ impl ExecutionPlan for MemoryQuadScanExec {
             return Ok(propagation);
         }
 
-        let mut exec =
-            Self::new(self.snapshot.clone(), self.scan.clone(), self.batch_size);
-        exec.dynamic_filters = self
-            .dynamic_filters
-            .iter()
-            .cloned()
-            .chain(dynamic_filters)
-            .collect();
-        Ok(propagation.with_updated_node(Arc::new(exec)))
+        self.dynamic_filters
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend(dynamic_filters);
+        Ok(propagation)
     }
 
     fn with_new_children(
@@ -438,6 +450,18 @@ impl ExecutionPlan for MemoryQuadScanExec {
         Ok(self)
     }
 
+    fn reset_state(self: Arc<Self>) -> DFResult<Arc<dyn ExecutionPlan>> {
+        Ok(Arc::new(Self {
+            snapshot: self.snapshot.clone(),
+            scan: self.scan.clone(),
+            dynamic_filters: Mutex::new(Vec::new()),
+            batch_size: self.batch_size,
+            schema: Arc::clone(&self.schema),
+            statistics: Arc::clone(&self.statistics),
+            properties: Arc::clone(&self.properties),
+        }))
+    }
+
     fn execute(
         &self,
         _partition: usize,
@@ -445,7 +469,7 @@ impl ExecutionPlan for MemoryQuadScanExec {
     ) -> DFResult<SendableRecordBatchStream> {
         let snapshot = self.snapshot.clone();
         let mut scan = self.scan.clone();
-        let dynamic_filters = self.dynamic_filters.clone();
+        let dynamic_filters = self.dynamic_filters();
         let batch_size = self.batch_size;
         let schema = Arc::clone(&self.schema);
 

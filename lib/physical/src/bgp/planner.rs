@@ -226,7 +226,7 @@ impl ExtensionPlanner for BgpPlanner {
                 field_name.to_string(),
             ));
         }
-        exec = Arc::new(ProjectionExec::try_new(final_projection, exec)?);
+        exec = project(exec, final_projection)?;
 
         Ok(Some(exec))
     }
@@ -427,7 +427,7 @@ impl BgpPlanner {
                     ));
                 }
             }
-            current_exec = Arc::new(ProjectionExec::try_new(projection, current_exec)?);
+            current_exec = project(current_exec, projection)?;
 
             current_exec = self.apply_ready_filters(
                 planner,
@@ -848,11 +848,7 @@ impl BgpPlanner {
             }
         }
 
-        if projection.len() < exec_schema.fields().len() {
-            Ok(Arc::new(ProjectionExec::try_new(projection, exec)?))
-        } else {
-            Ok(exec)
-        }
+        project(exec, projection)
     }
 
     fn decode_columns_for_filters(
@@ -978,6 +974,44 @@ impl BgpPlanner {
             projections,
             decoding_udf,
         )?))
+    }
+}
+
+/// Projects `exec` onto `projection`, omitting identity projections and embedding or swapping the
+/// projection into `exec` when possible (applying the same rewrites as DataFusion's
+/// `ProjectionPushdown` rule).
+fn project(
+    exec: Arc<dyn ExecutionPlan>,
+    projection: Vec<(Arc<dyn PhysicalExpr>, String)>,
+) -> DFResult<Arc<dyn ExecutionPlan>> {
+    let schema = exec.schema();
+    let is_identity = projection.len() == schema.fields().len()
+        && projection.iter().enumerate().all(|(idx, (expr, name))| {
+            expr.downcast_ref::<PhysicalColumn>()
+                .is_some_and(|column| column.index() == idx)
+                && schema.field(idx).name() == name
+        });
+    if is_identity {
+        return Ok(exec);
+    }
+
+    let mut projection = ProjectionExec::try_new(projection, exec)?;
+    loop {
+        let Some(plan) = projection
+            .input()
+            .try_swapping_with_projection(&projection)?
+        else {
+            return Ok(Arc::new(projection));
+        };
+        match plan.downcast_ref::<ProjectionExec>() {
+            // Continue pushing the projection if it has moved further down.
+            Some(new_projection)
+                if !Arc::ptr_eq(new_projection.input(), projection.input()) =>
+            {
+                projection = new_projection.clone();
+            }
+            _ => return Ok(plan),
+        }
     }
 }
 
