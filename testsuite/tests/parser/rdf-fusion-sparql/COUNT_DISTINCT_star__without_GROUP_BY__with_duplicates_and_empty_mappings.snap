@@ -1,0 +1,20 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+Projection: ENC_PT(all) AS all, ENC_PT(dist) AS dist
+  Aggregate: groupBy=[[]], aggr=[[COUNT(Struct({term_type:2,value:1,data_type:http://www.w3.org/2001/XMLSchema#integer,language_tag:})) AS all, COUNT(DISTINCT struct(s, p, o)) AS dist]]
+    Union
+      Projection: s, p, o
+        Union
+          Projection: s, p, o
+            Union
+              Projection: s, p, o
+                QuadPattern: triple_pattern=[?s ?p ?o]
+              Projection: s, p, o
+                QuadPattern: triple_pattern=[?s ?p ?o]
+          Projection: NULL AS s, NULL AS p, NULL AS o
+            EmptyRelation: rows=1
+      Projection: NULL AS s, NULL AS p, NULL AS o
+        EmptyRelation: rows=1

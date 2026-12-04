@@ -111,7 +111,10 @@ impl<'context> RdfFusionExprBuilderContext<'context> {
     /// # Relevant Resources
     /// - [SPARQL 1.1 - Coalesce](https://www.w3.org/TR/sparql11-query/#func-coalesce)
     pub fn coalesce(&self, args: Vec<Expr>) -> DFResult<RdfFusionExprBuilder<'context>> {
-        self.apply_builtin(BuiltinName::Coalesce, args)
+        self.try_create_builder_for_udf(
+            &FunctionName::Builtin(BuiltinName::Coalesce),
+            args,
+        )
     }
 
     /// Creates an expression that generates a new blank node.
@@ -147,6 +150,49 @@ impl<'context> RdfFusionExprBuilderContext<'context> {
     /// - [SPARQL 1.1 - CONCAT](https://www.w3.org/TR/sparql11-query/#func-concat)
     pub fn concat(&self, args: Vec<Expr>) -> DFResult<RdfFusionExprBuilder<'context>> {
         self.apply_builtin(BuiltinName::Concat, args)
+    }
+
+    /// Creates an aggregate expression for `COUNT(*)` or `COUNT(DISTINCT *)`.
+    ///
+    /// For `COUNT(*)` (or `COUNT(DISTINCT *)` on a zero-column schema), a non-null constant literal
+    /// is counted so that empty solution mappings are still counted.
+    ///
+    /// For `COUNT(DISTINCT *)` with one or more columns, all columns in the current schema are
+    /// normalized to a term-equality-preserving encoding and packed into a non-null `struct(...)`.
+    /// Because the outer struct is never `NULL`, solution mappings where some or all variables are
+    /// unbound (`NULL`) are preserved and deduplicated accurately instead of being skipped.
+    ///
+    /// # Relevant Resources
+    /// - [SPARQL 1.1 - Count](https://www.w3.org/TR/sparql11-query/#defn_aggCount)
+    pub fn count_star(&self, distinct: bool) -> DFResult<RdfFusionExprBuilder<'context>> {
+        if !distinct || self.schema.fields().is_empty() {
+            let lit = self
+                .literal(&rdf_fusion_common::Literal::from(1))?
+                .build()?;
+            return self.try_create_builder(lit)?.count(distinct);
+        }
+
+        let columns = self
+            .schema
+            .columns()
+            .into_iter()
+            .map(|c| {
+                self.try_create_builder(Expr::Column(c))?
+                    .with_any_encoding(&[
+                        EncodingName::PlainTerm,
+                        EncodingName::String,
+                        EncodingName::ObjectId,
+                    ])?
+                    .build()
+            })
+            .collect::<DFResult<Vec<_>>>()?;
+
+        let row_struct = datafusion::functions::core::expr_fn::r#struct(columns);
+        self.apply_udaf(
+            FunctionName::Builtin(BuiltinName::Count),
+            vec![row_struct],
+            true,
+        )
     }
 
     /// Creates an expression that computes a pseudo-random value between 0 and 1.
@@ -193,7 +239,7 @@ impl<'context> RdfFusionExprBuilderContext<'context> {
     /// Creates a null literal expression.
     ///
     /// This is used to represent unbound variables or errors.
-    pub fn null_literal(&'context self) -> DFResult<RdfFusionExprBuilder<'context>> {
+    pub fn null_literal(&self) -> DFResult<RdfFusionExprBuilder<'context>> {
         let scalar = DefaultPlainTermEncoder.encode_term(ThinError::expected())?;
         self.try_create_builder(lit(scalar.into_scalar_value()))
     }

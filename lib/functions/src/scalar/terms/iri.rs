@@ -116,8 +116,9 @@ impl ScalarUDFImpl for IriSparqlUDF {
                         [DowncastTypedFamilyArray::String(i_arr)] => {
                             iri_string_impl(tf_encoding, i_arr, None)
                         }
-                        // Unary Iri (If the argument is an IRI, it is returned)
-                        [DowncastTypedFamilyArray::Iri(i_arr)] => {
+                        // Unary or Binary Iri (If the argument is an IRI, it is returned)
+                        [DowncastTypedFamilyArray::Iri(i_arr)]
+                        | [DowncastTypedFamilyArray::Iri(i_arr), _] => {
                             tf_encoding.create_array_from_family(i_arr.clone())
                         }
                         _ => tf_encoding.create_null_array(family_len),

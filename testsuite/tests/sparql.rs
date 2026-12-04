@@ -213,13 +213,7 @@ async fn w3c_sparql10_query_evaluation_parquet_plain_term() -> Result<()> {
 }
 
 /// Contains tests that are not yet supported by RDF Fusion
-const UNSUPPORTED_SPARQL11_TESTS: [&str; 25] = [
-    // GROUP_CONCAT must always return xsd:string, even if all inputs share a language tag
-    "http://www.w3.org/2009/sparql/docs/tests/data-sparql11/aggregates/manifest#agg-groupconcat-04",
-    "http://www.w3.org/2009/sparql/docs/tests/data-sparql11/aggregates/manifest#agg-groupconcat-06",
-    "http://www.w3.org/2009/sparql/docs/tests/data-sparql11/aggregates/manifest#agg-groupconcat-distinct",
-    // COUNT(DISTINCT *) with GROUP BY
-    "http://www.w3.org/2009/sparql/docs/tests/data-sparql11/aggregates/manifest#agg-count-rows-distinct",
+const UNSUPPORTED_SPARQL11_TESTS: [&str; 13] = [
     // Patterns without triple patterns (VALUES, subqueries, implicit grouping) inside GRAPH ?g must be
     // evaluated once per named graph of the dataset
     "http://www.w3.org/2009/sparql/docs/tests/data-sparql11/aggregates/manifest#agg-empty-group-count-graph",
@@ -232,17 +226,6 @@ const UNSUPPORTED_SPARQL11_TESTS: [&str; 25] = [
     "http://www.w3.org/2009/sparql/docs/tests/data-sparql11/subquery/manifest#subquery16",
     // The variable bound by GRAPH must not affect MINUS disjointness
     "http://www.w3.org/2009/sparql/docs/tests/data-sparql11/negation/manifest#graph-minus",
-    // Post-query VALUES may bind variables that are not grouped
-    "http://www.w3.org/2009/sparql/docs/tests/data-sparql11/bindings/manifest#values-construct-group-by",
-    "http://www.w3.org/2009/sparql/docs/tests/data-sparql11/bindings/manifest#values-group-by-projection",
-    "http://www.w3.org/2009/sparql/docs/tests/data-sparql11/bindings/manifest#values-group-by-select-expression",
-    "http://www.w3.org/2009/sparql/docs/tests/data-sparql11/bindings/manifest#values-group-order-by",
-    "http://www.w3.org/2009/sparql/docs/tests/data-sparql11/syntax-query/manifest#test_group_by_values_scope_01",
-    "http://www.w3.org/2009/sparql/docs/tests/data-sparql11/syntax-query/manifest#test_group_by_values_scope_02",
-    // COALESCE() without arguments
-    "http://www.w3.org/2009/sparql/docs/tests/data-sparql11/functions/manifest#coalesce-empty",
-    // IRI()/URI() on an IRI
-    "http://www.w3.org/2009/sparql/docs/tests/data-sparql11/functions/manifest#iri02",
     // * and ? with a fixed start/end must not check whether the term exists in the graph
     "http://www.w3.org/2009/sparql/docs/tests/data-sparql11/property-path/manifest#zero_or_more_set_end",
     "http://www.w3.org/2009/sparql/docs/tests/data-sparql11/property-path/manifest#zero_or_more_set_start",

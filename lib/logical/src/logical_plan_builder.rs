@@ -759,8 +759,20 @@ fn collect_referenced_columns(
                 ) =>
             {
                 for arg in &agg.params.args {
-                    if !matches!(arg, Expr::Column(_)) {
-                        collect_referenced_columns(arg, object_id_type, columns)?;
+                    match arg {
+                        Expr::Column(_) => {}
+                        Expr::ScalarFunction(sf) if sf.func.name() == "struct" => {
+                            for field_arg in &sf.args {
+                                if !matches!(field_arg, Expr::Column(_)) {
+                                    collect_referenced_columns(
+                                        field_arg,
+                                        object_id_type,
+                                        columns,
+                                    )?;
+                                }
+                            }
+                        }
+                        _ => collect_referenced_columns(arg, object_id_type, columns)?,
                     }
                 }
                 if let Some(filter) = &agg.params.filter {

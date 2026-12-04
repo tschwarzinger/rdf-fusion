@@ -2,4 +2,10 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Error: error at 47..49: Variable ?v is projected but not grouped or aggregated
+Variant: Select
+Projection: s, w
+  Extend: variable=?w, expression=STR(v)
+    SparqlJoin: Inner 
+      Aggregate: groupBy=[[s AS s]], aggr=[[]]
+        QuadPattern: triple_pattern=[?s <http://example.org/p> ?o]
+      Values: (Struct({term_type:2,value:1,data_type:http://www.w3.org/2001/XMLSchema#integer,language_tag:}))

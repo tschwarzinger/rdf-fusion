@@ -1,0 +1,11 @@
+PREFIX : <http://example.org/>
+SELECT (COUNT(*) AS ?all) (COUNT(DISTINCT *) AS ?dist)
+WHERE {
+  { ?s ?p ?o }
+  UNION
+  { ?s ?p ?o }
+  UNION
+  { }
+  UNION
+  { }
+}

@@ -210,14 +210,7 @@ impl<'rewriter> ExpressionRewriter<'rewriter> {
                 match aggregate {
                     CommonBuiltinName::Count => {
                         if agg.star {
-                            let lit = self
-                                .expr_builder_root
-                                .literal(&rdf_fusion_common::Literal::from(1))?
-                                .build()?;
-                            Ok(self
-                                .expr_builder_root
-                                .try_create_builder(lit)?
-                                .count(agg.distinct)?)
+                            Ok(self.expr_builder_root.count_star(agg.distinct)?)
                         } else {
                             Ok(self.rewrite_expr_from_agg(agg)?.count(agg.distinct)?)
                         }

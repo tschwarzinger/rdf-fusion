@@ -1,0 +1,15 @@
+PREFIX : <http://example.org/>
+SELECT ?g (COUNT(*) AS ?all) (COUNT(DISTINCT *) AS ?dist) (COUNT(DISTINCT ?x) AS ?distX)
+WHERE {
+  VALUES (?g ?x ?y) {
+    (:g1 1 UNDEF)
+    (:g1 1 UNDEF)
+    (:g1 1 2)
+    (:g1 UNDEF UNDEF)
+    (:g1 UNDEF UNDEF)
+    (:g2 UNDEF UNDEF)
+    (:g2 UNDEF UNDEF)
+  }
+}
+GROUP BY ?g
+ORDER BY ?g

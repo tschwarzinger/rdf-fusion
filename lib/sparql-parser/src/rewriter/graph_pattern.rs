@@ -295,11 +295,6 @@ impl GraphPatternRewriter {
         where_pattern: Option<&ast::GraphPattern<'a>>,
         values_clause: Option<&ast::ValuesClause<'a>>,
     ) -> Result<RdfFusionLogicalPlanBuilder, SparqlParseError> {
-        if let Some(values) = values_clause {
-            let values_plan = self.rewrite_values_clause(values)?;
-            plan = plan.join(values_plan.build()?, SparqlJoinType::Inner, None)?;
-        }
-
         let (new_plan, group_vars) = self.extend_group_by(plan, modifier)?;
         plan = new_plan;
 
@@ -310,7 +305,12 @@ impl GraphPatternRewriter {
             self.extract_having(&pre_group_schema, modifier, &mut all_aggregates)?;
 
         let select_extensions = if let Some(select) = select_clause {
-            Some(self.extract_select(&pre_group_schema, select, &mut all_aggregates)?)
+            Some(self.extract_select(
+                &pre_group_schema,
+                select,
+                values_clause,
+                &mut all_aggregates,
+            )?)
         } else {
             None
         };
@@ -321,6 +321,11 @@ impl GraphPatternRewriter {
         }
 
         plan = self.apply_having(plan, having_exprs)?;
+
+        if let Some(values) = values_clause {
+            let values_plan = self.rewrite_values_clause(values)?;
+            plan = plan.join(values_plan.build()?, SparqlJoinType::Inner, None)?;
+        }
 
         let mut final_project_vars = None;
         if let Some(select) = select_clause {
@@ -416,6 +421,7 @@ impl GraphPatternRewriter {
         &self,
         schema: &DFSchema,
         select_clause: &'b ast::SelectClause<'a>,
+        values_clause: Option<&ast::ValuesClause<'a>>,
         all_aggregates: &mut Vec<(Variable, Expr)>,
     ) -> Result<Vec<SelectInformation<'a, 'b>>, SparqlParseError> {
         let expr_builder_context = self
@@ -423,6 +429,9 @@ impl GraphPatternRewriter {
             .expr_builder_context_with_schema(schema);
         let expr_rewriter = ExpressionRewriter::new(self, expr_builder_context);
         let mut select_explicit_vars = Vec::new();
+        let values_vars: HashSet<&str> = values_clause
+            .map(|v| v.variables.iter().map(|var| var.value).collect())
+            .unwrap_or_default();
 
         if let ast::SelectVariables::Explicit(vars) = &select_clause.bindings.value {
             let mut assigned_vars = std::collections::HashMap::new();
@@ -450,7 +459,9 @@ impl GraphPatternRewriter {
                             ),
                         ));
                     }
-                    if schema.has_column_with_unqualified_name(var_ast.value) {
+                    if schema.has_column_with_unqualified_name(var_ast.value)
+                        || values_vars.contains(var_ast.value)
+                    {
                         return Err(SparqlParseError::new(
                             var_span,
                             format!(
