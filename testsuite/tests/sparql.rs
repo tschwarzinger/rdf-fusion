@@ -213,7 +213,7 @@ async fn w3c_sparql10_query_evaluation_parquet_plain_term() -> Result<()> {
 }
 
 /// Contains tests that are not yet supported by RDF Fusion
-const UNSUPPORTED_SPARQL11_TESTS: [&str; 13] = [
+const UNSUPPORTED_SPARQL11_TESTS: [&str; 9] = [
     // Patterns without triple patterns (VALUES, subqueries, implicit grouping) inside GRAPH ?g must be
     // evaluated once per named graph of the dataset
     "http://www.w3.org/2009/sparql/docs/tests/data-sparql11/aggregates/manifest#agg-empty-group-count-graph",
@@ -226,11 +226,6 @@ const UNSUPPORTED_SPARQL11_TESTS: [&str; 13] = [
     "http://www.w3.org/2009/sparql/docs/tests/data-sparql11/subquery/manifest#subquery16",
     // The variable bound by GRAPH must not affect MINUS disjointness
     "http://www.w3.org/2009/sparql/docs/tests/data-sparql11/negation/manifest#graph-minus",
-    // * and ? with a fixed start/end must not check whether the term exists in the graph
-    "http://www.w3.org/2009/sparql/docs/tests/data-sparql11/property-path/manifest#zero_or_more_set_end",
-    "http://www.w3.org/2009/sparql/docs/tests/data-sparql11/property-path/manifest#zero_or_more_set_start",
-    "http://www.w3.org/2009/sparql/docs/tests/data-sparql11/property-path/manifest#zero_or_one_set_end",
-    "http://www.w3.org/2009/sparql/docs/tests/data-sparql11/property-path/manifest#zero_or_one_set_start",
 ];
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]

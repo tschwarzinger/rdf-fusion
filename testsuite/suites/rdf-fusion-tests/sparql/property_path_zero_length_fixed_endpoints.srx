@@ -1,0 +1,57 @@
+<?xml version="1.0"?>
+<sparql xmlns="http://www.w3.org/2005/sparql-results#">
+  <head>
+    <variable name="case"/>
+    <variable name="x"/>
+  </head>
+  <results>
+    <result>
+      <binding name="case">
+        <literal>alternative_bag_union</literal>
+      </binding>
+      <binding name="x">
+        <uri>http://example.org/a</uri>
+      </binding>
+    </result>
+    <result>
+      <binding name="case">
+        <literal>alternative_bag_union</literal>
+      </binding>
+      <binding name="x">
+        <uri>http://example.org/a</uri>
+      </binding>
+    </result>
+    <result>
+      <binding name="case">
+        <literal>both_fixed_same</literal>
+      </binding>
+      <binding name="x">
+        <uri>http://example.org/a</uri>
+      </binding>
+    </result>
+    <result>
+      <binding name="case">
+        <literal>one_or_more_nullable</literal>
+      </binding>
+      <binding name="x">
+        <uri>http://example.org/a</uri>
+      </binding>
+    </result>
+    <result>
+      <binding name="case">
+        <literal>reverse_fixed_start</literal>
+      </binding>
+      <binding name="x">
+        <uri>http://example.org/a</uri>
+      </binding>
+    </result>
+    <result>
+      <binding name="case">
+        <literal>sequence_both_fixed_same</literal>
+      </binding>
+      <binding name="x">
+        <uri>http://example.org/a</uri>
+      </binding>
+    </result>
+  </results>
+</sparql>

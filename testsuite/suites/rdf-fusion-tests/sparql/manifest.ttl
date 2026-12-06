@@ -15,6 +15,7 @@
         :filter_not_exists_with_labeled_blank_node
         :count_distinct_star
         :count_distinct_star_no_group
+        :property_path_zero_length_fixed_endpoints
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -58,3 +59,10 @@
          [ qt:query  <count_distinct_star_no_group.rq> ;
            qt:data   <count_distinct_star_no_group.ttl> ] ;
     mf:result  <count_distinct_star_no_group.srx> .
+
+:property_path_zero_length_fixed_endpoints rdf:type mf:QueryEvaluationTest ;
+    mf:name "Zero-length property paths with fixed endpoints on an empty graph" ;
+    mf:action
+         [ qt:query  <property_path_zero_length_fixed_endpoints.rq> ;
+           qt:data   <property_path_zero_length_fixed_endpoints.ttl> ] ;
+    mf:result  <property_path_zero_length_fixed_endpoints.srx> .

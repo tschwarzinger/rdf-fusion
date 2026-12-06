@@ -1,0 +1,52 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+Sort: AS_SORTABLE_BYTES(ENC_TF(case)) ASC NULLS FIRST, AS_SORTABLE_BYTES(ENC_TF(x)) ASC NULLS FIRST
+  Union
+    Projection: case, x
+      Union
+        Projection: case, x
+          Union
+            Projection: case, x
+              Union
+                Projection: case, x
+                  Union
+                    Projection: case, x
+                      Union
+                        Projection: case, x
+                          Union
+                            Projection: case, x
+                              Union
+                                Projection: case, x
+                                  Extend: variable=?x, expression=Struct({term_type:0,value:http://example.org/a,data_type:,language_tag:})
+                                    Extend: variable=?case, expression=Struct({term_type:2,value:both_fixed_same,data_type:http://www.w3.org/2001/XMLSchema#string,language_tag:})
+                                      PropertyPath: <http://example.org/a> (<http://example.org/p>)* <http://example.org/a>
+                                Projection: case, x
+                                  Extend: variable=?x, expression=Struct({term_type:0,value:http://example.org/a,data_type:,language_tag:})
+                                    Extend: variable=?case, expression=Struct({term_type:2,value:both_fixed_diff,data_type:http://www.w3.org/2001/XMLSchema#string,language_tag:})
+                                      PropertyPath: <http://example.org/a> (<http://example.org/p>)* <http://example.org/b>
+                            Projection: case, x
+                              Extend: variable=?x, expression=Struct({term_type:0,value:http://example.org/a,data_type:,language_tag:})
+                                Extend: variable=?case, expression=Struct({term_type:2,value:both_fixed_value_eq_not_same_term,data_type:http://www.w3.org/2001/XMLSchema#string,language_tag:})
+                                  PropertyPath: "1"^^<http://www.w3.org/2001/XMLSchema#integer> (<http://example.org/p>)* "01"^^<http://www.w3.org/2001/XMLSchema#integer>
+                        Projection: case, x
+                          Extend: variable=?case, expression=Struct({term_type:2,value:reverse_fixed_start,data_type:http://www.w3.org/2001/XMLSchema#string,language_tag:})
+                            PropertyPath: <http://example.org/a> ^((<http://example.org/p>)*) ?x
+                    Projection: case, x
+                      Extend: variable=?case, expression=Struct({term_type:2,value:alternative_bag_union,data_type:http://www.w3.org/2001/XMLSchema#string,language_tag:})
+                        PropertyPath: <http://example.org/a> ((<http://example.org/p>)? | (<http://example.org/q>)?) ?x
+                Projection: case, x
+                  Extend: variable=?x, expression=Struct({term_type:0,value:http://example.org/a,data_type:,language_tag:})
+                    Extend: variable=?case, expression=Struct({term_type:2,value:sequence_both_fixed_same,data_type:http://www.w3.org/2001/XMLSchema#string,language_tag:})
+                      PropertyPath: <http://example.org/a> ((<http://example.org/p>)* / (<http://example.org/q>)*) <http://example.org/a>
+            Projection: case, x
+              Extend: variable=?case, expression=Struct({term_type:2,value:sequence_fixed_start_var_end,data_type:http://www.w3.org/2001/XMLSchema#string,language_tag:})
+                PropertyPath: <http://example.org/a> ((<http://example.org/p>)* / (<http://example.org/q>)*) ?x
+        Projection: case, x
+          Extend: variable=?case, expression=Struct({term_type:2,value:one_or_more_nullable,data_type:http://www.w3.org/2001/XMLSchema#string,language_tag:})
+            PropertyPath: <http://example.org/a> ((<http://example.org/p>)?)+ ?x
+    Projection: case, x
+      Extend: variable=?case, expression=Struct({term_type:2,value:one_or_more_non_nullable_seq,data_type:http://www.w3.org/2001/XMLSchema#string,language_tag:})
+        PropertyPath: <http://example.org/a> (((<http://example.org/p>)? / (<http://example.org/q>)?))+ ?x

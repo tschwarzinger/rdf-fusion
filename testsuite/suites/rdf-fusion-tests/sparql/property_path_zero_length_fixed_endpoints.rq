@@ -1,0 +1,54 @@
+PREFIX : <http://example.org/>
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+
+SELECT ?case ?x WHERE {
+  {
+    :a :p* :a .
+    BIND("both_fixed_same" AS ?case)
+    BIND(:a AS ?x)
+  }
+  UNION
+  {
+    :a :p* :b .
+    BIND("both_fixed_diff" AS ?case)
+    BIND(:a AS ?x)
+  }
+  UNION
+  {
+    "1"^^xsd:integer :p* "01"^^xsd:integer .
+    BIND("both_fixed_value_eq_not_same_term" AS ?case)
+    BIND(:a AS ?x)
+  }
+  UNION
+  {
+    :a ^(:p*) ?x .
+    BIND("reverse_fixed_start" AS ?case)
+  }
+  UNION
+  {
+    :a (:p? | :q?) ?x .
+    BIND("alternative_bag_union" AS ?case)
+  }
+  UNION
+  {
+    :a (:p* / :q*) :a .
+    BIND("sequence_both_fixed_same" AS ?case)
+    BIND(:a AS ?x)
+  }
+  UNION
+  {
+    :a (:p* / :q*) ?x .
+    BIND("sequence_fixed_start_var_end" AS ?case)
+  }
+  UNION
+  {
+    :a (:p?)+ ?x .
+    BIND("one_or_more_nullable" AS ?case)
+  }
+  UNION
+  {
+    :a (:p? / :q?)+ ?x .
+    BIND("one_or_more_non_nullable_seq" AS ?case)
+  }
+}
+ORDER BY ?case ?x
