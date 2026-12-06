@@ -146,18 +146,22 @@ impl ExtensionPlanner for BgpPlanner {
             );
             let next = patterns.remove(next_idx);
 
-            let mut needed_after_join = top_level_needs.clone();
+            // The columns of the patterns that have not been joined yet.
+            let mut remaining_columns = HashSet::new();
             for pattern in &patterns {
                 for field in pattern.schema().fields() {
-                    needed_after_join.insert(field.name().to_string());
+                    remaining_columns.insert(field.name().to_string());
                 }
             }
+            let mut needed_after_join = top_level_needs.clone();
+            needed_after_join.extend(remaining_columns.iter().cloned());
 
             exec = self.join_execs(
                 planner,
                 exec,
                 next,
                 &needed_after_join,
+                &remaining_columns,
                 &bgp.columns_to_decode,
                 &mut pending_filters,
                 session,
@@ -594,6 +598,7 @@ impl BgpPlanner {
         left: Arc<dyn ExecutionPlan>,
         right: Arc<dyn ExecutionPlan>,
         needed_after_join: &HashSet<String>,
+        remaining_columns: &HashSet<String>,
         columns_to_decode: &[Column],
         pending_filters: &mut Vec<Expr>,
         session: &dyn Session,
@@ -660,6 +665,7 @@ impl BgpPlanner {
                 left,
                 right,
                 needed_after_join,
+                remaining_columns,
                 columns_to_decode,
                 pending_filters,
                 session,
@@ -669,6 +675,11 @@ impl BgpPlanner {
     }
 
     /// Handles CrossJoin fallbacks. Promotes to a NestedLoopJoinExec if filters are present.
+    ///
+    /// Evaluating a filter on columns that must be decoded (object ids) decodes these columns.
+    /// Hence, filters that require decoding a column of the `remaining_columns` (i.e., a column
+    /// that is joined with a pattern later on) are not evaluated in the join. Otherwise, the later
+    /// join would compare decoded terms with object ids.
     #[allow(clippy::too_many_arguments)]
     fn optimize_cross_join(
         &self,
@@ -676,6 +687,7 @@ impl BgpPlanner {
         mut left: Arc<dyn ExecutionPlan>,
         mut right: Arc<dyn ExecutionPlan>,
         needed_after_join: &HashSet<String>,
+        remaining_columns: &HashSet<String>,
         columns_to_decode: &[Column],
         pending_filters: &mut Vec<Expr>,
         session: &dyn Session,
@@ -702,6 +714,10 @@ impl BgpPlanner {
                 let name = c.name.as_str();
                 let needs_decode =
                     use_oids && columns_to_decode.iter().any(|dc| dc.name == name);
+
+                if needs_decode && remaining_columns.contains(name) {
+                    return true;
+                }
 
                 if needs_decode {
                     if left_schema.index_of(name).is_ok() {

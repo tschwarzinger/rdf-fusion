@@ -211,3 +211,19 @@ async fn test_bgp_planner_not_using_one_column() {
           ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[?city <http://schema.org/postalCode> ?code], blank_node_mode=Variable, file_groups={1 group: [[quad-tables/GPOS/<file>.parquet]]}, projection=[subject@1 as city, object@3 as code], file_type=parquet, predicate=graph@0 IS NULL AND predicate@2 = 7 AND DynamicFilter [ empty ], dynamic_rg_pruning=eligible
     ");
 }
+
+/// A cross join that is promoted to a nested loop join must not decode columns (for evaluating
+/// its filter) that are joined with other patterns later on. Otherwise, the later join compares
+/// decoded terms with object ids.
+#[tokio::test]
+async fn test_bgp_planner_cross_join_filter_does_not_decode_join_columns() {
+    let ctx = StoreTestContext::setup_basic().await;
+    let query = "SELECT * WHERE {
+        ?a <http://example.org/p1> ?c .
+        <http://example.org/s1> ?p ?c .
+        <http://example.org/s1> <http://example.org/p1> ?b .
+        FILTER(?c != ?b || ?a != ?b)
+    }";
+
+    assert_eq!(ctx.count_solutions(query).await, 1);
+}
