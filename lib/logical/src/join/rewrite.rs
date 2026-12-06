@@ -160,7 +160,7 @@ impl<'a> SparqlJoinLowering<'a> {
         let projections = self.create_join_projections(node, &lhs, &rhs, true)?;
 
         let mut join_schema = lhs.schema().as_ref().clone();
-        join_schema.merge(rhs.schema());
+        crate::schema::merge_schema(&mut join_schema, rhs.schema());
         let expr_builder_root =
             RdfFusionExprBuilderContext::new(self.context, &join_schema);
 
@@ -212,7 +212,7 @@ impl<'a> SparqlJoinLowering<'a> {
         requires_coalesce: bool,
     ) -> DFResult<Vec<Expr>> {
         let mut join_schema = lhs.schema().as_ref().clone();
-        join_schema.merge(rhs.schema());
+        crate::schema::merge_schema(&mut join_schema, rhs.schema());
         let expr_builder_root =
             RdfFusionExprBuilderContext::new(self.context, &join_schema);
 
@@ -258,7 +258,7 @@ impl<'a> SparqlJoinLowering<'a> {
         let rhs = LogicalPlanBuilder::new(node.rhs().clone()).alias("rhs")?;
 
         let mut join_schema = lhs.schema().as_ref().clone();
-        join_schema.merge(rhs.schema());
+        crate::schema::merge_schema(&mut join_schema, rhs.schema());
         let expr_builder_root =
             RdfFusionExprBuilderContext::new(self.context, &join_schema);
 

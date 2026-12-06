@@ -64,7 +64,7 @@ impl<'a> MinusLowering<'a> {
         overlapping_keys: &BTreeSet<String>,
     ) -> DFResult<Option<Expr>> {
         let mut join_schema = lhs_schema.as_ref().clone();
-        join_schema.merge(rhs_schema);
+        crate::schema::merge_schema(&mut join_schema, rhs_schema);
         let expr_builder_root =
             RdfFusionExprBuilderContext::new(self.context, &join_schema);
 

@@ -56,25 +56,32 @@ impl BgpNode {
         projection: Option<Vec<Column>>,
         columns_to_decode: Vec<Column>,
     ) -> Result<Self, BgpNodeCreationError> {
-        let merged_schema = if patterns.is_empty() {
-            DFSchema::empty()
+        let merged_schema =
+            crate::schema::merge_schemas(patterns.iter().map(|p| p.schema().as_ref()));
+
+        let has_object_id_columns = merged_schema
+            .fields()
+            .iter()
+            .any(|f| is_object_id_data_type(f.data_type()));
+        let columns_to_decode = if columns_to_decode.is_empty()
+            && (filters.is_empty() || !has_object_id_columns)
+        {
+            Vec::new()
         } else {
-            let mut schema = patterns[0].schema().as_ref().clone();
-            for pattern in patterns.iter().skip(1) {
-                schema.merge(pattern.schema().as_ref())
+            let mut dedup_columns_to_decode = BTreeSet::new();
+            dedup_columns_to_decode.extend(columns_to_decode);
+            if has_object_id_columns && !filters.is_empty() {
+                dedup_columns_to_decode.extend(extract_referenced_columns_if_object_id(
+                    &merged_schema,
+                    &filters,
+                )?);
             }
-            schema
+            dedup_columns_to_decode.into_iter().collect::<Vec<_>>()
         };
 
-        let mut dedup_columns_to_decode = BTreeSet::new();
-        dedup_columns_to_decode.extend(columns_to_decode);
-        dedup_columns_to_decode.extend(extract_referenced_columns_if_object_id(
-            &merged_schema,
-            &filters,
-        )?);
-        let columns_to_decode = dedup_columns_to_decode.into_iter().collect::<Vec<_>>();
-
-        validate_columns_to_decode(&merged_schema, &columns_to_decode)?;
+        if !columns_to_decode.is_empty() {
+            validate_columns_to_decode(&merged_schema, &columns_to_decode)?;
+        }
 
         let schema =
             compute_schema(merged_schema, projection.as_deref(), &columns_to_decode)?;
@@ -87,6 +94,13 @@ impl BgpNode {
             columns_to_decode,
         })
     }
+}
+
+fn is_object_id_data_type(data_type: &DataType) -> bool {
+    matches!(
+        data_type,
+        DataType::Int32 | DataType::Int64 | DataType::FixedSizeBinary(_)
+    )
 }
 
 /// Finds all columns that are referenced in the given expressions.
@@ -109,10 +123,7 @@ fn extract_referenced_columns_if_object_id(
         .into_iter()
         .flat_map(|c| match schema.field_from_column(&c) {
             Ok(field) => {
-                if matches!(
-                    field.data_type(),
-                    DataType::Int32 | DataType::Int64 | DataType::FixedSizeBinary(_)
-                ) {
+                if is_object_id_data_type(field.data_type()) {
                     Some(Ok(c))
                 } else {
                     None
@@ -189,6 +200,28 @@ impl UserDefinedLogicalNodeCore for BgpNode {
         exprs: Vec<Expr>,
         inputs: Vec<LogicalPlan>,
     ) -> DFResult<Self> {
+        let same_input_schemas = inputs.len() == self.patterns.len()
+            && inputs
+                .iter()
+                .zip(&self.patterns)
+                .all(|(lhs, rhs)| Arc::ptr_eq(lhs.schema(), rhs.schema()));
+        if same_input_schemas {
+            let has_object_id_columns = inputs.iter().any(|p| {
+                p.schema()
+                    .fields()
+                    .iter()
+                    .any(|f| is_object_id_data_type(f.data_type()))
+            });
+            if !has_object_id_columns || exprs == self.filters {
+                return Ok(Self {
+                    patterns: inputs,
+                    schema: Arc::clone(&self.schema),
+                    filters: exprs,
+                    projection: self.projection.clone(),
+                    columns_to_decode: self.columns_to_decode.clone(),
+                });
+            }
+        }
         Ok(Self::try_new(
             inputs,
             exprs,

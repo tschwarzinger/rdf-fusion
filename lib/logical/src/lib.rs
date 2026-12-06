@@ -29,6 +29,7 @@ pub mod minus;
 pub mod paths;
 pub mod patterns; // TODO: Remove this once we have a better way for property paths
 pub mod quad_pattern;
+pub mod schema;
 
 use datafusion::common::{DFSchema, plan_err};
 pub use expr_builder::RdfFusionExprBuilder;

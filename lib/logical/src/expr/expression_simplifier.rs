@@ -3,7 +3,6 @@ use crate::expr::unwrap_encoding_changes;
 use datafusion::common::tree_node::{Transformed, TreeNode, TreeNodeRecursion};
 use datafusion::common::{DFSchema, DFSchemaRef, plan_datafusion_err};
 use datafusion::logical_expr::expr::ScalarFunction;
-use datafusion::logical_expr::utils::merge_schema;
 use datafusion::logical_expr::{Expr, ExprSchemable, LogicalPlan, lit};
 use datafusion::optimizer::utils::NamePreserver;
 use datafusion::optimizer::{ApplyOrder, OptimizerConfig, OptimizerRule};
@@ -165,7 +164,7 @@ impl OptimizerRule for SimplifySparqlExpressionsRule {
         }
 
         let schema = if !plan.inputs().is_empty() {
-            DFSchemaRef::new(merge_schema(&plan.inputs()))
+            DFSchemaRef::new(crate::schema::merge_input_schemas(&plan.inputs()))
         } else if let LogicalPlan::TableScan(_) = &plan {
             // There is special handling in DF for this. We just bail out for now.
             return Ok(Transformed::no(plan));

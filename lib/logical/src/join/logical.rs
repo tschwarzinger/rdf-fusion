@@ -253,7 +253,7 @@ fn compute_schema(
     Ok(match join_type {
         SparqlJoinType::Inner => {
             let mut new_schema = lhs.schema().as_ref().clone();
-            new_schema.merge(rhs.schema());
+            crate::schema::merge_schema(&mut new_schema, rhs.schema());
             Arc::new(new_schema)
         }
         SparqlJoinType::Left => {
@@ -269,7 +269,7 @@ fn compute_schema(
             )?;
 
             let mut new_schema = lhs.schema().as_ref().clone();
-            new_schema.merge(&rhs_schema);
+            crate::schema::merge_schema(&mut new_schema, &rhs_schema);
             Arc::new(new_schema)
         }
     })

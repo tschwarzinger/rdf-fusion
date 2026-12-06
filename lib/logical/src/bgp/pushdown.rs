@@ -36,16 +36,65 @@ impl OptimizerRule for BgpPushdownRule {
         plan: LogicalPlan,
         _config: &dyn OptimizerConfig,
     ) -> DFResult<Transformed<LogicalPlan>> {
-        plan.transform_up(|plan| {
-            let new_plan = pushdown_decode(&plan)?
-                .or(pushdown_filter(&plan)?)
-                .or(pushdown_projection(&plan)?);
-            match new_plan {
-                Some(new_plan) => Ok(Transformed::yes(new_plan)),
-                None => Ok(Transformed::no(plan)),
-            }
-        })
+        if !has_pushdown_candidate(&plan)? {
+            return Ok(Transformed::no(plan));
+        }
+
+        plan.transform_down_up(
+            |plan| {
+                if is_bgp_node(&plan) {
+                    Ok(Transformed::new(plan, false, TreeNodeRecursion::Jump))
+                } else {
+                    Ok(Transformed::no(plan))
+                }
+            },
+            |plan| {
+                let new_plan = pushdown_decode(&plan)?
+                    .or(pushdown_filter(&plan)?)
+                    .or(pushdown_projection(&plan)?);
+                match new_plan {
+                    Some(new_plan) => Ok(Transformed::yes(new_plan)),
+                    None => Ok(Transformed::no(plan)),
+                }
+            },
+        )
     }
+}
+
+fn is_bgp_node(plan: &LogicalPlan) -> bool {
+    matches!(
+        plan,
+        LogicalPlan::Extension(Extension { node }) if node.as_any().is::<BgpNode>()
+    )
+}
+
+fn has_pushdown_candidate(plan: &LogicalPlan) -> DFResult<bool> {
+    let mut found = false;
+    plan.apply(|plan| {
+        if is_bgp_node(plan) {
+            return Ok(TreeNodeRecursion::Jump);
+        }
+        let is_candidate = match plan {
+            LogicalPlan::Filter(filter) => is_bgp_node(&filter.input),
+            LogicalPlan::Projection(projection) => is_bgp_node(&projection.input),
+            LogicalPlan::Extension(Extension { node }) => node
+                .as_any()
+                .downcast_ref::<DecodeObjectIdsNode>()
+                .is_some_and(|decode| {
+                    decode
+                        .inputs()
+                        .first()
+                        .is_some_and(|input| is_bgp_node(input))
+                }),
+            _ => false,
+        };
+        if is_candidate {
+            found = true;
+            return Ok(TreeNodeRecursion::Stop);
+        }
+        Ok(TreeNodeRecursion::Continue)
+    })?;
+    Ok(found)
 }
 
 /// Absorbs a [DecodeObjectIdsNode] into a [BgpNode].
@@ -157,14 +206,12 @@ fn pushdown_projection(plan: &LogicalPlan) -> DFResult<Option<LogicalPlan>> {
     };
 
     // 1. Determine required columns
-    let mut required_columns = HashSet::new();
     let mut proj_required_columns = HashSet::new();
-
     for expr in &projection.expr {
-        expr_to_columns(expr, &mut required_columns)?;
         expr_to_columns(expr, &mut proj_required_columns)?;
     }
 
+    let mut required_columns = proj_required_columns.clone();
     for expr in &bgp.filters {
         expr_to_columns(expr, &mut required_columns)?;
     }
@@ -183,20 +230,25 @@ fn pushdown_projection(plan: &LogicalPlan) -> DFResult<Option<LogicalPlan>> {
     }
 
     // Implicit join keys (columns shared across patterns)
-    let mut column_counts = HashMap::new();
+    let mut column_counts: HashMap<
+        (Option<&datafusion::common::TableReference>, &str),
+        usize,
+    > = HashMap::new();
     for pattern in &bgp.patterns {
-        for col in pattern.schema().columns() {
-            *column_counts.entry(col).or_insert(0) += 1;
+        for (qualifier, field) in pattern.schema().iter() {
+            let key = (qualifier, field.name().as_str());
+            *column_counts.entry(key).or_insert(0) += 1;
         }
     }
-    for (col, count) in column_counts {
+    for ((qualifier, name), count) in column_counts {
         if count > 1 {
-            required_columns.insert(col);
+            required_columns
+                .insert(datafusion::common::Column::new(qualifier.cloned(), name));
         }
     }
 
     // 2. Push down to QuadPatternNodes
-    let mut new_patterns = Vec::new();
+    let mut new_patterns = Vec::with_capacity(bgp.patterns.len());
     let mut patterns_changed = false;
 
     for pattern in &bgp.patterns {
@@ -204,8 +256,12 @@ fn pushdown_projection(plan: &LogicalPlan) -> DFResult<Option<LogicalPlan>> {
             if let Some(quad_pattern) = node.as_any().downcast_ref::<QuadPatternNode>() {
                 let mut projection_indices = Vec::new();
                 let schema = quad_pattern.schema();
-                for (i, col) in schema.columns().into_iter().enumerate() {
-                    if required_columns.contains(&col) {
+                for (i, (qualifier, field)) in schema.iter().enumerate() {
+                    let is_required = required_columns.iter().any(|c| {
+                        c.name == field.name().as_str()
+                            && c.relation.as_ref() == qualifier
+                    });
+                    if is_required {
                         projection_indices.push(i);
                     }
                 }

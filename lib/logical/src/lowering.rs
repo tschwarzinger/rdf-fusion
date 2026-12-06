@@ -1,3 +1,4 @@
+use crate::bgp::BgpNode;
 use crate::check_same_schema;
 use crate::extend::ExtendNode;
 use crate::extend::rewrite_extend_node;
@@ -9,7 +10,8 @@ use crate::paths::PropertyPathNode;
 use crate::paths::rewrite_property_path_node;
 use crate::patterns::PatternNode;
 use crate::patterns::rewrite_pattern_node;
-use datafusion::common::tree_node::{Transformed, TreeNode};
+use crate::quad_pattern::QuadPatternNode;
+use datafusion::common::tree_node::{Transformed, TreeNode, TreeNodeRecursion};
 use datafusion::logical_expr::{Extension, LogicalPlan, UserDefinedLogicalNode};
 use datafusion::optimizer::{OptimizerConfig, OptimizerRule};
 use rdf_fusion_common::DFResult;
@@ -78,12 +80,57 @@ impl OptimizerRule for RdfFusionLoweringRule {
         plan: LogicalPlan,
         _config: &dyn OptimizerConfig,
     ) -> DFResult<Transformed<LogicalPlan>> {
-        plan.transform_up(|plan| {
-            let new_plan = match self.try_lower(&plan)? {
-                Some(new_plan) => Transformed::yes(new_plan),
-                None => Transformed::no(plan),
-            };
-            Ok(new_plan)
-        })
+        if !contains_lowerable_node(&plan)? {
+            return Ok(Transformed::no(plan));
+        }
+
+        plan.transform_down_up(
+            |plan| {
+                if is_bgp_or_quad_pattern(&plan) {
+                    Ok(Transformed::new(plan, false, TreeNodeRecursion::Jump))
+                } else {
+                    Ok(Transformed::no(plan))
+                }
+            },
+            |plan| {
+                let new_plan = match self.try_lower(&plan)? {
+                    Some(new_plan) => Transformed::yes(new_plan),
+                    None => Transformed::no(plan),
+                };
+                Ok(new_plan)
+            },
+        )
     }
+}
+
+fn is_bgp_or_quad_pattern(plan: &LogicalPlan) -> bool {
+    let LogicalPlan::Extension(Extension { node }) = plan else {
+        return false;
+    };
+    let node = node.as_any();
+    node.is::<BgpNode>() || node.is::<QuadPatternNode>()
+}
+
+fn contains_lowerable_node(plan: &LogicalPlan) -> DFResult<bool> {
+    let mut found = false;
+    plan.apply(|plan| {
+        let LogicalPlan::Extension(Extension { node }) = plan else {
+            return Ok(TreeNodeRecursion::Continue);
+        };
+        let node = node.as_any();
+        if node.is::<BgpNode>() || node.is::<QuadPatternNode>() {
+            return Ok(TreeNodeRecursion::Jump);
+        }
+        if node.is::<ExtendNode>()
+            || node.is::<MinusNode>()
+            || node.is::<PropertyPathNode>()
+            || node.is::<SparqlJoinNode>()
+            || node.is::<PatternNode>()
+        {
+            found = true;
+            return Ok(TreeNodeRecursion::Stop);
+        }
+        Ok(TreeNodeRecursion::Continue)
+    })?;
+    Ok(found)
 }
