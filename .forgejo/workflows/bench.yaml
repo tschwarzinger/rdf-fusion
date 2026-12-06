@@ -182,37 +182,36 @@ jobs:
           TARGET_SUITES: ${{ steps.parse.outputs.suites }}
           ENV_SUMMARY: ${{ steps.parse.outputs.env_summary }}
         run: |
-          # 1. Construct the Markdown body for the comment
-          cat << 'EOF' > comment_body.md
-          ### 📊 Benchmark Results Complete
-          
-          **Target Suites:** `TARGET_SUITES`
-          **Environment:** `ENV_SUMMARY`
-          
-          <details><summary>Click to expand benchmark comparison output</summary>
-          
-          ```text
+          python3 - << 'EOF'
+          import json, os, re
+
+          target_suites = os.environ.get("TARGET_SUITES", "")
+          env_summary = os.environ.get("ENV_SUMMARY", "")
+
+          if os.path.exists("critcmp_output.txt"):
+              with open("critcmp_output.txt", "r", encoding="utf-8", errors="replace") as f:
+                  output = f.read()
+              # Strip ANSI escape codes so output renders cleanly in Markdown code blocks.
+              output = re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]", "", output).rstrip("\n")
+          else:
+              output = "Error: benchmark output not found or benchmark failed."
+
+          body = (
+              "### 📊 Benchmark Results Complete\n\n"
+              f"**Target Suites:** `{target_suites}`\n"
+              f"**Environment:** `{env_summary}`\n\n"
+              "<details><summary>Click to expand benchmark comparison output</summary>\n\n"
+              "```text\n"
+              f"{output}\n"
+              "```\n"
+              "</details>\n"
+          )
+
+          with open("payload.json", "w", encoding="utf-8") as f:
+              json.dump({"body": body}, f)
           EOF
-          
-          # Expand placeholders
-          sed -i "s/TARGET_SUITES/${TARGET_SUITES}/" comment_body.md
-          sed -i "s/ENV_SUMMARY/${ENV_SUMMARY}/" comment_body.md
-          
-          # Append the actual tool output
-          if [ -f critcmp_output.txt ]; then
-            cat critcmp_output.txt >> comment_body.md
-          else
-            echo "Error: critcmp output not found or benchmark failed." >> comment_body.md
-          fi
-          
-          # Close the markdown blocks
-          echo '```' >> comment_body.md
-          echo '</details>' >> comment_body.md
-          
-          # 2. Use jq to safely escape the multiline markdown into a JSON string
-          jq -n --arg body "$(cat comment_body.md)" '{body: $body}' > payload.json
-          
-          # 3. Post the comment via Forgejo/Codeberg API
+
+          # Post the comment via Forgejo/Codeberg API
           curl -s -X POST "${{ github.api_url }}/repos/${{ github.repository }}/issues/${{ github.event.issue.number }}/comments" \
             -H "Authorization: token $TOKEN" \
             -H "Content-Type: application/json" \

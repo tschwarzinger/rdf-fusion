@@ -4,6 +4,8 @@ set -eo pipefail
 STEP=$1
 LABELS=$2
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
 BSBM_SUITE=("bsbm_explore" "bsbm_business_intelligence")
 SCALAR_UDFS_SUITE=("scalar" "scalar_binary")
 
@@ -35,8 +37,13 @@ gungraun_baseline_exists() {
     [[ -d target/gungraun ]] && find target/gungraun -name "*.base@$1" -print -quit | grep -q .
 }
 
-# Ensures the installed gungraun-runner matches the exact gungraun version in Cargo.lock.
+# Ensures valgrind and the locked gungraun-runner version are available.
+# Output is sent to stderr so it never pollutes comparison output captured from stdout.
 ensure_gungraun_runner() {
+    if ! command -v valgrind >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then
+        apt-get update >&2 && apt-get install -y valgrind >&2
+    fi
+
     local expected
     expected=$(cargo metadata --format-version 1 --locked \
         | jq -r '.packages[] | select(.name == "gungraun") | .version' \
@@ -48,7 +55,7 @@ ensure_gungraun_runner() {
         && [[ "$(gungraun-runner --version)" == "gungraun-runner $expected" ]]; then
         return 0
     fi
-    cargo binstall --no-confirm "gungraun-runner@${expected}"
+    cargo binstall --no-confirm "gungraun-runner@${expected}" >&2
 }
 
 # Gungraun disables ASLR via `setarch <arch> -R` by default, which can fail in restricted
@@ -125,10 +132,18 @@ for bench in "${UNIQUE_BENCHES[@]}"; do
         if is_gungraun_bench "$bench"; then
             ensure_gungraun_runner
             if gungraun_baseline_exists "main_${baseline_suffix}"; then
-                cargo bench --bench "$bench" -- --baseline="main_${baseline_suffix}" --load-baseline="candidate_${baseline_suffix}"
+                GUNGRAUN_COLOR=never cargo bench --bench "$bench" -- \
+                    --baseline="main_${baseline_suffix}" \
+                    --load-baseline="candidate_${baseline_suffix}" \
+                    --output-format=json \
+                    | python3 "${SCRIPT_DIR}/format-gungraun.py"
             else
                 echo "No gungraun baseline for $bench on main. Showing the candidate only."
-                cargo bench --bench "$bench" -- --baseline="candidate_${baseline_suffix}" --load-baseline="candidate_${baseline_suffix}"
+                GUNGRAUN_COLOR=never cargo bench --bench "$bench" -- \
+                    --baseline="candidate_${baseline_suffix}" \
+                    --load-baseline="candidate_${baseline_suffix}" \
+                    --output-format=json \
+                    | python3 "${SCRIPT_DIR}/format-gungraun.py" --candidate-only
             fi
         elif critcmp --baselines | grep -qx "main-$bench"; then
             critcmp "main-$bench" "candidate-$bench"
