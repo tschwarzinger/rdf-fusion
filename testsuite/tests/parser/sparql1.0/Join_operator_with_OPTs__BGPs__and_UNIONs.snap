@@ -11,7 +11,7 @@ Projection: a, y, d, z
         QuadPattern: triple_pattern=[?a <http://example/r> ?d]
       QuadPattern: triple_pattern=[?a ?p "1"^^<http://www.w3.org/2001/XMLSchema#integer>]
     Union
-      Projection: p, y, NULL AS a, NULL AS z
+      Projection: p, y, Struct({term_type:,value:,data_type:,language_tag:}) AS a, Struct({term_type:,value:,data_type:,language_tag:}) AS z
         QuadPattern: triple_pattern=[?p <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> ?y]
-      Projection: p, NULL AS y, a, z
+      Projection: p, Struct({term_type:,value:,data_type:,language_tag:}) AS y, a, z
         QuadPattern: triple_pattern=[?a ?z ?p]

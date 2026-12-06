@@ -6,13 +6,14 @@ use crate::minus::MinusNode;
 use crate::patterns::PatternNode;
 use crate::{RdfFusionExprBuilder, RdfFusionExprBuilderContext};
 use datafusion::arrow::datatypes::DataType;
-use datafusion::common::ExprSchema;
 use datafusion::common::tree_node::{TreeNode, TreeNodeRecursion};
 use datafusion::common::{Column, DFSchema, DFSchemaRef, plan_datafusion_err, plan_err};
+use datafusion::common::{ExprSchema, ScalarValue};
 use datafusion::logical_expr::{
     Expr, ExprSchemable, Extension, LogicalPlan, LogicalPlanBuilder, Sort, SortExpr,
     UserDefinedLogicalNode, col,
 };
+use datafusion::logical_expr::{Projection, Union, lit};
 use itertools::Itertools;
 use rdf_fusion_common::quads::{COL_GRAPH, COL_OBJECT, COL_PREDICATE, COL_SUBJECT};
 use rdf_fusion_common::{DFResult, TermPattern};
@@ -240,9 +241,10 @@ impl RdfFusionLogicalPlanBuilder {
         let context = self.context.clone();
 
         let (lhs, rhs) = self.align_encodings_of_common_columns(rhs)?;
+        let union = lhs.plan_builder.union_by_name(rhs)?.build()?;
         Ok(Self::new_with_builder(
             context,
-            lhs.plan_builder.union_by_name(rhs)?,
+            LogicalPlanBuilder::new(type_union_nulls(union)?),
         ))
     }
 
@@ -684,6 +686,50 @@ fn create_distinct_on_expressions(
     }
 
     Ok((on_expr, sort_expr))
+}
+
+/// Replaces the untyped `NULL` literals that DataFusion's `union_by_name` uses for the columns
+/// that are missing in an input of the `union` with `NULL` literals of the column's type.
+///
+/// Otherwise, DataFusion's analyzer must insert a cast for these literals, which is the only
+/// reason for running the analyzer on most SPARQL queries.
+fn type_union_nulls(union: LogicalPlan) -> DFResult<LogicalPlan> {
+    let LogicalPlan::Union(Union { inputs, schema }) = union else {
+        return Ok(union);
+    };
+    let inputs = inputs
+        .into_iter()
+        .map(|input| {
+            let LogicalPlan::Projection(projection) = input.as_ref() else {
+                return Ok(input);
+            };
+            let exprs = projection
+                .expr
+                .iter()
+                .zip(projection.schema.fields())
+                .map(|(expr, field)| match expr {
+                    Expr::Alias(alias)
+                        if matches!(
+                            alias.expr.as_ref(),
+                            Expr::Literal(ScalarValue::Null, None)
+                        ) =>
+                    {
+                        let null = ScalarValue::try_from(field.data_type())?;
+                        Ok(lit(null).alias(alias.name.clone()))
+                    }
+                    _ => Ok(expr.clone()),
+                })
+                .collect::<DFResult<Vec<_>>>()?;
+            Ok(Arc::new(LogicalPlan::Projection(
+                Projection::try_new_with_schema(
+                    exprs,
+                    Arc::clone(&projection.input),
+                    Arc::clone(&projection.schema),
+                )?,
+            )))
+        })
+        .collect::<DFResult<Vec<_>>>()?;
+    Ok(LogicalPlan::Union(Union { inputs, schema }))
 }
 
 /// Creates a `LogicalPlanBuilder` from a user-defined logical node.

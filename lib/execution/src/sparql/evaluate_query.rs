@@ -5,13 +5,14 @@ use crate::sparql::QueryEvaluationError;
 use crate::sparql::{QueryExplanation, QueryOptions, QueryVariant, RdfFusionQuery};
 use datafusion::arrow::datatypes::Schema;
 use datafusion::common::instant::Instant;
+use datafusion::common::internal_err;
 use datafusion::execution::SessionState;
 use datafusion::execution::context::QueryPlanner;
 use datafusion::logical_expr::LogicalPlan;
 use datafusion::physical_expr_common::metrics::Time;
 use datafusion::physical_plan::execute_stream;
 use futures::StreamExt;
-use rdf_fusion_common::{MeasurePoll, Variable};
+use rdf_fusion_common::{DFResult, MeasurePoll, Variable};
 use rdf_fusion_extensions::storage::QuadStorageSnapshot;
 use std::sync::Arc;
 use std::time::Duration;
@@ -108,7 +109,10 @@ async fn logical_plan_to_stream(
     let handle = planning_compute.timer();
 
     let planning_time_start = Instant::now();
-    let optimized_plan = state.optimize(&logical_plan)?;
+    let analyzed_plan = analyze(&state, logical_plan.clone())?;
+    let optimized_plan = state
+        .optimizer()
+        .optimize(analyzed_plan, &state, |_, _| {})?;
     drop(handle); // Add synchronous computation to the planning time
 
     let physical_plan_future = planner.create_physical_plan(&optimized_plan, &state);
@@ -143,4 +147,41 @@ fn create_variables(schema: &Schema) -> Arc<[Variable]> {
         .map(|f| Variable::new(f.name()).expect("Variables already checked."))
         .collect::<Vec<_>>()
         .into()
+}
+
+/// The rules of DataFusion's default analyzer, which RDF Fusion's sessions use.
+const DEFAULT_ANALYZER_RULES: [&str; 2] = ["resolve_grouping_function", "type_coercion"];
+
+/// Runs DataFusion's analyzer on `plan`, unless it can be skipped.
+///
+/// The plans created for SPARQL queries are already analyzed: the logical plan builder creates
+/// expressions whose types match the signatures of the functions (such that type coercion has
+/// nothing to do) and SPARQL has no `GROUPING` function. Hence, if the session uses DataFusion's
+/// default analyzer, release builds skip the analyzer. Debug builds (including all tests) run the
+/// analyzer and fail if it changes the plan.
+fn analyze(state: &SessionState, plan: LogicalPlan) -> DFResult<LogicalPlan> {
+    let analyzer = state.analyzer();
+    let is_default_analyzer = analyzer.function_rewrites.is_empty()
+        && analyzer
+            .rules
+            .iter()
+            .map(|rule| rule.name())
+            .eq(DEFAULT_ANALYZER_RULES);
+    if !is_default_analyzer {
+        return analyzer.execute_and_check(plan, state.config_options(), |_, _| {});
+    }
+    if !cfg!(debug_assertions) {
+        return Ok(plan);
+    }
+
+    let analyzed =
+        analyzer.execute_and_check(plan.clone(), state.config_options(), |_, _| {})?;
+    if analyzed != plan {
+        return internal_err!(
+            "The analyzer changes the plan of a SPARQL query, which is skipped in release builds.\n\nBefore:\n{}\n\nAfter:\n{}",
+            plan.display_indent(),
+            analyzed.display_indent()
+        );
+    }
+    Ok(plan)
 }

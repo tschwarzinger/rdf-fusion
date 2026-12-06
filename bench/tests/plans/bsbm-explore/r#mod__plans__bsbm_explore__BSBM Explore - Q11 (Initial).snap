@@ -4,7 +4,7 @@ expression: "&explanation.initial_logical_plan.to_string()"
 ---
 DecodeObjectIds: columns=[hasValue, isValueOf, property]
   Union
-    Projection: property, hasValue, NULL AS isValueOf
+    Projection: property, hasValue, Int64(NULL) AS isValueOf
       QuadPattern: triple_pattern=[<http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/instances/dataFromVendor1/Offer1250> ?property ?hasValue]
-    Projection: property, NULL AS hasValue, isValueOf
+    Projection: property, Int64(NULL) AS hasValue, isValueOf
       QuadPattern: triple_pattern=[?isValueOf ?property <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/instances/dataFromVendor1/Offer1250>]

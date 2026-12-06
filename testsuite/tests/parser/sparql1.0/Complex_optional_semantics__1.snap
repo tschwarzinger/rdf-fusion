@@ -12,7 +12,7 @@ Projection: person, nick, page, img, name, firstN
       SparqlJoin: Inner 
         QuadPattern: triple_pattern=[?person <http://xmlns.com/foaf/0.1/name> ?name]
         Union
-          Projection: person, img, NULL AS firstN
+          Projection: person, img, Struct({term_type:,value:,data_type:,language_tag:}) AS firstN
             QuadPattern: triple_pattern=[?person <http://xmlns.com/foaf/0.1/depiction> ?img]
-          Projection: person, NULL AS img, firstN
+          Projection: person, Struct({term_type:,value:,data_type:,language_tag:}) AS img, firstN
             QuadPattern: triple_pattern=[?person <http://xmlns.com/foaf/0.1/firstName> ?firstN]

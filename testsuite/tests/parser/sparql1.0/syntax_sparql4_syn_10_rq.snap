@@ -5,9 +5,9 @@ expression: snapshot
 Variant: Select
 Projection: p, v, q
   Union
-    Projection: a, p, v, q, NULL AS b, NULL AS c
+    Projection: a, p, v, q, Struct({term_type:,value:,data_type:,language_tag:}) AS b, Struct({term_type:,value:,data_type:,language_tag:}) AS c
       BasicGraphPattern: 
         QuadPattern: triple_pattern=[_:a ?p ?v]
         QuadPattern: triple_pattern=[_:a ?q _:a]
-    Projection: NULL AS a, NULL AS p, NULL AS v, q, b, c
+    Projection: Struct({term_type:,value:,data_type:,language_tag:}) AS a, Struct({term_type:,value:,data_type:,language_tag:}) AS p, Struct({term_type:,value:,data_type:,language_tag:}) AS v, q, b, c
       QuadPattern: triple_pattern=[_:b ?q _:c]

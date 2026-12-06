@@ -14,7 +14,7 @@ Projection: ENC_PT(all) AS all, ENC_PT(dist) AS dist
                 QuadPattern: triple_pattern=[?s ?p ?o]
               Projection: s, p, o
                 QuadPattern: triple_pattern=[?s ?p ?o]
-          Projection: NULL AS s, NULL AS p, NULL AS o
+          Projection: Struct({term_type:,value:,data_type:,language_tag:}) AS s, Struct({term_type:,value:,data_type:,language_tag:}) AS p, Struct({term_type:,value:,data_type:,language_tag:}) AS o
             EmptyRelation: rows=1
-      Projection: NULL AS s, NULL AS p, NULL AS o
+      Projection: Struct({term_type:,value:,data_type:,language_tag:}) AS s, Struct({term_type:,value:,data_type:,language_tag:}) AS p, Struct({term_type:,value:,data_type:,language_tag:}) AS o
         EmptyRelation: rows=1

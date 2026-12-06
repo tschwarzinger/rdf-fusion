@@ -8,9 +8,9 @@ Projection: name, plan, dept, img
     SparqlJoin: Inner 
       QuadPattern: triple_pattern=[?person <http://xmlns.com/foaf/0.1/name> ?name]
       Union
-        Projection: person, plan, NULL AS dept
+        Projection: person, plan, Struct({term_type:,value:,data_type:,language_tag:}) AS dept
           QuadPattern: triple_pattern=[?person <http://example.org/things#healthplan> ?plan]
-        Projection: person, NULL AS plan, dept
+        Projection: person, Struct({term_type:,value:,data_type:,language_tag:}) AS plan, dept
           QuadPattern: triple_pattern=[?person <http://example.org/things#department> ?dept]
     SparqlJoin: Inner 
       QuadPattern: triple_pattern=[?person <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://xmlns.com/foaf/0.1/Person>]

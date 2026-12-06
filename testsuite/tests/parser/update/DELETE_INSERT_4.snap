@@ -15,7 +15,7 @@ SparqlJoin: Inner
           Union
             Projection: Var_B, Var_B1, Var_B2, Var_Bg
               Union
-                Projection: Var_B, Var_B1, Var_B2, NULL AS Var_Bg
+                Projection: Var_B, Var_B1, Var_B2, Struct({term_type:,value:,data_type:,language_tag:}) AS Var_Bg
                   Union
                     Projection: Var_B, Var_B1, Var_B2
                       Union

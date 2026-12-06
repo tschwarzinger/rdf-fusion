@@ -4,11 +4,11 @@ expression: snapshot
 ---
 Variant: Select
 Union
-  Projection: s, p, o, a, b, c, NULL AS r, NULL AS t
+  Projection: s, p, o, a, b, c, Struct({term_type:,value:,data_type:,language_tag:}) AS r, Struct({term_type:,value:,data_type:,language_tag:}) AS t
     Union
-      Projection: s, p, o, NULL AS a, NULL AS b, NULL AS c
+      Projection: s, p, o, Struct({term_type:,value:,data_type:,language_tag:}) AS a, Struct({term_type:,value:,data_type:,language_tag:}) AS b, Struct({term_type:,value:,data_type:,language_tag:}) AS c
         QuadPattern: triple_pattern=[?s ?p ?o]
-      Projection: NULL AS s, NULL AS p, NULL AS o, a, b, c
+      Projection: Struct({term_type:,value:,data_type:,language_tag:}) AS s, Struct({term_type:,value:,data_type:,language_tag:}) AS p, Struct({term_type:,value:,data_type:,language_tag:}) AS o, a, b, c
         QuadPattern: triple_pattern=[?a ?b ?c]
-  Projection: s, NULL AS p, NULL AS o, NULL AS a, NULL AS b, NULL AS c, r, t
+  Projection: s, Struct({term_type:,value:,data_type:,language_tag:}) AS p, Struct({term_type:,value:,data_type:,language_tag:}) AS o, Struct({term_type:,value:,data_type:,language_tag:}) AS a, Struct({term_type:,value:,data_type:,language_tag:}) AS b, Struct({term_type:,value:,data_type:,language_tag:}) AS c, r, t
     QuadPattern: triple_pattern=[?r ?s ?t]

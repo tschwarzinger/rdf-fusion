@@ -13,7 +13,7 @@ Projection: id, ssn
         QuadPattern: graph_variable=?x triple_pattern=[_:<guid> <http://xmlns.com/foaf/0.1/name> ?name], active_graph: Any Named Graph 
         QuadPattern: graph_variable=?x triple_pattern=[_:<guid> <http://xmlns.com/foaf/0.1/nick> ?nick], active_graph: Any Named Graph 
     Union
-      Projection: person, id, NULL AS ssn
+      Projection: person, id, Struct({term_type:,value:,data_type:,language_tag:}) AS ssn
         QuadPattern: triple_pattern=[?person <http://example.org/things#empId> ?id]
-      Projection: person, NULL AS id, ssn
+      Projection: person, Struct({term_type:,value:,data_type:,language_tag:}) AS id, ssn
         QuadPattern: triple_pattern=[?person <http://example.org/things#ssn> ?ssn]

@@ -5,7 +5,7 @@ expression: snapshot
 Variant: Select
 Projection: mbox, name
   Union
-    Projection: x, mbox, NULL AS name
+    Projection: x, mbox, Struct({term_type:,value:,data_type:,language_tag:}) AS name
       QuadPattern: triple_pattern=[?x <http://xmlns.com/foaf/0.1/mbox> ?mbox]
     Projection: x, mbox, name
       BasicGraphPattern: 
