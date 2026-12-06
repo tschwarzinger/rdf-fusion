@@ -20,6 +20,44 @@ bench_exists() {
             'any(.packages[].targets[]; (.kind | index("bench")) and .name == $name)' > /dev/null
 }
 
+# Checks whether the bench target named $1 uses gungraun rather than Criterion.
+is_gungraun_bench() {
+    local bench_src
+    bench_src=$(cargo metadata --no-deps --format-version 1 \
+        | jq -r --arg name "$1" \
+            '.packages[].targets[] | select((.kind | index("bench")) and .name == $name) | .src_path' \
+        | head -n 1)
+    [[ -n "$bench_src" ]] && grep -q 'gungraun' "$bench_src"
+}
+
+# Checks whether a saved gungraun baseline named $1 exists in target/gungraun.
+gungraun_baseline_exists() {
+    [[ -d target/gungraun ]] && find target/gungraun -name "*.base@$1" -print -quit | grep -q .
+}
+
+# Ensures the installed gungraun-runner matches the exact gungraun version in Cargo.lock.
+ensure_gungraun_runner() {
+    local expected
+    expected=$(cargo metadata --format-version 1 --locked \
+        | jq -r '.packages[] | select(.name == "gungraun") | .version' \
+        | head -n 1)
+    if [[ -z "$expected" ]]; then
+        return 0
+    fi
+    if command -v gungraun-runner >/dev/null 2>&1 \
+        && [[ "$(gungraun-runner --version)" == "gungraun-runner $expected" ]]; then
+        return 0
+    fi
+    cargo binstall --no-confirm "gungraun-runner@${expected}"
+}
+
+# Gungraun disables ASLR via `setarch <arch> -R` by default, which can fail in restricted
+# containers where `personality(ADDR_NO_RANDOMIZE)` is blocked by seccomp.
+GUNGRAUN_EXTRA_ARGS=()
+if command -v setarch >/dev/null 2>&1 && ! setarch "$(uname -m)" -R true 2>/dev/null; then
+    GUNGRAUN_EXTRA_ARGS+=(--allow-aslr=true)
+fi
+
 BENCHES_TO_RUN=()
 # LABELS is comma separated, e.g., "bsbm,scalar-udfs"
 IFS=',' read -ra LABEL_ARRAY <<< "$LABELS"
@@ -40,6 +78,9 @@ for label in "${LABEL_ARRAY[@]}"; do
         bsbm-bi)
             BENCHES_TO_RUN+=("bsbm_business_intelligence")
             ;;
+        engine-overhead)
+            BENCHES_TO_RUN+=("engine_overhead")
+            ;;
         *)
             BENCHES_TO_RUN+=("$label")
             ;;
@@ -59,17 +100,37 @@ UNIQUE_BENCHES=($(echo "${BENCHES_TO_RUN[@]}" | tr ' ' '\n' | sort -u | tr '\n' 
 export RDF_FUSION_STORAGE_DELTA_ASSUME_SINGLE_NODE=true
 
 for bench in "${UNIQUE_BENCHES[@]}"; do
+    # Gungraun baseline names only allow ASCII alphanumeric characters and '_'.
+    baseline_suffix="${bench//-/_}"
     if [[ "$STEP" == "main" ]]; then
         # Benchmarks that are introduced by the candidate branch do not exist on main.
         if ! bench_exists "$bench"; then
             echo "Skipping $bench: it does not exist on main."
             continue
         fi
-        cargo bench --bench "$bench" -- --save-baseline "main-$bench"
+        if is_gungraun_bench "$bench"; then
+            ensure_gungraun_runner
+            cargo bench --bench "$bench" -- --parallel=auto "${GUNGRAUN_EXTRA_ARGS[@]}" --save-baseline="main_${baseline_suffix}"
+        else
+            cargo bench --bench "$bench" -- --save-baseline "main-$bench"
+        fi
     elif [[ "$STEP" == "candidate" ]]; then
-        cargo bench --bench "$bench" -- --save-baseline "candidate-$bench"
+        if is_gungraun_bench "$bench"; then
+            ensure_gungraun_runner
+            cargo bench --bench "$bench" -- --parallel=auto "${GUNGRAUN_EXTRA_ARGS[@]}" --save-baseline="candidate_${baseline_suffix}"
+        else
+            cargo bench --bench "$bench" -- --save-baseline "candidate-$bench"
+        fi
     elif [[ "$STEP" == "compare" ]]; then
-        if critcmp --baselines | grep -qx "main-$bench"; then
+        if is_gungraun_bench "$bench"; then
+            ensure_gungraun_runner
+            if gungraun_baseline_exists "main_${baseline_suffix}"; then
+                cargo bench --bench "$bench" -- --baseline="main_${baseline_suffix}" --load-baseline="candidate_${baseline_suffix}"
+            else
+                echo "No gungraun baseline for $bench on main. Showing the candidate only."
+                cargo bench --bench "$bench" -- --baseline="candidate_${baseline_suffix}" --load-baseline="candidate_${baseline_suffix}"
+            fi
+        elif critcmp --baselines | grep -qx "main-$bench"; then
             critcmp "main-$bench" "candidate-$bench"
         else
             echo "No baseline for $bench on main. Showing the candidate only."

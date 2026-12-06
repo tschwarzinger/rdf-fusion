@@ -49,6 +49,9 @@ insta.workspace = true
 tempfile.workspace = true
 rdf-fusion-storage.workspace = true
 rdf-fusion-storage-parquet.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+gungraun.workspace = true
 oxrdf.workspace = true
 spareval.workspace = true
 spargebra.workspace = true

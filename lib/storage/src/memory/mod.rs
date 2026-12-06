@@ -18,7 +18,7 @@ pub use transaction::MemoryQuadStorageTransaction;
 use crate::memory::changes::Changes;
 use async_trait::async_trait;
 use datafusion::execution::SessionState;
-use rdf_fusion_common::{Dataset, NamedOrBlankNode, StorageError};
+use rdf_fusion_common::{Dataset, GraphNameRef, NamedOrBlankNode, StorageError};
 use rdf_fusion_encoding::QuadStorageEncoding;
 use rdf_fusion_encoding::object_id::ObjectIdDictionary;
 use rdf_fusion_extensions::storage::{
@@ -58,8 +58,37 @@ impl MemoryQuadStorage {
         Self::default()
     }
 
+    /// Creates a [`MemoryQuadStorage`] initialized with the quads of `dataset`.
+    pub fn from_dataset(dataset: Dataset) -> Self {
+        let mut named_graphs = HashSet::new();
+        for quad in &dataset {
+            match quad.graph_name {
+                GraphNameRef::NamedNode(node) => {
+                    named_graphs.insert(node.into_owned().into());
+                }
+                GraphNameRef::BlankNode(node) => {
+                    named_graphs.insert(node.into_owned().into());
+                }
+                GraphNameRef::DefaultGraph => {}
+            }
+        }
+        Self {
+            state: Arc::new(RwLock::new(Arc::new(MemoryState {
+                quads: dataset,
+                named_graphs,
+            }))),
+            write_lock: Arc::new(tokio::sync::Mutex::new(())),
+        }
+    }
+
     fn current_state(&self) -> Arc<MemoryState> {
         Arc::clone(&self.state.read().expect("Lock is not poisoned"))
+    }
+}
+
+impl From<Dataset> for MemoryQuadStorage {
+    fn from(dataset: Dataset) -> Self {
+        Self::from_dataset(dataset)
     }
 }
 

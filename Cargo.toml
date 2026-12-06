@@ -100,6 +100,7 @@ web-sys = "0.3"
 
 assert_cmd = "2.2"
 criterion = { version = "0.8", features = ["async_tokio"] }
+gungraun = "0.20"
 insta = { version = "1.49", features = ["filters"] }
 prettytable-rs = "0.10"
 text-diff = "0.4"
@@ -210,6 +211,13 @@ debug = true
 strip = false
 
 [profile.profiling-nonlto.package.snmalloc-sys]
+debug = false
+
+[profile.bench]
+debug = "line-tables-only"
+strip = false
+
+[profile.bench.package.snmalloc-sys]
 debug = false
 
 [workspace.lints.clippy]

@@ -19,9 +19,9 @@ use datafusion::physical_plan::{
 };
 use datafusion::prelude::{SessionConfig, SessionContext};
 use rdf_fusion_common::{
-    ActiveGraph, BlankNode, BlankNodeMatchingMode, GraphName, Literal, NamedNode,
-    NamedNodePattern, NamedNodeRef, Quad, QuadPattern, Term, TermPattern, TriplePattern,
-    Variable,
+    ActiveGraph, BlankNode, BlankNodeMatchingMode, Dataset, GraphName, Literal,
+    NamedNode, NamedNodePattern, NamedNodeRef, Quad, QuadPattern, Term, TermPattern,
+    TriplePattern, Variable,
 };
 use rdf_fusion_encoding::EncodingArray;
 use rdf_fusion_encoding::plain_term::PLAIN_TERM_ENCODING;
@@ -37,6 +37,24 @@ use std::sync::Arc;
 
 const EX: NamedNodeRef<'static> = NamedNodeRef::new_unchecked("http://example.com/ex");
 const G: NamedNodeRef<'static> = NamedNodeRef::new_unchecked("http://example.com/g");
+
+#[tokio::test]
+async fn from_dataset_populates_quads_and_named_graphs() {
+    let mut dataset = Dataset::new();
+    dataset.insert(&quad("a"));
+    dataset.insert(&quad_in("b", G));
+    let bnode_graph = BlankNode::new_unchecked("bg");
+    dataset.insert(&Quad::new(EX, EX, example_iri("c"), bnode_graph));
+
+    let storage = MemoryQuadStorage::from_dataset(dataset);
+    let session = SessionContext::new().state();
+    let snapshot = storage.snapshot().await.unwrap();
+
+    assert_eq!(snapshot.len(&session).await.unwrap(), 3);
+    let graphs_plan = snapshot.named_graphs(&session).await.unwrap();
+    let batches = collect(graphs_plan, session.task_ctx()).await.unwrap();
+    assert_eq!(count_rows(&batches), 2);
+}
 
 #[tokio::test]
 async fn insert_counts_duplicates_once() {

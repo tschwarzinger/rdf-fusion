@@ -120,7 +120,7 @@ jobs:
       - name: Setup Rust Environment
         uses: ./.forgejo/actions/setup-rust
         with:
-          extra-system-packages: default-jre-headless jq
+          extra-system-packages: default-jre-headless jq valgrind
           system-deps: "true"
           tools: just taplo-cli critcmp
 
@@ -137,7 +137,9 @@ jobs:
         uses: actions/cache@v4
         with:
           key: benchmark-main-${{ steps.base-commit.outputs.base_sha }}-${{ steps.parse.outputs.suites_clean }}-${{ steps.parse.outputs.env_hash }}
-          path: target/criterion
+          path: |
+            target/criterion
+            target/gungraun
 
       - if: steps.cache-main-benches.outputs.cache-hit != 'true'
         name: Compute Main Baselines (On Cache Miss)
@@ -187,7 +189,7 @@ jobs:
           **Target Suites:** `TARGET_SUITES`
           **Environment:** `ENV_SUMMARY`
           
-          <details><summary>Click to expand <code>critcmp</code> output</summary>
+          <details><summary>Click to expand benchmark comparison output</summary>
           
           ```text
           EOF
