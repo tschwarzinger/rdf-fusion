@@ -1,8 +1,9 @@
 use crate::RdfFusionExprBuilderContext;
+use crate::expr::expr_data_type;
 use crate::expr_builder_context::decide_input_encoding;
 use datafusion::common::{ScalarValue, plan_datafusion_err, plan_err};
 use datafusion::functions_aggregate::first_last::first_value;
-use datafusion::logical_expr::{Expr, ExprSchemable, lit};
+use datafusion::logical_expr::{Expr, lit};
 use rdf_fusion_common::DFResult;
 use rdf_fusion_common::{Iri, LiteralRef, TermRef, ThinError};
 use rdf_fusion_encoding::plain_term::{
@@ -23,6 +24,12 @@ pub struct RdfFusionExprBuilder<'root> {
     context: RdfFusionExprBuilderContext<'root>,
     /// The expression that is being built
     expr: Expr,
+    /// The encoding of [`Self::expr`].
+    ///
+    /// Inferring the encoding requires inferring the data type of the entire expression, which
+    /// recomputes the return types of all nested functions. Caching the encoding avoids doing
+    /// this for every step of the builder.
+    encoding: EncodingName,
 }
 
 impl<'root> RdfFusionExprBuilder<'root> {
@@ -33,12 +40,32 @@ impl<'root> RdfFusionExprBuilder<'root> {
         root: RdfFusionExprBuilderContext<'root>,
         expr: Expr,
     ) -> DFResult<Self> {
-        let result = Self {
+        let encoding = Self::infer_encoding(&root, &expr)?;
+        Ok(Self {
             context: root,
             expr,
-        };
-        result.encoding()?;
-        Ok(result)
+            encoding,
+        })
+    }
+
+    /// Creates a new expression builder for an `expr` with a known `encoding`.
+    ///
+    /// Debug builds verify that `encoding` is the encoding of `expr`.
+    pub(crate) fn new_with_encoding(
+        root: RdfFusionExprBuilderContext<'root>,
+        expr: Expr,
+        encoding: EncodingName,
+    ) -> Self {
+        debug_assert_eq!(
+            Self::infer_encoding(&root, &expr).ok(),
+            Some(encoding),
+            "Wrong encoding for expression {expr}"
+        );
+        Self {
+            context: root,
+            expr,
+            encoding,
+        }
     }
 
     /// Returns the schema of the input data.
@@ -819,17 +846,25 @@ impl<'root> RdfFusionExprBuilder<'root> {
     // Encodings
     //
 
-    /// Tries to obtain the encoding from a given expression.
-    fn encoding(&self) -> DFResult<EncodingName> {
-        let data_type = self.expr.get_type(self.context.schema())?;
-        self.context
+    /// Returns the encoding of the expression.
+    pub fn encoding(&self) -> EncodingName {
+        self.encoding
+    }
+
+    /// Infers the encoding of `expr` from its data type.
+    fn infer_encoding(
+        context: &RdfFusionExprBuilderContext<'_>,
+        expr: &Expr,
+    ) -> DFResult<EncodingName> {
+        let data_type = expr_data_type(expr, context.schema())?;
+        context
             .encodings()
             .try_get_encoding_name(&data_type)
             .ok_or_else(|| {
                 plan_datafusion_err!(
                     "Expression does not have a valid RDF term encoding. Data Type: {}, Expression: {}.",
                     data_type,
-                    &self.expr
+                    expr
                 )
             })
     }
@@ -847,12 +882,12 @@ impl<'root> RdfFusionExprBuilder<'root> {
     ///   first encoding in `target_encodings`.
     /// - The expression is not an RDF term and an error is returned.
     pub fn with_any_encoding(self, target_encodings: &[EncodingName]) -> DFResult<Self> {
-        let source_encoding = self.encoding()?;
+        let source_encoding = self.encoding;
         if target_encodings.contains(&source_encoding) {
             return Ok(self);
         }
 
-        let functions_to_apply =
+        let (functions_to_apply, target_encoding) =
             Self::functions_for_encoding_change(source_encoding, target_encodings)?;
 
         let mut expr = self.expr;
@@ -861,13 +896,13 @@ impl<'root> RdfFusionExprBuilder<'root> {
             expr = udf.call(vec![expr]);
         }
 
-        Ok(Self { expr, ..self })
+        Ok(Self::new_with_encoding(self.context, expr, target_encoding))
     }
 
     fn functions_for_encoding_change(
         source_encoding: EncodingName,
         target_encodings: &[EncodingName],
-    ) -> DFResult<Vec<BuiltinName>> {
+    ) -> DFResult<(Vec<BuiltinName>, EncodingName)> {
         if source_encoding == EncodingName::ObjectId {
             return plan_err!("The decoding of object ids should be planned separately.");
         }
@@ -899,7 +934,7 @@ impl<'root> RdfFusionExprBuilder<'root> {
                 ],
                 _ => continue,
             };
-            return Ok(functions_to_apply);
+            return Ok((functions_to_apply, *target_encoding));
         }
 
         plan_err!(
@@ -932,9 +967,17 @@ impl<'root> RdfFusionExprBuilder<'root> {
         name: BuiltinName,
         further_args: Vec<Expr>,
     ) -> DFResult<Self> {
-        let mut args = vec![self.expr];
+        let mut encodings = Vec::with_capacity(1 + further_args.len());
+        encodings.push(self.encoding);
+        for arg in &further_args {
+            encodings.push(Self::infer_encoding(&self.context, arg)?);
+        }
+
+        let mut args = Vec::with_capacity(1 + further_args.len());
+        args.push(self.expr);
         args.extend(further_args);
-        self.context.apply_builtin_with_args(name, args)
+        self.context
+            .apply_builtin_with_known_encodings(name, args, encodings)
     }
 
     //
@@ -943,7 +986,7 @@ impl<'root> RdfFusionExprBuilder<'root> {
 
     /// Returns the expression that has been build and checks whether it evaluates to an RDF term.
     pub fn build(self) -> DFResult<Expr> {
-        self.encoding()?;
+        // The encoding has been checked when creating the builder.
         Ok(self.build_any())
     }
 
@@ -956,14 +999,8 @@ impl<'root> RdfFusionExprBuilder<'root> {
     ///
     /// This is a terminating builder function as it no longer produces an RDF term as output.
     pub fn build_same_term(self, rhs: Expr) -> DFResult<Expr> {
-        let inputs = [self.expr, rhs];
-        let encodings = self.context.get_encodings(&inputs)?;
-
-        // If they share an encoding, just return it.
-        if encodings.len() == 1 {
-            let [lhs, rhs] = inputs;
-            return Ok(lhs.eq(rhs));
-        }
+        let rhs = self.context.try_create_builder(rhs)?;
+        let encodings = [self.encoding, rhs.encoding];
 
         let supported_encodings = &[
             EncodingName::PlainTerm,
@@ -974,17 +1011,8 @@ impl<'root> RdfFusionExprBuilder<'root> {
         let input_encoding =
             decide_input_encoding(supported_encodings.as_slice(), &encodings)?;
 
-        let [lhs, rhs] = inputs;
-        let lhs = self
-            .context
-            .try_create_builder(lhs)?
-            .with_encoding(input_encoding)?
-            .build()?;
-        let rhs = self
-            .context
-            .try_create_builder(rhs)?
-            .with_encoding(input_encoding)?
-            .build()?;
+        let lhs = self.with_encoding(input_encoding)?.build()?;
+        let rhs = rhs.with_encoding(input_encoding)?.build()?;
 
         Ok(lhs.eq(rhs))
     }
@@ -993,20 +1021,11 @@ impl<'root> RdfFusionExprBuilder<'root> {
     ///
     /// This is a terminating builder function as it no longer produces an RDF term as output.
     pub fn build_effective_boolean_value(self) -> DFResult<Expr> {
-        let args = vec![self.expr.clone()]
-            .into_iter()
-            .map(|e| {
-                self.context
-                    .try_create_builder(e)?
-                    .with_encoding(EncodingName::TypedFamily)?
-                    .build()
-            })
-            .collect::<DFResult<Vec<_>>>()?;
-
         let udf = self
             .context
             .create_builtin_udf(BuiltinName::EffectiveBooleanValue)?;
-        Ok(udf.call(args))
+        let arg = self.with_encoding(EncodingName::TypedFamily)?.build()?;
+        Ok(udf.call(vec![arg]))
     }
 
     /// Builds an expression that checks if two terms are compatible for a join.
@@ -1024,7 +1043,7 @@ impl<'root> RdfFusionExprBuilder<'root> {
     ///
     /// This is a terminating builder function as it no longer produces an RDF term as output.
     pub fn build_same_term_scalar(self, scalar: TermRef<'_>) -> DFResult<Expr> {
-        let encoding_name = self.encoding()?;
+        let encoding_name = self.encoding;
         let literal = match encoding_name {
             EncodingName::PlainTerm => PLAIN_TERM_ENCODING
                 .encode_term(Ok(scalar))?

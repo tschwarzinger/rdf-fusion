@@ -1,4 +1,5 @@
 use crate::encoding::object_id::{DecodeObjectIdsNode, EncodeAsObjectIdNode};
+use crate::expr::expr_data_type;
 use crate::extend::ExtendNode;
 use crate::join::{SparqlJoinNode, SparqlJoinType, compute_sparql_join_columns};
 use crate::logical_plan_builder_context::RdfFusionLogicalPlanBuilderContext;
@@ -10,7 +11,7 @@ use datafusion::common::tree_node::{TreeNode, TreeNodeRecursion};
 use datafusion::common::{Column, DFSchema, DFSchemaRef, plan_datafusion_err, plan_err};
 use datafusion::common::{ExprSchema, ScalarValue};
 use datafusion::logical_expr::{
-    Expr, ExprSchemable, Extension, LogicalPlan, LogicalPlanBuilder, Sort, SortExpr,
+    Expr, Extension, LogicalPlan, LogicalPlanBuilder, Sort, SortExpr,
     UserDefinedLogicalNode, col,
 };
 use datafusion::logical_expr::{Projection, Union, lit};
@@ -137,8 +138,8 @@ impl RdfFusionLogicalPlanBuilder {
     /// - [SPARQL 1.1 - Effective Boolean Value (EBV)](https://www.w3.org/TR/sparql11-query/#ebv)
     pub fn filter(self, expression: Expr) -> DFResult<RdfFusionLogicalPlanBuilder> {
         let decoded = self.decode_for_exprs(std::slice::from_ref(&expression))?;
-        let (_, field) = expression.to_field(decoded.schema())?;
-        let expression = match field.data_type() {
+        let data_type = expr_data_type(&expression, decoded.schema())?;
+        let expression = match data_type {
             DataType::Boolean => expression,
             _ => decoded
                 .expr_builder(expression)?

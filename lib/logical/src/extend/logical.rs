@@ -1,8 +1,7 @@
+use crate::expr::expr_data_type_and_nullable;
 use datafusion::arrow::datatypes::{Field, Fields};
 use datafusion::common::{Column, DFSchema, DFSchemaRef, plan_err};
-use datafusion::logical_expr::{
-    Expr, ExprSchemable, LogicalPlan, UserDefinedLogicalNodeCore,
-};
+use datafusion::logical_expr::{Expr, LogicalPlan, UserDefinedLogicalNodeCore};
 use rdf_fusion_common::DFResult;
 use rdf_fusion_common::Variable;
 use std::cmp::Ordering;
@@ -126,7 +125,7 @@ fn compute_schema(
     expression: &Expr,
 ) -> DFResult<DFSchemaRef> {
     let column = Column::new_unqualified(variable.as_str());
-    let field = expression.to_field(inner.schema())?.1;
+    let (data_type, nullable) = expr_data_type_and_nullable(expression, inner.schema())?;
 
     let mut fields = inner
         .schema()
@@ -134,11 +133,7 @@ fn compute_schema(
         .iter()
         .map(|f| f.as_ref().clone())
         .collect::<Vec<_>>();
-    fields.push(Field::new(
-        column.name,
-        field.data_type().clone(),
-        field.is_nullable(),
-    ));
+    fields.push(Field::new(column.name, data_type, nullable));
 
     let fields = fields.into_iter().collect::<Fields>();
     let schema = DFSchema::from_unqualified_fields(fields, HashMap::new())?;

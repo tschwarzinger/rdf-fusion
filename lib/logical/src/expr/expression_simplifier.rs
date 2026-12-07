@@ -1,5 +1,5 @@
 use crate::expr::scalars::try_extract_scalar_term;
-use crate::expr::unwrap_encoding_changes;
+use crate::expr::{expr_data_type, unwrap_encoding_changes};
 use datafusion::common::tree_node::{Transformed, TreeNode, TreeNodeRecursion};
 use datafusion::common::{DFSchema, DFSchemaRef, plan_datafusion_err};
 use datafusion::logical_expr::expr::ScalarFunction;
@@ -77,7 +77,7 @@ impl SimplifySparqlExpressionsRule {
             }
             RewriteCandidate::DecodeTerm => {
                 if let Some(arg) = scalar_function.args.first() {
-                    let dt = arg.get_type(input_schema);
+                    let dt = expr_data_type(arg, input_schema);
                     if let Ok(datafusion::arrow::datatypes::DataType::Struct(_)) = dt {
                         return Ok(Transformed::yes(scalar_function.args[0].clone()));
                     }
@@ -177,10 +177,12 @@ impl OptimizerRule for SimplifySparqlExpressionsRule {
         plan.map_expressions(|expr| {
             let name = name_preserver.save(&expr);
             let expr = self.try_rewrite_expression(expr, &schema)?;
-            Ok(Transformed::new_transformed(
-                name.restore(expr.data),
-                expr.transformed,
-            ))
+            let data = if expr.transformed {
+                name.restore(expr.data)
+            } else {
+                expr.data
+            };
+            Ok(Transformed::new_transformed(data, expr.transformed))
         })
     }
 }
@@ -193,7 +195,27 @@ fn contains_rewrite_candidate(plan: &LogicalPlan) -> DFResult<bool> {
         found = expr.exists(|expr| {
             Ok(match expr {
                 Expr::ScalarFunction(scalar_function) => {
-                    RewriteCandidate::from_name(scalar_function.func.name()).is_some()
+                    match RewriteCandidate::from_name(scalar_function.func.name()) {
+                        Some(RewriteCandidate::EffectiveBooleanValue) => matches!(
+                            scalar_function.args.first(),
+                            Some(Expr::ScalarFunction(inner))
+                                if inner.func.name().eq_ignore_ascii_case("BOOLEAN_AS_TERM")
+                        ),
+                        Some(RewriteCandidate::Equal) => {
+                            scalar_function.args.len() == 2
+                                && (matches!(
+                                    unwrap_encoding_changes(&scalar_function.args[0]),
+                                    Expr::Literal(_, _)
+                                ) || matches!(
+                                    unwrap_encoding_changes(&scalar_function.args[1]),
+                                    Expr::Literal(_, _)
+                                ))
+                        }
+                        Some(
+                            RewriteCandidate::IsCompatible | RewriteCandidate::DecodeTerm,
+                        ) => true,
+                        None => false,
+                    }
                 }
                 _ => false,
             })
@@ -268,16 +290,16 @@ fn try_replace_equality_with_same_term(
     };
 
     let other_expression = unwrap_encoding_changes(other_expression);
-    let field = other_expression.to_field(schema)?.1;
+    let data_type = expr_data_type(other_expression, schema)?;
     let encoding = encodings
-        .try_get_encoding_name(field.data_type())
+        .try_get_encoding_name(&data_type)
         .ok_or_else(|| plan_datafusion_err!("Expected comparison with RDF terms"))?;
 
     if encoding == EncodingName::TypedFamily || encoding == EncodingName::ObjectId {
         return Ok(Transformed::no(Expr::ScalarFunction(scalar_function)));
     }
 
-    replace_equality_with_same_term(encodings, registry, schema, term, other_expression)
+    replace_equality_with_same_term(encodings, registry, encoding, term, other_expression)
 }
 
 /// Execute the replacement for [try_replace_equality_with_same_term] when all preconditions are
@@ -286,13 +308,10 @@ fn try_replace_equality_with_same_term(
 fn replace_equality_with_same_term(
     encodings: &RdfFusionEncodings,
     registry: &dyn RdfFusionFunctionRegistry,
-    schema: &DFSchema,
+    encoding_name: EncodingName,
     term: Term,
     other_expression: &Expr,
 ) -> DFResult<Transformed<Expr>> {
-    let encoding_name = encodings
-        .try_get_encoding_name(other_expression.to_field(schema)?.1.data_type())
-        .unwrap();
     let scalar = match encoding_name {
         EncodingName::PlainTerm => encodings
             .plain_term()
@@ -321,28 +340,22 @@ fn replace_equality_with_same_term(
 fn try_replace_boolean_round_trip(
     scalar_function: ScalarFunction,
 ) -> DFResult<Transformed<Expr>> {
-    let (inner_built_in, args) = match &scalar_function.args[0] {
-        Expr::ScalarFunction(inner_function) => {
-            let built_in = BuiltinName::try_from(inner_function.func.name());
-            let Ok(built_in) = built_in else {
-                return Ok(Transformed::no(Expr::ScalarFunction(scalar_function)));
-            };
-            (built_in, &inner_function.args)
-        }
-        _ => return Ok(Transformed::no(Expr::ScalarFunction(scalar_function))),
+    let Expr::ScalarFunction(inner_function) = &scalar_function.args[0] else {
+        return Ok(Transformed::no(Expr::ScalarFunction(scalar_function)));
     };
-
-    match inner_built_in {
-        BuiltinName::NativeBooleanAsTerm => {
-            assert_eq!(
-                args.len(),
-                1,
-                "Unexpected number of args for BOOLEAN_AS_TERM"
-            );
-            Ok(Transformed::yes(args[0].clone()))
-        }
-        _ => Ok(Transformed::no(Expr::ScalarFunction(scalar_function))),
+    if !inner_function
+        .func
+        .name()
+        .eq_ignore_ascii_case("BOOLEAN_AS_TERM")
+    {
+        return Ok(Transformed::no(Expr::ScalarFunction(scalar_function)));
     }
+    assert_eq!(
+        inner_function.args.len(),
+        1,
+        "Unexpected number of args for BOOLEAN_AS_TERM"
+    );
+    Ok(Transformed::yes(inner_function.args[0].clone()))
 }
 
 #[cfg(test)]
