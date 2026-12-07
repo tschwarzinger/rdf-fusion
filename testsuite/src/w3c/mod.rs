@@ -1,5 +1,5 @@
 pub mod custom_functions;
-mod evaluation;
+pub mod evaluation;
 pub mod files;
 pub mod manifest;
 pub mod report;

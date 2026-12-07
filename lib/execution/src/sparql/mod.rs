@@ -3,7 +3,7 @@
 mod error;
 mod evaluate_query;
 mod explanation;
-mod optimizer;
+pub mod optimizer;
 mod options;
 mod update;
 

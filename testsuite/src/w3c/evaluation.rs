@@ -3,6 +3,7 @@ use crate::w3c::files::{W3CTestRuntime, guess_rdf_format};
 use crate::w3c::utils::{W3CTestUtils, are_query_results_isomorphic, results_diff};
 use crate::w3c::{StoreConfig, StoreFactory, default_registry};
 use anyhow::{Context, bail, ensure};
+use datafusion::execution::runtime_env::RuntimeEnv;
 use datafusion::physical_plan::displayable;
 use futures::StreamExt;
 use rdf_fusion::common::{GraphName, NamedOrBlankNode};
@@ -43,6 +44,104 @@ impl Test for W3CSparqlEvaluationTest {
     }
 }
 
+/// Builds the [`StoreConfig`] for a W3C SPARQL test, including any `FROM` and `FROM NAMED` graphs
+/// referenced by `query_str`.
+pub fn store_config_for_test<'a>(
+    test_data: &crate::w3c::manifest::Test,
+    query_str: &'a str,
+    options: &QueryOptions,
+    runtime_env: Arc<RuntimeEnv>,
+) -> anyhow::Result<(rdf_fusion_sparql_parser::ast::Query<'a>, StoreConfig)> {
+    let parser_config = query_options_to_parser(options).build();
+    let ast_query = SparqlParser::new(query_str, default_registry())
+        .parse_query()
+        .context("Failure to parse query")?;
+    let dataset = query_dataset(&ast_query, &parser_config)?;
+
+    let mut default_graphs = Vec::new();
+    if let Some(data) = &test_data.data {
+        default_graphs.push((
+            GraphName::DefaultGraph,
+            RdfFileSourceConfig {
+                url: url::Url::parse(data)?,
+                format: guess_rdf_format(data)?,
+            },
+        ));
+    }
+
+    let mut named_graphs = Vec::new();
+    let mut seen_named_graphs = HashSet::new();
+    for (name, value) in &test_data.graph_data {
+        named_graphs.push((
+            name.clone(),
+            RdfFileSourceConfig {
+                url: url::Url::parse(value)?,
+                format: guess_rdf_format(value)?,
+            },
+        ));
+        seen_named_graphs.insert((name.clone(), value.clone()));
+    }
+
+    // FROM and FROM NAMED support.
+    if !dataset.is_default_dataset() {
+        for graph_name in dataset.default_graph_graphs().unwrap_or(&[]) {
+            let GraphName::NamedNode(graph_node) = graph_name else {
+                bail!("Invalid FROM in query {}", pretty_printable(&ast_query));
+            };
+            let url = graph_node.as_str().to_string();
+            // IRIs without a known RDF file extension are graph names that are provided by
+            // the test data (e.g., a TriG file) and not files that should be loaded.
+            let Ok(format) = guess_rdf_format(&url) else {
+                continue;
+            };
+            // FROM graphs are loaded as named graphs. The query's dataset then merges them
+            // into its default graph.
+            if !seen_named_graphs.contains(&(graph_node.clone(), url.clone())) {
+                named_graphs.push((
+                    graph_node.clone(),
+                    RdfFileSourceConfig {
+                        url: url::Url::parse(&url)?,
+                        format,
+                    },
+                ));
+                seen_named_graphs.insert((graph_node.clone(), url));
+            }
+        }
+        for graph_name in dataset.available_named_graphs().unwrap_or(&[]) {
+            let NamedOrBlankNode::NamedNode(graph_node) = graph_name else {
+                bail!(
+                    "Invalid FROM NAMED in query {}",
+                    pretty_printable(&ast_query)
+                );
+            };
+            let url = graph_node.as_str().to_string();
+            // See FROM above.
+            let Ok(format) = guess_rdf_format(&url) else {
+                continue;
+            };
+            if !seen_named_graphs.contains(&(graph_node.clone(), url.clone())) {
+                named_graphs.push((
+                    graph_node.clone(),
+                    RdfFileSourceConfig {
+                        url: url::Url::parse(&url)?,
+                        format,
+                    },
+                ));
+                seen_named_graphs.insert((graph_node.clone(), url));
+            }
+        }
+    }
+
+    Ok((
+        ast_query,
+        StoreConfig {
+            runtime_env,
+            default_graphs,
+            named_graphs,
+        },
+    ))
+}
+
 impl W3CSparqlEvaluationTest {
     async fn execute(&self) -> anyhow::Result<()> {
         let query_file = self.test_data.query.as_deref().context("No action found")?;
@@ -51,92 +150,14 @@ impl W3CSparqlEvaluationTest {
             ..QueryOptions::default()
         };
         let query_str = self.runtime.read_file_to_string(query_file).await?;
-        let parser_config = query_options_to_parser(&options).build();
-        let ast_query = SparqlParser::new(&query_str, default_registry())
-            .parse_query()
-            .context("Failure to parse query")?;
-        let dataset = query_dataset(&ast_query, &parser_config)?;
+        let (ast_query, store_config) = store_config_for_test(
+            &self.test_data,
+            &query_str,
+            &options,
+            self.runtime.fresh_env(),
+        )?;
 
-        let mut default_graphs = Vec::new();
-        if let Some(data) = &self.test_data.data {
-            default_graphs.push((
-                GraphName::DefaultGraph,
-                RdfFileSourceConfig {
-                    url: url::Url::parse(data)?,
-                    format: guess_rdf_format(data)?,
-                },
-            ));
-        }
-
-        let mut named_graphs = Vec::new();
-        let mut seen_named_graphs = HashSet::new();
-        for (name, value) in &self.test_data.graph_data {
-            named_graphs.push((
-                name.clone(),
-                RdfFileSourceConfig {
-                    url: url::Url::parse(value)?,
-                    format: guess_rdf_format(value)?,
-                },
-            ));
-            seen_named_graphs.insert((name.clone(), value.clone()));
-        }
-
-        // FROM and FROM NAMED support.
-        if !dataset.is_default_dataset() {
-            for graph_name in dataset.default_graph_graphs().unwrap_or(&[]) {
-                let GraphName::NamedNode(graph_node) = graph_name else {
-                    bail!("Invalid FROM in query {}", pretty_printable(&ast_query));
-                };
-                let url = graph_node.as_str().to_string();
-                // IRIs without a known RDF file extension are graph names that are provided by
-                // the test data (e.g., a TriG file) and not files that should be loaded.
-                let Ok(format) = guess_rdf_format(&url) else {
-                    continue;
-                };
-                // FROM graphs are loaded as named graphs. The query's dataset then merges them
-                // into its default graph.
-                if !seen_named_graphs.contains(&(graph_node.clone(), url.clone())) {
-                    named_graphs.push((
-                        graph_node.clone(),
-                        RdfFileSourceConfig {
-                            url: url::Url::parse(&url)?,
-                            format,
-                        },
-                    ));
-                    seen_named_graphs.insert((graph_node.clone(), url));
-                }
-            }
-            for graph_name in dataset.available_named_graphs().unwrap_or(&[]) {
-                let NamedOrBlankNode::NamedNode(graph_node) = graph_name else {
-                    bail!(
-                        "Invalid FROM NAMED in query {}",
-                        pretty_printable(&ast_query)
-                    );
-                };
-                let url = graph_node.as_str().to_string();
-                // See FROM above.
-                let Ok(format) = guess_rdf_format(&url) else {
-                    continue;
-                };
-                if !seen_named_graphs.contains(&(graph_node.clone(), url.clone())) {
-                    named_graphs.push((
-                        graph_node.clone(),
-                        RdfFileSourceConfig {
-                            url: url::Url::parse(&url)?,
-                            format,
-                        },
-                    ));
-                    seen_named_graphs.insert((graph_node.clone(), url));
-                }
-            }
-        }
-
-        let store = (self.store_factory)(StoreConfig {
-            runtime_env: self.runtime.fresh_env(),
-            default_graphs,
-            named_graphs,
-        })
-        .await?;
+        let store = (self.store_factory)(store_config).await?;
 
         if self.optimize_after_load {
             store.optimize().await?;

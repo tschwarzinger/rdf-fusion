@@ -1,3 +1,11 @@
+mod fast_join_selection;
+mod single_pass_projection_pushdown;
+mod skippable_ensure_requirements;
+
+pub use fast_join_selection::FastJoinSelection;
+pub use single_pass_projection_pushdown::SinglePassProjectionPushdown;
+pub use skippable_ensure_requirements::SkippableEnsureRequirements;
+
 use crate::sparql::OptimizationLevel;
 use datafusion::optimizer::decorrelate_predicate_subquery::DecorrelatePredicateSubquery;
 use datafusion::optimizer::eliminate_cross_join::EliminateCrossJoin;
@@ -19,14 +27,11 @@ use datafusion::physical_optimizer::PhysicalOptimizerRule;
 use datafusion::physical_optimizer::aggregate_statistics::AggregateStatistics;
 use datafusion::physical_optimizer::combine_partial_final_agg::CombinePartialFinalAggregate;
 use datafusion::physical_optimizer::ensure_coop::EnsureCooperative;
-use datafusion::physical_optimizer::ensure_requirements::EnsureRequirements;
 use datafusion::physical_optimizer::filter_pushdown::FilterPushdown;
-use datafusion::physical_optimizer::join_selection::JoinSelection;
 use datafusion::physical_optimizer::limit_pushdown::LimitPushdown;
 use datafusion::physical_optimizer::limited_distinct_aggregation::LimitedDistinctAggregation;
 use datafusion::physical_optimizer::optimizer::PhysicalOptimizer;
 use datafusion::physical_optimizer::output_requirements::OutputRequirements;
-use datafusion::physical_optimizer::projection_pushdown::ProjectionPushdown;
 use datafusion::physical_optimizer::pushdown_sort::PushdownSort;
 use datafusion::physical_optimizer::sanity_checker::SanityCheckPlan;
 use datafusion::physical_optimizer::update_aggr_exprs::OptimizeAggregateOrder;
@@ -145,10 +150,10 @@ pub fn create_pyhsical_optimizer_rules(
 ///
 /// - [`OutputRequirements`] (added and removed again) preserves the ordering and distribution of
 ///   the query's result (e.g., for `ORDER BY`).
-/// - [`JoinSelection`] resolves the partition mode of hash joins. Hash joins in the `Auto` mode
-///   cannot be executed.
-/// - [`EnsureRequirements`] inserts the repartitioning and sorting that operators require (e.g.,
-///   hash partitioning for a partitioned aggregation).
+/// - [`FastJoinSelection`] resolves the partition mode of hash joins. Hash joins in the `Auto`
+///   mode cannot be executed.
+/// - [`SkippableEnsureRequirements`] inserts the repartitioning and sorting that operators require
+///   (e.g., hash partitioning for a partitioned aggregation).
 /// - [`EnsureCooperative`] makes long-running operators yield to the runtime, such that queries can
 ///   be cancelled.
 /// - [`SanityCheckPlan`] does not change the plan but rejects plans that violate the ordering or
@@ -156,8 +161,8 @@ pub fn create_pyhsical_optimizer_rules(
 fn create_essential_physical_optimizers() -> Vec<PhysicalOptimizerRuleRef> {
     vec![
         Arc::new(OutputRequirements::new_add_mode()),
-        Arc::new(JoinSelection::new()),
-        Arc::new(EnsureRequirements::new()),
+        Arc::new(FastJoinSelection::new()),
+        Arc::new(SkippableEnsureRequirements::new()),
         Arc::new(OutputRequirements::new_remove_mode()),
         Arc::new(EnsureCooperative::new()),
         Arc::new(SanityCheckPlan::new()),
@@ -184,25 +189,71 @@ fn create_essential_physical_optimizers() -> Vec<PhysicalOptimizerRuleRef> {
 /// Rules that did not change the plans of the evaluated queries (BSBM, W3C test suite) but
 /// can apply to SPARQL queries are kept. For example, [`LimitPushdown`] and [`PushdownSort`] apply
 /// to the Parquet quad scans, which support limits and sort orders.
+///
+/// [`SinglePassProjectionPushdown`] runs once after [`LimitPushdown`] rather than before and after
+/// it (as in [`PhysicalOptimizer::new`]), since the intermediate rules between DataFusion's two
+/// projection pushdown passes are omitted here and `LimitPushdown` passes through projections.
 fn create_default_physical_optimizers() -> Vec<PhysicalOptimizerRuleRef> {
     vec![
         Arc::new(OutputRequirements::new_add_mode()),
         Arc::new(AggregateStatistics::new()),
-        Arc::new(JoinSelection::new()),
+        Arc::new(FastJoinSelection::new()),
         Arc::new(LimitedDistinctAggregation::new()),
         Arc::new(FilterPushdown::new()),
-        Arc::new(EnsureRequirements::new()),
+        Arc::new(SkippableEnsureRequirements::new()),
         Arc::new(CombinePartialFinalAggregate::new()),
         Arc::new(OptimizeAggregateOrder::new()),
-        Arc::new(ProjectionPushdown::new()),
         Arc::new(OutputRequirements::new_remove_mode()),
         Arc::new(LimitPushdown::new()),
-        Arc::new(ProjectionPushdown::new()),
+        Arc::new(SinglePassProjectionPushdown::new()),
         Arc::new(PushdownSort::new()),
         Arc::new(EnsureCooperative::new()),
         Arc::new(FilterPushdown::new_post_optimization()),
         Arc::new(SanityCheckPlan::new()),
     ]
+}
+
+#[cfg(test)]
+mod test_utils {
+    use datafusion::arrow::array::Int32Array;
+    use datafusion::arrow::datatypes::{DataType, Field, Schema};
+    use datafusion::arrow::record_batch::RecordBatch;
+    use datafusion::common::config::ConfigOptions;
+    use datafusion::datasource::memory::MemorySourceConfig;
+    use datafusion::physical_plan::{ExecutionPlan, displayable};
+    use std::sync::Arc;
+
+    pub(super) fn single_col_schema(name: &str) -> Arc<Schema> {
+        Arc::new(Schema::new(vec![Field::new(name, DataType::Int32, false)]))
+    }
+
+    pub(super) fn two_col_schema(a: &str, b: &str) -> Arc<Schema> {
+        Arc::new(Schema::new(vec![
+            Field::new(a, DataType::Int32, false),
+            Field::new(b, DataType::Int32, false),
+        ]))
+    }
+
+    pub(super) fn mem_exec(name: &str, values: Vec<i32>) -> Arc<dyn ExecutionPlan> {
+        let schema = single_col_schema(name);
+        let batch = RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![Arc::new(Int32Array::from(values))],
+        )
+        .unwrap();
+        MemorySourceConfig::try_new_exec(&[vec![batch]], schema, None).unwrap()
+    }
+
+    pub(super) fn single_partition_config(join_reordering: bool) -> ConfigOptions {
+        let mut config = ConfigOptions::new();
+        config.execution.target_partitions = 1;
+        config.optimizer.join_reordering = join_reordering;
+        config
+    }
+
+    pub(super) fn plan_str(plan: &Arc<dyn ExecutionPlan>) -> String {
+        displayable(plan.as_ref()).indent(true).to_string()
+    }
 }
 
 #[cfg(test)]
