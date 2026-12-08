@@ -322,7 +322,8 @@ pub async fn convert_rdf_to_parquet_stream(
         encoding: quad_storage_encoding,
     });
 
-    let context = RdfFusionContextBuilder::new(dummy_storage)
+    let context = RdfFusionContextBuilder::new()
+        .with_storage(dummy_storage)
         .with_single_partition_session_config()
         .with_runtime_env(Some(runtime))
         .build()
@@ -410,7 +411,8 @@ async fn create_parquet_context(
             .await
             .map_err(|e| e.to_string())?;
 
-        let context = RdfFusionContextBuilder::new(Arc::new(storage))
+        let context = RdfFusionContextBuilder::new()
+            .with_storage(Arc::new(storage))
             .with_session_config(Some(session_config))
             .with_runtime_env(Some(runtime))
             .build()

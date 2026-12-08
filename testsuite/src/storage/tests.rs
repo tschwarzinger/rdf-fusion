@@ -323,7 +323,8 @@ pub async fn empty_remove(storage: Arc<dyn QuadStorage>) -> Result<()> {
 }
 
 async fn create_session_context(quad_storage: &Arc<dyn QuadStorage>) -> SessionContext {
-    let context = RdfFusionContextBuilder::new(Arc::clone(quad_storage))
+    let context = RdfFusionContextBuilder::new()
+        .with_storage(Arc::clone(quad_storage))
         .with_single_partition_session_config()
         .build()
         .expect("Default in-memory works. Session config is set.");

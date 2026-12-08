@@ -463,7 +463,8 @@ impl TestEnv {
 
     /// Creates an [`RdfFusionContext`] that shares the runtime environment of this session.
     fn rdf_fusion_context(&self, storage: Arc<dyn QuadStorage>) -> RdfFusionContext {
-        RdfFusionContextBuilder::new(storage)
+        RdfFusionContextBuilder::new()
+            .with_storage(storage)
             .with_session_config(Some(self.session_config.clone()))
             .with_runtime_env(Some(self.context.runtime_env()))
             .build()

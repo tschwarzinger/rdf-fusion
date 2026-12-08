@@ -5,17 +5,14 @@ use datafusion::common::{HashSet, exec_datafusion_err};
 use datafusion::datasource::TableProvider;
 use datafusion::datasource::{DefaultTableSource, MemTable};
 use datafusion::execution::SessionState;
-use datafusion::execution::runtime_env::RuntimeEnvBuilder;
 use datafusion::logical_expr::LogicalPlanBuilder;
 use datafusion::physical_plan::ExecutionPlan;
-use datafusion::prelude::SessionConfig;
 use rdf_fusion::common::quads::{COL_GRAPH, COL_OBJECT, COL_PREDICATE, COL_SUBJECT};
 use rdf_fusion::common::{GraphName, NamedNode, Quad, QuadPattern, StorageError};
 use rdf_fusion::encoding::object_id::ObjectIdDictionary;
 use rdf_fusion::encoding::plain_term::{PlainTermArrayElementBuilder, PlainTermEncoding};
-use rdf_fusion::encoding::typed_family::TypedFamilyEncoding;
 use rdf_fusion::encoding::{EncodingArray, QuadStorageEncoding};
-use rdf_fusion::execution::RdfFusionContext;
+use rdf_fusion::execution::RdfFusionContextBuilder;
 use rdf_fusion::execution::results::QueryResultsFormat;
 use rdf_fusion::extensions::storage::{
     QuadStorage, QuadStorageSnapshot, QuadStorageTransaction,
@@ -42,13 +39,9 @@ pub async fn main() -> anyhow::Result<()> {
         ),
     ]);
 
-    let context = RdfFusionContext::new(
-        SessionConfig::default(),
-        RuntimeEnvBuilder::new().build_arc()?,
-        Arc::new(VecQuadStorage(Arc::new(vec))),
-        Arc::new(TypedFamilyEncoding::default()),
-    );
-    let store = Store::new(context);
+    let store: Store = RdfFusionContextBuilder::default()
+        .with_storage(Arc::new(VecQuadStorage(Arc::new(vec))))
+        .try_into()?;
 
     // Run SPARQL query.
     let query = "

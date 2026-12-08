@@ -606,12 +606,12 @@ async fn prepare_test_store_with_options(
             .insert(rdf_options);
     }
 
-    let rdf_context =
-        RdfFusionContextBuilder::new(Arc::clone(&storage) as Arc<dyn QuadStorage>)
-            .with_session_config(Some(rdf_session_config))
-            .with_runtime_env(Some(Arc::clone(&context.runtime_env())))
-            .build()
-            .unwrap();
+    let rdf_context = RdfFusionContextBuilder::new()
+        .with_storage(Arc::clone(&storage) as Arc<dyn QuadStorage>)
+        .with_session_config(Some(rdf_session_config))
+        .with_runtime_env(Some(Arc::clone(&context.runtime_env())))
+        .build()
+        .unwrap();
 
     (rdf_context, storage)
 }
@@ -852,12 +852,12 @@ async fn prepare_multi_file_test_store(
     let rdf_session_config = SessionConfig::new()
         .with_batch_size(8192)
         .with_target_partitions(target_partitions);
-    let rdf_context =
-        RdfFusionContextBuilder::new(Arc::clone(&storage) as Arc<dyn QuadStorage>)
-            .with_session_config(Some(rdf_session_config))
-            .with_runtime_env(Some(Arc::clone(&context.runtime_env())))
-            .build()
-            .unwrap();
+    let rdf_context = RdfFusionContextBuilder::new()
+        .with_storage(Arc::clone(&storage) as Arc<dyn QuadStorage>)
+        .with_session_config(Some(rdf_session_config))
+        .with_runtime_env(Some(Arc::clone(&context.runtime_env())))
+        .build()
+        .unwrap();
 
     (rdf_context, storage)
 }

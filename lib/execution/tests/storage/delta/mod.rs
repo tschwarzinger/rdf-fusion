@@ -77,7 +77,8 @@ fn create_context(
     storage: Arc<dyn QuadStorage>,
     log_store: Arc<dyn LogStore>,
 ) -> SessionContext {
-    let ctx = RdfFusionContextBuilder::new(storage)
+    let ctx = RdfFusionContextBuilder::new()
+        .with_storage(storage)
         .build()
         .unwrap()
         .session_context()

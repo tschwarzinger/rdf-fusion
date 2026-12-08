@@ -15,6 +15,7 @@ use rdf_fusion_common::{
     BlankNode, GraphName, NamedNode, Quad, RdfDumpFormat, RdfFormat,
 };
 use rdf_fusion_encoding::{EncodingName, QuadStorageEncodingName};
+use rdf_fusion_execution::RdfFusionContextBuilder;
 use rdf_fusion_execution::sparql::QueryOptions;
 use rdf_fusion_storage::rdf_files::RdfFileScanOptions;
 use std::error::Error;
@@ -294,7 +295,11 @@ async fn test_limit_is_not_pushed_into_join_inputs() -> Result<(), Box<dyn Error
     // Uses the Delta Lake storage so that a limit pushed into its scans is detected as well.
     let storage =
         DeltaQuadsStorage::new_in_memory(QuadStorageEncodingName::ObjectId, vec![]).await;
-    let ctx = StoreTestContext::from_store(Store::with_storage(Arc::new(storage)));
+    let ctx = StoreTestContext::from_store(
+        RdfFusionContextBuilder::new()
+            .with_storage(Arc::new(storage))
+            .try_into()?,
+    );
     let p1 = NamedNode::new_unchecked("http://example.com/p1");
     let p2 = NamedNode::new_unchecked("http://example.com/p2");
     let o = NamedNode::new_unchecked("http://example.com/o");

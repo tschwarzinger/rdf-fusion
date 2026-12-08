@@ -33,6 +33,7 @@ impl Test for W3CSparqlSyntaxTest {
     async fn run(&self) -> anyhow::Result<TestOutcome> {
         let content = self.runtime.read_file_to_string(&self.action_file).await?;
         let store = (self.store_factory)(StoreConfig {
+            builder: None,
             runtime_env: self.runtime.fresh_env(),
             default_graphs: vec![],
             named_graphs: vec![],

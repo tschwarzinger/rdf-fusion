@@ -9,6 +9,7 @@ use rdf_fusion::encoding::QuadStorageEncodingName;
 use rdf_fusion::storage::delta::DeltaQuadsStorage;
 use rdf_fusion::store::Store;
 use rdf_fusion_common::{GraphName, NamedNode, Quad};
+use rdf_fusion_execution::RdfFusionContextBuilder;
 use rdf_fusion_execution::results::QueryResults;
 use std::sync::Arc;
 use tokio::runtime::Builder;
@@ -191,5 +192,8 @@ async fn assert_number_of_results(result: QueryResults, n: usize) {
 async fn new_delta_store() -> Store {
     let storage =
         DeltaQuadsStorage::new_in_memory(QuadStorageEncodingName::ObjectId, vec![]).await;
-    Store::with_storage(Arc::new(storage))
+    RdfFusionContextBuilder::new()
+        .with_storage(Arc::new(storage))
+        .try_into()
+        .expect("building store should succeed")
 }

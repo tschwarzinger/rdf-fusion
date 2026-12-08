@@ -140,6 +140,7 @@ async fn parser_test_factory(
 ) -> anyhow::Result<Box<dyn Test>> {
     let runtime = W3CTestRuntime::new(TEST_RUNTIME_ENV.clone());
     let store = store_factory(StoreConfig {
+        builder: None,
         runtime_env: runtime.fresh_env(),
         default_graphs: vec![],
         named_graphs: vec![],

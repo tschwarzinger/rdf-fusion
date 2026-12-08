@@ -18,11 +18,16 @@ use datafusion::execution::runtime_env::RuntimeEnv;
 use futures::future::BoxFuture;
 use manifest::TestManifests;
 use rdf_fusion::common::{GraphName, NamedNode};
+use rdf_fusion::execution::RdfFusionContextBuilder;
 use rdf_fusion::storage::rdf_files::RdfFileSourceConfig;
 use rdf_fusion::store::Store;
 use std::sync::Arc;
 
 pub struct StoreConfig {
+    /// Customize the [`RdfFusionContextBuilder`] used for this [`Store`].
+    ///
+    /// If [`None`], a default is created automatically.
+    pub builder: Option<RdfFusionContextBuilder>,
     pub runtime_env: Arc<RuntimeEnv>,
     pub default_graphs: Vec<(GraphName, RdfFileSourceConfig)>,
     pub named_graphs: Vec<(NamedNode, RdfFileSourceConfig)>,

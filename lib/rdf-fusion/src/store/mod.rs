@@ -32,6 +32,7 @@
 
 mod dump;
 
+use datafusion::error::DataFusionError;
 pub use dump::{DumpEncoding, RdfDumpOptions, TripleFallbackStrategy};
 
 use crate::error::{LoaderError, SerializerError};
@@ -60,12 +61,12 @@ use rdf_fusion_encoding::string::STRING_ENCODING;
 use rdf_fusion_encoding::{
     QuadStorageEncoding, TermEncoding, quads_to_plain_term_dataframe,
 };
-use rdf_fusion_execution::RdfFusionContext;
 use rdf_fusion_execution::results::{QuadStream, QueryResults, QuerySolutionStream};
 use rdf_fusion_execution::sparql::QueryEvaluationError;
 use rdf_fusion_execution::sparql::{QueryExplanation, QueryOptions, UpdateOptions};
+use rdf_fusion_execution::{RdfFusionContext, RdfFusionContextBuilder};
 use rdf_fusion_extensions::storage::{
-    QuadStorage, QuadStorageGraphTarget, graph_target_to_plain_term_dataframe,
+    QuadStorageGraphTarget, graph_target_to_plain_term_dataframe,
 };
 use rdf_fusion_sparql_parser::{parse_query, parse_update};
 use rdf_fusion_storage::rdf_files::{ParseRdfFileNode, RdfFileScanOptions};
@@ -120,21 +121,9 @@ pub struct Store {
 }
 
 impl Store {
-    /// Creates a [Store] with the given [RdfFusionContext].
+    /// Creates a [`Store`] with the given [`RdfFusionContext`].
     pub fn new(context: RdfFusionContext) -> Store {
         Self { context }
-    }
-
-    /// Creates a [`Store`] with the given `storage` and the default configuration.
-    ///
-    /// For more control over the query engine, use [`Self::new`] and
-    /// [`RdfFusionContextBuilder`](rdf_fusion_execution::RdfFusionContextBuilder).
-    pub fn with_storage(storage: Arc<dyn QuadStorage>) -> Store {
-        let context = rdf_fusion_execution::RdfFusionContextBuilder::new(storage)
-            .with_single_partition_session_config()
-            .build()
-            .expect("The default configuration is valid");
-        Self::new(context)
     }
 
     /// Creates a [`Store`] with a simple in-memory storage for small datasets (e.g., in tests).
@@ -143,15 +132,16 @@ impl Store {
     /// datasets. See [`MemoryQuadStorage`](rdf_fusion_storage::memory::MemoryQuadStorage) for
     /// details.
     ///
-    /// For larger datasets, use [`Self::with_storage`] with a scalable storage (e.g., the Delta
+    /// For larger datasets, use [`RdfFusionContextBuilder::with_storage`] with a scalable storage (e.g., the Delta
     /// Lake storage).
     pub fn new_in_memory() -> Store {
-        Self::with_storage(Arc::new(
-            rdf_fusion_storage::memory::MemoryQuadStorage::new(),
-        ))
+        RdfFusionContextBuilder::default()
+            .in_memory()
+            .try_into()
+            .expect("building in-memory should succeed")
     }
 
-    /// Returns a reference to the underlying [RdfFusionContext].
+    /// Returns a reference to the underlying [`RdfFusionContext`].
     pub fn context(&self) -> &RdfFusionContext {
         &self.context
     }
@@ -964,6 +954,20 @@ impl Store {
             .storage()
             .validate(&self.context.session_context().state())
             .await
+    }
+}
+
+impl TryFrom<RdfFusionContextBuilder> for Store {
+    type Error = DataFusionError;
+
+    fn try_from(value: RdfFusionContextBuilder) -> Result<Self, Self::Error> {
+        Ok(value.build()?.into())
+    }
+}
+
+impl From<RdfFusionContext> for Store {
+    fn from(value: RdfFusionContext) -> Self {
+        Self { context: value }
     }
 }
 

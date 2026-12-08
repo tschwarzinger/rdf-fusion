@@ -135,6 +135,7 @@ pub fn store_config_for_test<'a>(
     Ok((
         ast_query,
         StoreConfig {
+            builder: None,
             runtime_env,
             default_graphs,
             named_graphs,

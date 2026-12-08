@@ -334,7 +334,8 @@ impl<'ctx> BenchmarkContext<'ctx> {
         let runtime_env = self.create_runtime_env().await;
 
         let session_config = self.context.config.data_fusion_config.clone();
-        let context = RdfFusionContextBuilder::new(delta_storage)
+        let context = RdfFusionContextBuilder::new()
+            .with_storage(delta_storage)
             .with_session_config(Some(session_config))
             .with_runtime_env(Some(runtime_env))
             .build()?;
@@ -427,7 +428,8 @@ impl<'ctx> BenchmarkContext<'ctx> {
                 }
             };
 
-        let context = RdfFusionContextBuilder::new(storage_backend)
+        let context = RdfFusionContextBuilder::new()
+            .with_storage(storage_backend)
             .with_session_config(Some(self.context.config.data_fusion_config.clone()))
             .with_runtime_env(Some(runtime_env))
             .build()

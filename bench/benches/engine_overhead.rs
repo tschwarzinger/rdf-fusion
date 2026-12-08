@@ -66,6 +66,7 @@ mod bench {
     use oxrdf::{Dataset, NamedOrBlankNode, Quad};
     use oxrdfio::{RdfFormat, RdfParser};
     use rdf_fusion::encoding::QuadStorageEncodingName;
+    use rdf_fusion::execution::RdfFusionContextBuilder;
     use rdf_fusion::execution::results::QueryResults;
     use rdf_fusion::execution::sparql::QueryOptions;
     use rdf_fusion::options::query_options_to_parser;
@@ -291,7 +292,7 @@ mod bench {
     }
 
     fn setup_rdf_fusion_parse(query_id: QueryId) -> RdfFusionParseInput {
-        let store = Store::with_storage(Arc::new(MemoryQuadStorage::new()));
+        let store = Store::new_in_memory();
         let parser_options = query_options_to_parser(&QueryOptions::default()).build();
         let query_text = load_query_text(query_id);
         RdfFusionParseInput {
@@ -303,7 +304,7 @@ mod bench {
 
     fn setup_rdf_fusion_plan(query_id: QueryId) -> RdfFusionQueryInput {
         let runtime = Builder::new_current_thread().enable_all().build().unwrap();
-        let store = Store::with_storage(Arc::new(MemoryQuadStorage::new()));
+        let store = Store::new_in_memory();
         let query_text = load_query_text(query_id);
         RdfFusionQueryInput {
             query_id,
@@ -316,8 +317,10 @@ mod bench {
     fn setup_rdf_fusion_full(query_id: QueryId) -> RdfFusionQueryInput {
         let runtime = Builder::new_current_thread().enable_all().build().unwrap();
         let dataset = load_dataset(&data_dir());
-        let store =
-            Store::with_storage(Arc::new(MemoryQuadStorage::from_dataset(dataset)));
+        let store = RdfFusionContextBuilder::new()
+            .with_storage(Arc::new(MemoryQuadStorage::from_dataset(dataset)))
+            .try_into()
+            .unwrap();
         let query_text = load_query_text(query_id);
         RdfFusionQueryInput {
             query_id,

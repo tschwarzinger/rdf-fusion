@@ -28,7 +28,8 @@ pub async fn create_store_for_result(
         .build(&state)
         .await
         .unwrap();
-    let context = RdfFusionContextBuilder::new(Arc::new(storage))
+    let context = RdfFusionContextBuilder::new()
+        .with_storage(Arc::new(storage))
         .with_runtime_env(Some(runtime_env))
         .build()
         .unwrap();

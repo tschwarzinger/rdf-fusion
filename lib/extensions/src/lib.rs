@@ -11,6 +11,8 @@
 
 mod context_view;
 pub mod functions;
+pub mod integration;
 pub mod storage;
 
 pub use context_view::*;
+pub use integration::*;

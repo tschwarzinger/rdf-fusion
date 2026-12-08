@@ -17,6 +17,7 @@ use rdf_fusion::encoding::{
     EncodingName, EncodingScalar, RdfFusionEncodings, TermEncoding,
     detect_encoding_from_types,
 };
+use rdf_fusion::execution::RdfFusionContextBuilder;
 use rdf_fusion::execution::results::QueryResultsFormat;
 use rdf_fusion::extensions::functions::FunctionName;
 use rdf_fusion::storage::rdf_files::RdfFileScanOptions;
@@ -27,22 +28,25 @@ use std::sync::Arc;
 /// This example shows how to register a custom aggregate SPARQL function that can be used by RDF Fusion.
 #[tokio::main]
 pub async fn main() -> anyhow::Result<()> {
+    // Declare our custom function.
+    let count_spider_udaf = |encodings| {
+        let udf = AggregateUDF::new_from_impl(CountSpiderUDAF::new(encodings));
+        Arc::new(udf)
+    };
+
+    // Build a store with our new function.
+    let store: Store = RdfFusionContextBuilder::default()
+        .in_memory()
+        .with_aggregate_functions(vec![Box::new(count_spider_udaf)])
+        .try_into()?;
+
     // Load data from a file.
-    let store = Store::new_in_memory();
     let file = tokio::fs::File::open("./examples/data/spiderman.ttl")
         .await
         .context("Could not find spiderman.ttl")?;
     store
         .load_from_reader(file, RdfFileScanOptions::with_format(RdfFormat::Turtle))
         .await?;
-
-    // Register our custom aggregate function.
-    let context = store.context();
-    context
-        .functions()
-        .register_udaf(Arc::new(AggregateUDF::new_from_impl(CountSpiderUDAF::new(
-            context.encodings().clone(),
-        ))))?;
 
     // Run the SPARQL query.
     let query = "
@@ -223,12 +227,19 @@ mod tests {
     use insta::assert_snapshot;
     use rdf_fusion::common::RdfFormat;
     use rdf_fusion::execution::results::QueryResultsFormat;
-    use rdf_fusion::store::Store;
     use tokio::fs::File;
 
     #[tokio::test]
     async fn test_count_spider() -> anyhow::Result<()> {
-        let store = Store::new_in_memory();
+        let count_spider_udaf = |encodings| {
+            let udf = AggregateUDF::new_from_impl(CountSpiderUDAF::new(encodings));
+            Arc::new(udf)
+        };
+
+        let store: Store = RdfFusionContextBuilder::default()
+            .in_memory()
+            .with_aggregate_functions(vec![Box::new(count_spider_udaf)])
+            .try_into()?;
 
         let file = File::open("./data/spiderman.ttl")
             .await
@@ -236,13 +247,6 @@ mod tests {
         store
             .load_from_reader(file, RdfFileScanOptions::with_format(RdfFormat::Turtle))
             .await?;
-
-        let context = store.context();
-        context
-            .functions()
-            .register_udaf(Arc::new(AggregateUDF::new_from_impl(
-                CountSpiderUDAF::new(context.encodings().clone()),
-            )))?;
 
         let query = "
         BASE <http://example.org/>

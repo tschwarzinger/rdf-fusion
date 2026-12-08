@@ -109,7 +109,8 @@ async fn create_loader(
 
     // The loader only uses the context for planning the load. The storage is a dummy.
     let dummy_storage = Arc::new(DeltaQuadsStorageBuilder::new().build().await.unwrap());
-    let context = RdfFusionContextBuilder::new(dummy_storage)
+    let context = RdfFusionContextBuilder::new()
+        .with_storage(dummy_storage)
         .with_session_config(Some(session_config))
         .build()
         .unwrap();

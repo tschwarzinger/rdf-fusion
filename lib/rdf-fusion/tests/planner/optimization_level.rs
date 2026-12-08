@@ -4,8 +4,6 @@ use rdf_fusion::common::{GraphNameRef, NamedNodeRef, QuadRef};
 use rdf_fusion::execution::results::QueryResults;
 use rdf_fusion::store::Store;
 use rdf_fusion_execution::RdfFusionContextBuilder;
-use rdf_fusion_storage::memory::MemoryQuadStorage;
-use std::sync::Arc;
 
 /// Queries whose plans require rewrites by DataFusion's optimizer rules. Each query is paired with
 /// its expected number of solutions.
@@ -59,7 +57,8 @@ async fn create_store(level: OptimizationLevel) -> Store {
         datafusion::prelude::SessionConfig::new().with_target_partitions(4);
     session_config.options_mut().extensions.insert(options);
 
-    let context = RdfFusionContextBuilder::new(Arc::new(MemoryQuadStorage::new()))
+    let context = RdfFusionContextBuilder::new()
+        .in_memory()
         .with_session_config(Some(session_config))
         .build()
         .unwrap();

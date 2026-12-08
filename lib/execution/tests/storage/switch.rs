@@ -193,7 +193,8 @@ pub(super) fn rdf_fusion_context(
     for (key, value) in options {
         config.options_mut().set(key, value).unwrap();
     }
-    RdfFusionContextBuilder::new(storage)
+    RdfFusionContextBuilder::new()
+        .with_storage(storage)
         .with_session_config(Some(config))
         .with_runtime_env(Some(context.runtime_env()))
         .build()

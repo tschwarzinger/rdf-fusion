@@ -63,6 +63,7 @@ impl W3CSparqlUpdateEvaluationTest {
         }
 
         let store = (self.store_factory)(StoreConfig {
+            builder: None,
             runtime_env: self.runtime.fresh_env(),
             default_graphs,
             named_graphs,
@@ -91,6 +92,7 @@ impl W3CSparqlUpdateEvaluationTest {
         }
 
         let result_store = (self.store_factory)(StoreConfig {
+            builder: None,
             runtime_env: self.runtime.fresh_env(),
             default_graphs: result_default_graphs,
             named_graphs: result_named_graphs,

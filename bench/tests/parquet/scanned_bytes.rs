@@ -121,7 +121,8 @@ async fn test_parquet_scanned_bytes() {
             .await
             .unwrap();
 
-        let context = RdfFusionContextBuilder::new(Arc::new(storage))
+        let context = RdfFusionContextBuilder::new()
+            .with_storage(Arc::new(storage))
             .with_single_partition_session_config()
             .with_runtime_env(Some(Arc::clone(
                 &base_store.context().session_context().runtime_env(),

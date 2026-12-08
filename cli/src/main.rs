@@ -190,7 +190,8 @@ async fn create_store(args: &Args) -> anyhow::Result<Store> {
         }
     };
 
-    let context = RdfFusionContextBuilder::new(storage)
+    let context = RdfFusionContextBuilder::new()
+        .with_storage(storage)
         .with_runtime_env(Some(runtime_env))
         .with_session_config(Some(session_config))
         .build()
@@ -304,7 +305,8 @@ async fn create_context_for_parquet_load(
     )
     .await?;
 
-    let context = RdfFusionContextBuilder::new(storage)
+    let context = RdfFusionContextBuilder::new()
+        .with_storage(storage)
         .with_runtime_env(Some(runtime_env))
         .build()
         .context("Failed to create RDF Fusion Context")?;

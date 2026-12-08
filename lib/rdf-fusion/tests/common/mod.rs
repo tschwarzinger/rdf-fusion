@@ -50,7 +50,8 @@ impl StoreTestContext {
             .await
             .unwrap();
 
-        let ctx = RdfFusionContextBuilder::new(Arc::new(storage))
+        let ctx = RdfFusionContextBuilder::new()
+            .with_storage(Arc::new(storage))
             .with_runtime_env(Some(runtime_env))
             .with_single_partition_session_config()
             .build()
