@@ -7,8 +7,11 @@ pub use rewrite::*;
 use datafusion::arrow::datatypes::{Field, Fields};
 use datafusion::common::{DFSchema, DFSchemaRef};
 use rdf_fusion_common::BlankNodeMatchingMode;
-use rdf_fusion_common::{TermPattern, TriplePattern, VariableRef};
+use rdf_fusion_common::{
+    TermPattern, TriplePattern, VariableRef, blank_node_column_name,
+};
 use rdf_fusion_encoding::QuadStorageEncoding;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -71,24 +74,26 @@ pub fn compute_schema_for_pattern(
     patterns: &[Option<TermPattern>],
     blank_node_mode: BlankNodeMatchingMode,
 ) -> DFSchemaRef {
-    let mut seen: HashSet<&str> = HashSet::new();
-    let mut fields: Vec<(&str, &Field)> = Vec::new();
+    let mut seen: HashSet<Cow<'_, str>> = HashSet::new();
+    let mut fields: Vec<(Cow<'_, str>, &Field)> = Vec::new();
 
     for (pattern, field) in patterns.iter().zip(inner_schema.fields()) {
         match pattern {
-            Some(TermPattern::Variable(variable))
-                if !seen.contains(variable.as_str()) =>
-            {
-                seen.insert(variable.as_str());
-                fields.push((variable.as_str(), field));
+            Some(TermPattern::Variable(variable)) => {
+                let name = Cow::Borrowed(variable.as_str());
+                if seen.insert(name.clone()) {
+                    fields.push((name, field));
+                }
             }
             // A blank node only leads to an output variable if it is matched like a variable
             Some(TermPattern::BlankNode(bnode))
-                if blank_node_mode == BlankNodeMatchingMode::Variable
-                    && !seen.contains(bnode.as_str()) =>
+                if blank_node_mode == BlankNodeMatchingMode::Variable =>
             {
-                seen.insert(bnode.as_str());
-                fields.push((bnode.as_str(), field));
+                let name: Cow<'_, str> =
+                    Cow::Owned(blank_node_column_name(bnode.as_ref()));
+                if seen.insert(name.clone()) {
+                    fields.push((name, field));
+                }
             }
             _ => {}
         }
@@ -97,7 +102,11 @@ pub fn compute_schema_for_pattern(
     let fields = fields
         .into_iter()
         .map(|(name, field)| {
-            Field::new(name, field.data_type().clone(), field.is_nullable())
+            Field::new(
+                name.as_ref(),
+                field.data_type().clone(),
+                field.is_nullable(),
+            )
         })
         .collect::<Fields>();
     Arc::new(

@@ -5,8 +5,9 @@ use datafusion::common::tree_node::{Transformed, TreeNode};
 use datafusion::logical_expr::{Extension, LogicalPlan, LogicalPlanBuilder, and, col};
 use datafusion::prelude::Expr;
 use rdf_fusion_common::DFResult;
-use rdf_fusion_common::{Term, TermPattern};
+use rdf_fusion_common::{Term, TermPattern, blank_node_column_name};
 use rdf_fusion_extensions::RdfFusionContextView;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 /// Rewrites a [PatternNode] into a set of filters and projections.
@@ -101,13 +102,14 @@ fn filter_same_variable(
         .into_iter()
         .zip(pattern.iter());
     for (column, pattern) in column_patterns {
-        // TODO: Support blank nodes?
-        if let Some(TermPattern::Variable(variable)) = pattern {
-            if !mappings.contains_key(variable) {
-                mappings.insert(variable.clone(), Vec::new());
+        let key = match pattern {
+            Some(TermPattern::Variable(variable)) => Cow::Borrowed(variable.as_str()),
+            Some(TermPattern::BlankNode(bnode)) => {
+                Cow::Owned(blank_node_column_name(bnode.as_ref()))
             }
-            mappings.get_mut(variable).unwrap().push(column.clone());
-        }
+            _ => continue,
+        };
+        mappings.entry(key).or_insert_with(Vec::new).push(column);
     }
 
     let mut constraints = Vec::new();
@@ -143,18 +145,18 @@ fn project_to_variables(
         .into_iter()
         .zip(patterns.iter())
         .filter_map(|(c, p)| match p {
-            Some(TermPattern::Variable(v)) => Some((c, v.as_str())),
-            Some(TermPattern::BlankNode(bnode)) => Some((c, bnode.as_str())),
+            Some(TermPattern::Variable(v)) => Some((c, Cow::Borrowed(v.as_str()))),
+            Some(TermPattern::BlankNode(bnode)) => {
+                Some((c, Cow::Owned(blank_node_column_name(bnode.as_ref()))))
+            }
             _ => None,
         });
 
     let mut already_projected = HashSet::new();
     let mut projections = Vec::new();
     for (old_name, new_name) in possible_projections {
-        if !already_projected.contains(new_name) {
-            already_projected.insert(new_name);
-
-            let expr = Expr::from(old_name).alias(new_name);
+        if already_projected.insert(new_name.clone()) {
+            let expr = Expr::from(old_name).alias(new_name.as_ref());
             projections.push(expr);
         }
     }

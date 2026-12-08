@@ -4,8 +4,7 @@ use datafusion::common::exec_err;
 use datafusion::execution::SendableRecordBatchStream;
 use datafusion::prelude::DataFrame;
 use futures::{Stream, StreamExt};
-use rdf_fusion_common::Variable;
-use rdf_fusion_common::{DFResult, Term};
+use rdf_fusion_common::{DFResult, Term, Variable, is_blank_node_column_name};
 use rdf_fusion_encoding::plain_term::decoders::DefaultPlainTermDecoder;
 use rdf_fusion_encoding::plain_term::{PLAIN_TERM_ENCODING, PlainTermEncoding};
 use rdf_fusion_encoding::string::{STRING_ENCODING, StringEncoding};
@@ -62,6 +61,7 @@ impl QuerySolutionStream {
             .schema()
             .fields()
             .iter()
+            .filter(|f| !is_blank_node_column_name(f.name()))
             .map(|f| Variable::new_unchecked(f.name()))
             .collect::<Vec<_>>()
             .into();

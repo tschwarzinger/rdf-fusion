@@ -338,3 +338,78 @@ async fn test_limit_is_not_pushed_into_join_inputs() -> Result<(), Box<dyn Error
 
     Ok(())
 }
+
+async fn store_with_sample_triples() -> Result<Store, Box<dyn Error>> {
+    let store = Store::new_in_memory();
+    store
+        .update(
+            "INSERT DATA {
+                <http://example.com/s1> <http://example.com/p> <http://example.com/o1> .
+                <http://example.com/s2> <http://example.com/p> <http://example.com/o2> .
+            }",
+        )
+        .await?;
+    Ok(store)
+}
+
+#[tokio::test]
+async fn test_blank_nodes_do_not_clash_with_variables() -> Result<(), Box<dyn Error>> {
+    let ctx = StoreTestContext::from_store(store_with_sample_triples().await?);
+
+    // Same triple pattern: `?x` and `_:x` must stay distinct.
+    ctx.assert_solution_count("SELECT ?x WHERE { ?x <http://example.com/p> _:x }", 2)
+        .await;
+    // Different triple patterns in the same BGP: `_:x` must not join with `?x`.
+    ctx.assert_solution_count(
+        "SELECT ?x WHERE { ?x <http://example.com/p> <http://example.com/o1> . _:x <http://example.com/p> <http://example.com/o2> }",
+        1,
+    )
+    .await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_ask_with_blank_node_columns() -> Result<(), Box<dyn Error>> {
+    let store = store_with_sample_triples().await?;
+
+    for query in [
+        "ASK { [] <http://example.com/p> <http://example.com/o1> }",
+        "ASK { _:b-0 <http://example.com/p> <http://example.com/o1> }",
+        "ASK { ?x <http://example.com/p> _:x }",
+    ] {
+        let QueryResults::Boolean(matched) = store.query(query).await? else {
+            panic!("expected boolean result for {query}");
+        };
+        assert!(matched, "expected true for {query}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_construct_with_blank_node_columns() -> Result<(), Box<dyn Error>> {
+    let store = store_with_sample_triples().await?;
+
+    for query in [
+        "CONSTRUCT { ?s <http://example.com/q> 1 } WHERE { ?s <http://example.com/p> [] }",
+        "CONSTRUCT { ?s <http://example.com/q> 1 } WHERE { ?s <http://example.com/p> _:s }",
+    ] {
+        let QueryResults::Graph(mut triples) = store.query(query).await? else {
+            panic!("expected graph result for {query}");
+        };
+        assert_eq!(triples.collect_as_graph().await?.len(), 2);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_insert_where_with_blank_node_columns() -> Result<(), Box<dyn Error>> {
+    let store = store_with_sample_triples().await?;
+    store
+        .update("INSERT { ?s <http://example.com/q> 1 } WHERE { ?s <http://example.com/p> _:s }")
+        .await?;
+
+    let ctx = StoreTestContext::from_store(store);
+    ctx.assert_solution_count("SELECT ?s WHERE { ?s <http://example.com/q> 1 }", 2)
+        .await;
+    Ok(())
+}

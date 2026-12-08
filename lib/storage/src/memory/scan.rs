@@ -33,6 +33,7 @@ use datafusion::physical_plan::{
 use rdf_fusion_common::{
     ActiveGraph, BlankNodeMatchingMode, GraphName, NamedNode, NamedNodePattern,
     NamedOrBlankNode, QuadComponent, QuadPattern, QuadRef, Term, TermPattern,
+    blank_node_column_name,
 };
 use rdf_fusion_encoding::plain_term::decoders::DefaultPlainTermDecoder;
 use rdf_fusion_encoding::plain_term::{
@@ -41,6 +42,7 @@ use rdf_fusion_encoding::plain_term::{
 use rdf_fusion_encoding::{
     EncodingArray, QuadStorageEncoding, TermDecoder, TermEncoding,
 };
+use std::borrow::Cow;
 use std::fmt::{Display, Formatter};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -271,15 +273,15 @@ fn repeated_variables(pattern: &QuadPattern) -> Vec<(QuadComponent, QuadComponen
         Some(pattern.triple_pattern.object.clone()),
     ];
 
-    let mut first_occurrences: Vec<(&str, QuadComponent)> = Vec::new();
+    let mut first_occurrences: Vec<(Cow<'_, str>, QuadComponent)> = Vec::new();
     let mut equalities = Vec::new();
     for (pattern_part, component) in patterns.iter().zip(QuadComponent::all()) {
         let name = match pattern_part {
-            Some(TermPattern::Variable(variable)) => variable.as_str(),
+            Some(TermPattern::Variable(variable)) => Cow::Borrowed(variable.as_str()),
             Some(TermPattern::BlankNode(node))
                 if pattern.blank_node_mode == BlankNodeMatchingMode::Variable =>
             {
-                node.as_str()
+                Cow::Owned(blank_node_column_name(node.as_ref()))
             }
             _ => continue,
         };

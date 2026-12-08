@@ -6,13 +6,14 @@ use crate::sparql::{QueryExplanation, QueryOptions, QueryVariant, RdfFusionQuery
 use datafusion::arrow::datatypes::Schema;
 use datafusion::common::instant::Instant;
 use datafusion::common::internal_err;
+use datafusion::execution::SendableRecordBatchStream;
 use datafusion::execution::SessionState;
 use datafusion::execution::context::QueryPlanner;
 use datafusion::logical_expr::LogicalPlan;
 use datafusion::physical_expr_common::metrics::Time;
 use datafusion::physical_plan::execute_stream;
 use futures::StreamExt;
-use rdf_fusion_common::{DFResult, MeasurePoll, Variable};
+use rdf_fusion_common::{DFResult, MeasurePoll, Variable, is_blank_node_column_name};
 use rdf_fusion_extensions::storage::QuadStorageSnapshot;
 use std::sync::Arc;
 use std::time::Duration;
@@ -64,13 +65,20 @@ pub async fn evaluate_query_with_snapshot(
             ))
         }
         QueryVariant::Ask => {
-            let (mut stream, explanation) = Box::pin(logical_plan_to_stream(
-                session_state,
-                query.logical_plan().clone(),
-            ))
-            .await?;
-            let count = stream.next().await;
-            Ok((QueryResults::Boolean(count.is_some()), explanation))
+            let (mut stream, explanation) =
+                Box::pin(logical_plan_to_record_batch_stream(
+                    session_state,
+                    query.logical_plan().clone(),
+                ))
+                .await?;
+            let mut has_solution = false;
+            while let Some(batch) = stream.next().await {
+                if batch?.num_rows() > 0 {
+                    has_solution = true;
+                    break;
+                }
+            }
+            Ok((QueryResults::Boolean(has_solution), explanation))
         }
         QueryVariant::Describe { template } => {
             let (stream, explanation) = Box::pin(logical_plan_to_stream(
@@ -97,11 +105,11 @@ struct QueryPlanningState {
     planner: RdfFusionPlanner,
 }
 
-/// Converts a LogicalPlan to a stream of query solutions.
-async fn logical_plan_to_stream(
+/// Plans and executes a LogicalPlan into a raw DataFusion [`SendableRecordBatchStream`].
+async fn logical_plan_to_record_batch_stream(
     planning_state: QueryPlanningState,
     logical_plan: LogicalPlan,
-) -> Result<(QuerySolutionStream, QueryExplanation), QueryEvaluationError> {
+) -> Result<(SendableRecordBatchStream, QueryExplanation), QueryEvaluationError> {
     let QueryPlanningState { state, planner } = planning_state;
     let task = state.task_ctx();
 
@@ -132,9 +140,18 @@ async fn logical_plan_to_stream(
         execution_plan: Arc::clone(&physical_plan),
     };
 
-    let variables = create_variables(&physical_plan.schema());
-
     let batch_record_stream = execute_stream(physical_plan, task)?;
+    Ok((batch_record_stream, explanation))
+}
+
+/// Converts a LogicalPlan to a stream of query solutions.
+async fn logical_plan_to_stream(
+    planning_state: QueryPlanningState,
+    logical_plan: LogicalPlan,
+) -> Result<(QuerySolutionStream, QueryExplanation), QueryEvaluationError> {
+    let (batch_record_stream, explanation) =
+        logical_plan_to_record_batch_stream(planning_state, logical_plan).await?;
+    let variables = create_variables(&batch_record_stream.schema());
     let stream = QuerySolutionStream::try_new(variables, batch_record_stream)?;
     Ok((stream, explanation))
 }
@@ -144,6 +161,7 @@ fn create_variables(schema: &Schema) -> Arc<[Variable]> {
     schema
         .fields()
         .iter()
+        .filter(|f| !is_blank_node_column_name(f.name()))
         .map(|f| Variable::new(f.name()).expect("Variables already checked."))
         .collect::<Vec<_>>()
         .into()

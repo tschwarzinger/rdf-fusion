@@ -35,7 +35,7 @@ pub use error::*;
 pub use input::*;
 pub use measure_poll::MeasurePoll;
 pub use quad_component::*;
-pub use quad_pattern::QuadPattern;
+pub use quad_pattern::{QuadPattern, blank_node_column_name, is_blank_node_column_name};
 pub use rdf::*;
 pub use sort_order::*;
 pub use typed_value::*;

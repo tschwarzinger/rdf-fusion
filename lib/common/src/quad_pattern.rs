@@ -1,8 +1,8 @@
 use crate::active_graph::ActiveGraph;
 use crate::quads::{COL_GRAPH, COL_OBJECT, COL_PREDICATE, COL_SUBJECT};
 use crate::{
-    BlankNodeMatchingMode, NamedNodePattern, QuadComponent, TermPattern, TriplePattern,
-    Variable,
+    BlankNodeMatchingMode, BlankNodeRef, NamedNodePattern, QuadComponent, TermPattern,
+    TriplePattern, Variable,
 };
 use datafusion::logical_expr::{Expr, col};
 use std::collections::HashSet;
@@ -104,7 +104,7 @@ impl QuadPattern {
                     TermPattern::BlankNode(blank_node)
                         if self.blank_node_mode == BlankNodeMatchingMode::Variable =>
                     {
-                        blank_node.as_str().to_string()
+                        blank_node_column_name(blank_node.as_ref())
                     }
                     TermPattern::Variable(variable) => variable.as_str().to_string(),
                     _ => return None,
@@ -139,6 +139,19 @@ impl QuadPattern {
             .collect::<HashSet<_>>();
         set.len()
     }
+}
+
+/// Returns the DataFusion column name used for a blank node matched as a variable (`_:<label>`).
+///
+/// Prefixing with `_:` keeps blank node columns disjoint from SPARQL variables, because variable
+/// names cannot contain `:`.
+pub fn blank_node_column_name(blank_node: BlankNodeRef<'_>) -> String {
+    blank_node.to_string()
+}
+
+/// Returns whether `column_name` is a blank node column created by [`blank_node_column_name`].
+pub fn is_blank_node_column_name(column_name: &str) -> bool {
+    column_name.starts_with("_:")
 }
 
 /// Returns whether the given pattern is bound to a single value.

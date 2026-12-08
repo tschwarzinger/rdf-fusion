@@ -7,7 +7,9 @@ use crate::patterns::compute_schema_for_triple_pattern;
 use datafusion::common::DFSchemaRef;
 use datafusion::logical_expr::{Expr, col, lit};
 use rdf_fusion_common::quads::COL_GRAPH;
-use rdf_fusion_common::{BlankNodeMatchingMode, DFResult, GraphNameRef, TermPattern};
+use rdf_fusion_common::{
+    BlankNodeMatchingMode, DFResult, GraphNameRef, TermPattern, blank_node_column_name,
+};
 use rdf_fusion_encoding::QuadStorageEncoding;
 
 /// Computes the DataFusion schema for a [`QuadPattern`].
@@ -154,24 +156,21 @@ fn filters_on_repeated_variables(
 ) -> DFResult<Vec<Expr>> {
     use rdf_fusion_common::quads::{COL_OBJECT, COL_PREDICATE, COL_SUBJECT};
     use std::collections::HashMap;
-    let mut mappings = HashMap::new();
+    let mut mappings: HashMap<String, Vec<&str>> = HashMap::new();
     let quad_columns = [COL_GRAPH, COL_SUBJECT, COL_PREDICATE, COL_OBJECT];
     for (col_name, quad_pattern) in quad_columns.iter().zip(patterns.iter()) {
         let var = match quad_pattern {
-            Some(TermPattern::Variable(v)) => Some(v.as_str()),
+            Some(TermPattern::Variable(v)) => Some(v.as_str().to_string()),
             Some(TermPattern::BlankNode(bn))
                 if pattern.blank_node_mode == BlankNodeMatchingMode::Variable =>
             {
-                Some(bn.as_str())
+                Some(blank_node_column_name(bn.as_ref()))
             }
             _ => None,
         };
 
         if let Some(var) = var {
-            mappings
-                .entry(var.to_string())
-                .or_insert_with(Vec::new)
-                .push(*col_name);
+            mappings.entry(var).or_default().push(*col_name);
         }
     }
 

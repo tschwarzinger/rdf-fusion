@@ -479,6 +479,7 @@ async fn scan_matches_generic_filter_and_projection() {
             var("x"),
         ),
         (blank_x.clone(), ex.clone(), var("o")),
+        (var("x"), ex.clone(), blank_x.clone()),
         (blank_x.clone(), ex.clone(), blank_x),
         (
             TermPattern::NamedNode(EX.into_owned()),
