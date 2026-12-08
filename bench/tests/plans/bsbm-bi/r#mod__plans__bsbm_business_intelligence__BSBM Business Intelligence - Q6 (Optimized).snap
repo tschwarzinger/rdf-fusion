@@ -6,7 +6,7 @@ Projection: reviewer AS reviewer, ENC_PT(reviewerAvgScore) AS reviewerAvgScore
   DecodeObjectIds: columns=[reviewer]
     Projection: reviewer, reviewerAvgScore
       Filter: EBV(GT(<uuid>, MUL(<uuid>, Union 5:2:1.500000000000000000)))
-        Aggregate: groupBy=[[reviewer AS reviewer]], aggr=[[AVG(xsd:float(ENC_TF(score))) AS <uuid>, MIN(avgScore) AS <uuid>, AVG(xsd:float(ENC_TF(score))) AS reviewerAvgScore]]
+        Aggregate: groupBy=[[reviewer]], aggr=[[AVG(xsd:float(ENC_TF(score))) AS <uuid>, MIN(avgScore) AS <uuid>, AVG(xsd:float(ENC_TF(score))) AS reviewerAvgScore]]
           Projection: avgScore, reviewer, score
             DecodeObjectIds: columns=[score]
               Projection: lhs.avgScore AS avgScore, lhs.product AS product, lhs.review AS review, lhs.reviewer AS reviewer, rhs.score AS score

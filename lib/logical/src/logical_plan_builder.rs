@@ -24,7 +24,7 @@ use rdf_fusion_encoding::plain_term::PLAIN_TERM_ENCODING;
 use rdf_fusion_encoding::{EncodingName, TermEncoding};
 use rdf_fusion_extensions::functions::BuiltinName;
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// A convenient builder for programmatically creating SPARQL queries.
 ///
@@ -83,8 +83,8 @@ pub struct RdfFusionLogicalPlanBuilder {
     /// We do not use [LogicalPlan] directly as we want to leverage the convenience (and validation)
     /// that the [LogicalPlanBuilder] provides.
     plan_builder: LogicalPlanBuilder,
-    /// Contains the decoded schema of the current logical plan.
-    decoded_schema: DFSchemaRef,
+    /// Contains the decoded schema of the current logical plan, computed lazily on first access.
+    decoded_schema: OnceLock<DFSchemaRef>,
     /// The context for the builder.
     context: RdfFusionLogicalPlanBuilderContext,
 }
@@ -96,13 +96,9 @@ impl RdfFusionLogicalPlanBuilder {
         context: RdfFusionLogicalPlanBuilderContext,
         plan_builder: LogicalPlanBuilder,
     ) -> Self {
-        let decoded_schema = create_decoded_schema(
-            plan_builder.schema(),
-            context.encodings().object_id().map(|v| v.as_ref()),
-        );
         Self {
             plan_builder,
-            decoded_schema,
+            decoded_schema: OnceLock::new(),
             context,
         }
     }
@@ -286,7 +282,7 @@ impl RdfFusionLogicalPlanBuilder {
     /// Creates an [Expr] that ensures that the grouped values uses an [EncodingName::PlainTerm]
     /// encoding.
     fn create_group_expr(&self, v: &Variable) -> DFResult<Expr> {
-        Ok(self
+        let expr = self
             .expr_builder_root()
             .variable(v.as_ref())?
             .with_any_encoding(&[
@@ -294,8 +290,13 @@ impl RdfFusionLogicalPlanBuilder {
                 EncodingName::String,
                 EncodingName::ObjectId,
             ])?
-            .build()?
-            .alias(v.as_str()))
+            .build()?;
+        if matches!(&expr, Expr::Column(c) if c.relation.is_none() && c.name == v.as_str())
+        {
+            Ok(expr)
+        } else {
+            Ok(expr.alias(v.as_str()))
+        }
     }
 
     /// Removes duplicate solutions from the current plan.
@@ -376,6 +377,25 @@ impl RdfFusionLogicalPlanBuilder {
                 self.context.clone(),
                 create_extension_plan(node),
             ));
+        }
+
+        let target_data_type = match encoding_name {
+            EncodingName::PlainTerm => self.context.encodings().plain_term().data_type(),
+            EncodingName::TypedFamily => {
+                self.context.encodings().typed_family().data_type()
+            }
+            EncodingName::String => {
+                self.context.encodings().string_encoding().data_type()
+            }
+            EncodingName::ObjectId => unreachable!("Handled above"),
+        };
+        if self
+            .schema()
+            .fields()
+            .iter()
+            .all(|f| f.data_type() == target_data_type)
+        {
+            return Ok(self);
         }
 
         let columns = self.schema().columns();
@@ -460,7 +480,12 @@ impl RdfFusionLogicalPlanBuilder {
 
     /// Returns the schema of the current plan.
     pub fn decoded_schema(&self) -> &DFSchemaRef {
-        &self.decoded_schema
+        self.decoded_schema.get_or_init(|| {
+            create_decoded_schema(
+                self.plan_builder.schema(),
+                self.context.encodings().object_id().map(|v| v.as_ref()),
+            )
+        })
     }
 
     /// Returns the builder context.
@@ -588,6 +613,14 @@ impl RdfFusionLogicalPlanBuilder {
         let Some(encoding) = self.context.encodings().object_id() else {
             return Ok(self);
         };
+        if !self
+            .schema()
+            .fields()
+            .iter()
+            .any(|f| f.data_type() == encoding.data_type())
+        {
+            return Ok(self);
+        }
 
         // Collect referenced columns from the given expressions.
         let mut referenced_columns = BTreeSet::new();

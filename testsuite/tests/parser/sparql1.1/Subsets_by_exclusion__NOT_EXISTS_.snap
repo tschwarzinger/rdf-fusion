@@ -3,7 +3,7 @@ source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
 Variant: Select
-Filter: EBV(BOOLEAN_AS_TERM(NOT EXISTS (<subquery>)))
+Filter: NOT EXISTS (<subquery>)
   Subquery:
     Filter: outer_ref(animal) = __inner__animal
       Projection: animal AS __inner__animal

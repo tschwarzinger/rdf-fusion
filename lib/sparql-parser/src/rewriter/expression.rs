@@ -10,6 +10,7 @@ use rdf_fusion_common::vocab::xsd;
 use rdf_fusion_common::{Variable, VariableRef};
 use rdf_fusion_extensions::functions::BuiltinName as CommonBuiltinName;
 use rdf_fusion_logical::{RdfFusionExprBuilder, RdfFusionExprBuilderContext};
+use std::ops::Not;
 
 pub struct ExpressionRewriter<'rewriter> {
     graph_rewriter: &'rewriter GraphPatternRewriter,
@@ -88,12 +89,33 @@ impl<'rewriter> ExpressionRewriter<'rewriter> {
         &self,
         expression: &ast::Expression,
     ) -> Result<Expr, SparqlParseError> {
-        let (expr, aggregates) = self.rewrite_expr_with_aggregates(expression, None)?;
-        if !aggregates.is_empty() {
-            return Err(SparqlParseError::new_without_span("Aggregates are not allowed in scalar expressions or complex aggregate expressions are not yet supported.".to_string()));
+        match expression {
+            ast::Expression::And(lhs, rhs) => {
+                let lhs = self.rewrite_scalar_expr_to_boolean(&lhs.value)?;
+                let rhs = self.rewrite_scalar_expr_to_boolean(&rhs.value)?;
+                Ok(lhs.and(rhs))
+            }
+            ast::Expression::Or(lhs, rhs) => {
+                let lhs = self.rewrite_scalar_expr_to_boolean(&lhs.value)?;
+                let rhs = self.rewrite_scalar_expr_to_boolean(&rhs.value)?;
+                Ok(lhs.or(rhs))
+            }
+            ast::Expression::Not(inner) => match &inner.value {
+                ast::Expression::Exists(pattern) => Ok(self
+                    .rewrite_not_exists(pattern.as_ref())?
+                    .build_effective_boolean_value()?),
+                _ => Ok(self.rewrite_scalar_expr_to_boolean(&inner.value)?.not()),
+            },
+            _ => {
+                let (expr, aggregates) =
+                    self.rewrite_expr_with_aggregates(expression, None)?;
+                if !aggregates.is_empty() {
+                    return Err(SparqlParseError::new_without_span("Aggregates are not allowed in scalar expressions or complex aggregate expressions are not yet supported.".to_string()));
+                }
+                let builder = self.expr_builder_root.try_create_builder(expr)?;
+                Ok(builder.build_effective_boolean_value()?)
+            }
         }
-        let builder = self.expr_builder_root.try_create_builder(expr)?;
-        Ok(builder.build_effective_boolean_value()?)
     }
 
     fn rewrite_internal(

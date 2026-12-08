@@ -3,6 +3,6 @@ source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
 Variant: Select
-Projection: s, ENC_PT(min) AS min
-  Aggregate: groupBy=[[s AS s]], aggr=[[MIN(ENC_TF(o)) AS min]]
+Projection: s AS s, ENC_PT(min) AS min
+  Aggregate: groupBy=[[s]], aggr=[[MIN(ENC_TF(o)) AS min]]
     QuadPattern: triple_pattern=[?s ?p ?o]

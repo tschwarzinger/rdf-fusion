@@ -1,5 +1,5 @@
 mod expression_simplifier;
-mod scalars;
+pub(crate) mod scalars;
 
 use datafusion::arrow::datatypes::{DataType, Field};
 use datafusion::common::{DFSchema, ExprSchema};

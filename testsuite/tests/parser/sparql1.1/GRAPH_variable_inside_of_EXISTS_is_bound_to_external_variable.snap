@@ -4,7 +4,7 @@ expression: snapshot
 ---
 Variant: Select
 Projection: s
-  Filter: EBV(BOOLEAN_AS_TERM(EXISTS (<subquery>)))
+  Filter: EXISTS (<subquery>)
     Subquery:
       Filter: IS_COMPATIBLE(outer_ref(g), __inner__g)
         Projection: g AS __inner__g, s2 AS __inner__s2, o2 AS __inner__o2

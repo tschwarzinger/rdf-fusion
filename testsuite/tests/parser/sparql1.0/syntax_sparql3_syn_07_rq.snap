@@ -3,5 +3,5 @@ source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
 Variant: Select
-Filter: EBV(ENC_TF(Struct({term_type:,value:,data_type:,language_tag:})))
+Filter: EBV(Union 0:NULL)
   QuadPattern: triple_pattern=[<http://example/ns#s> <http://example/ns#p> <http://example/ns#o>]

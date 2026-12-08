@@ -729,15 +729,14 @@ impl GraphPatternRewriter {
         mut plan: RdfFusionLogicalPlanBuilder,
         project_vars: &[Variable],
     ) -> Result<RdfFusionLogicalPlanBuilder, SparqlParseError> {
-        let current_vars: Vec<&str> = plan
-            .schema()
-            .fields()
-            .iter()
-            .map(|f| f.name().as_str())
-            .collect();
-        let project_vars_str: Vec<&str> =
-            project_vars.iter().map(|v| v.as_str()).collect();
-        if current_vars != project_vars_str {
+        let is_identity = plan.schema().fields().len() == project_vars.len()
+            && plan
+                .schema()
+                .fields()
+                .iter()
+                .zip(project_vars)
+                .all(|(f, v)| f.name() == v.as_str());
+        if !is_identity {
             plan = plan.project(project_vars)?;
         }
         Ok(plan)

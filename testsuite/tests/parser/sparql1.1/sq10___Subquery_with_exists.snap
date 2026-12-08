@@ -4,7 +4,7 @@ expression: snapshot
 ---
 Variant: Select
 Projection: x
-  Filter: EBV(BOOLEAN_AS_TERM(EXISTS (<subquery>)))
+  Filter: EXISTS (<subquery>)
     Subquery:
       Filter: outer_ref(x) = __inner__x AND outer_ref(y) = __inner__y
         Projection: x AS __inner__x, y AS __inner__y

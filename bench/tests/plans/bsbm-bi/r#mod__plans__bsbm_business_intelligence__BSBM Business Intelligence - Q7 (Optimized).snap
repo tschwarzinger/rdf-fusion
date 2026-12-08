@@ -6,7 +6,7 @@ LeftAnti Join: product = __correlated_sq_1.__inner__product
   Projection: product
     Sort: AS_SORTABLE_BYTES(offerCount) DESC NULLS FIRST, fetch=1000
       DecodeObjectIds: columns=[product]
-        Aggregate: groupBy=[[product AS product]], aggr=[[COUNT(offer) AS offerCount]]
+        Aggregate: groupBy=[[product]], aggr=[[COUNT(offer) AS offerCount]]
           BasicGraphPattern: 
             QuadPattern: triple_pattern=[?product <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/instances/ProductType1>]
             QuadPattern: triple_pattern=[?offer <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/product> ?product]

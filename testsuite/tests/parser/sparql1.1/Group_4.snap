@@ -3,7 +3,7 @@ source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
 Variant: Select
-Aggregate: groupBy=[[X AS X]], aggr=[[first_value(v) AS S]]
+Aggregate: groupBy=[[X]], aggr=[[first_value(v) AS S]]
   Extend: variable=?X, expression=COALESCE(w, Struct({term_type:2,value:1605-11-05,data_type:http://www.w3.org/2001/XMLSchema#date,language_tag:}))
     SparqlJoin: Left 
       QuadPattern: triple_pattern=[?s <http://example/p> ?v]

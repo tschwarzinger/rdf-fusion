@@ -6,7 +6,7 @@ Limit: skip=0, fetch=20
   Projection: title, text, reviewDate, reviewer, reviewerName, rating1, rating2, rating3, rating4
     Sort: AS_SORTABLE_BYTES(ENC_TF(reviewDate)) DESC NULLS FIRST
       DecodeObjectIds: columns=[rating1, rating2, rating3, rating4, review, reviewDate, reviewer, reviewerName, title]
-        Filter: EBV(LANGMATCHES(ENC_TF(LANG(text)), ENC_TF(Struct({term_type:2,value:EN,data_type:http://www.w3.org/2001/XMLSchema#string,language_tag:}))))
+        Filter: EBV(LANGMATCHES(ENC_TF(LANG(text)), Union 3:{value:EN,language:}))
           DecodeObjectIds: columns=[text]
             SparqlJoin: Left 
               SparqlJoin: Left 

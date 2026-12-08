@@ -6,7 +6,7 @@ Projection: productType AS productType, ENC_PT(reviewCount) AS reviewCount
   Limit: skip=0, fetch=10
     Sort: AS_SORTABLE_BYTES(reviewCount) DESC NULLS FIRST, AS_SORTABLE_BYTES(ENC_TF(productType)) ASC NULLS FIRST
       DecodeObjectIds: columns=[productType]
-        Aggregate: groupBy=[[productType AS productType]], aggr=[[COUNT(review) AS reviewCount]]
+        Aggregate: groupBy=[[productType]], aggr=[[COUNT(review) AS reviewCount]]
           BasicGraphPattern: 
             QuadPattern: triple_pattern=[?productType <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/ProductType>]
             QuadPattern: triple_pattern=[?product <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> ?productType]

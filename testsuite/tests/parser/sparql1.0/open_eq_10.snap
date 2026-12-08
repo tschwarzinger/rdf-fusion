@@ -3,7 +3,7 @@ source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
 Variant: Select
-Filter: EBV(BOOLEAN_AS_TERM(NOT EBV(EQ(ENC_TF(v1), ENC_TF(v2)))))
+Filter: NOT EBV(EQ(ENC_TF(v1), ENC_TF(v2)))
   BasicGraphPattern: 
     QuadPattern: triple_pattern=[?x <http://example/p> ?v1]
     QuadPattern: triple_pattern=[?y <http://example/q> ?v2]

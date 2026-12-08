@@ -3,7 +3,7 @@ source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
 Variant: Select
-Aggregate: groupBy=[[w AS w]], aggr=[[first_value(v) AS S]]
+Aggregate: groupBy=[[w]], aggr=[[first_value(v) AS S]]
   SparqlJoin: Left 
     QuadPattern: triple_pattern=[?s <http://example/p> ?v]
     QuadPattern: triple_pattern=[?s <http://example/q> ?w]

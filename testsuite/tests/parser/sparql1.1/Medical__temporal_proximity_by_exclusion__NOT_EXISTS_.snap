@@ -4,7 +4,7 @@ expression: snapshot
 ---
 Variant: Select
 Projection: exam, date
-  Filter: EBV(BOOLEAN_AS_TERM(NOT EXISTS (<subquery>)))
+  Filter: NOT EXISTS (<subquery>)
     Subquery:
       Filter: outer_ref(exam) = __inner__exam
         Projection: otherExam AS __inner__otherExam, exam AS __inner__exam

@@ -4,6 +4,6 @@ expression: snapshot
 ---
 Variant: Select
 SparqlJoin: Inner 
-  Aggregate: groupBy=[[s AS s]], aggr=[[]]
+  Aggregate: groupBy=[[s]], aggr=[[]]
     QuadPattern: triple_pattern=[?s <http://example.org/p> ?o]
   Values: (Struct({term_type:2,value:1,data_type:http://www.w3.org/2001/XMLSchema#integer,language_tag:}))

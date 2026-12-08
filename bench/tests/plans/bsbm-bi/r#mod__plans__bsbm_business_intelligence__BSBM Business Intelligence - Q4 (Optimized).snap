@@ -8,14 +8,14 @@ Projection: feature, ENC_PT(priceRatio) AS priceRatio
       Projection: lhs.feature AS feature, lhs.withFeaturePrice AS withFeaturePrice, rhs.withoutFeaturePrice AS withoutFeaturePrice, DIV(lhs.withFeaturePrice, rhs.withoutFeaturePrice) AS priceRatio
         Inner Join: lhs.feature = rhs.feature
           SubqueryAlias: lhs
-            Aggregate: groupBy=[[feature AS feature]], aggr=[[AVG(xsd:float(xsd:string(ENC_TF(price)))) AS withFeaturePrice]]
+            Aggregate: groupBy=[[feature]], aggr=[[AVG(xsd:float(xsd:string(ENC_TF(price)))) AS withFeaturePrice]]
               BasicGraphPattern: projection=[feature, price], columns_to_decode=[price], 
                 QuadPattern: triple_pattern=[?product <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/instances/ProductType48>]
                 QuadPattern: triple_pattern=[?product <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/productFeature> ?feature]
                 QuadPattern: triple_pattern=[?offer <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/product> ?product]
                 QuadPattern: triple_pattern=[?offer <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/price> ?price]
           SubqueryAlias: rhs
-            Aggregate: groupBy=[[feature AS feature]], aggr=[[AVG(xsd:float(xsd:string(ENC_TF(price)))) AS withoutFeaturePrice]]
+            Aggregate: groupBy=[[feature]], aggr=[[AVG(xsd:float(xsd:string(ENC_TF(price)))) AS withoutFeaturePrice]]
               Projection: feature, price
                 DecodeObjectIds: columns=[price]
                   LeftAnti Join: feature = __correlated_sq_1.__inner__feature, product = __correlated_sq_1.__inner__product

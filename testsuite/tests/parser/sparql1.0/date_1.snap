@@ -3,5 +3,5 @@ source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
 Variant: Select
-Filter: EBV(EQ(ENC_TF(v), ENC_TF(Struct({term_type:2,value:2006-08-23,data_type:http://www.w3.org/2001/XMLSchema#date,language_tag:}))))
+Filter: EBV(EQ(ENC_TF(v), Union 6:{date_time_type:1,value:63291888000.000000000000000000,offset:}))
   QuadPattern: triple_pattern=[?x <http://example/r> ?v]

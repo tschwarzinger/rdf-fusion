@@ -3,5 +3,5 @@ source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
 Variant: Select
-Filter: EBV(LANGMATCHES(ENC_TF(LANG(v)), ENC_TF(Struct({term_type:2,value:en-GB,data_type:http://www.w3.org/2001/XMLSchema#string,language_tag:}))))
+Filter: EBV(LANGMATCHES(ENC_TF(LANG(v)), Union 3:{value:en-GB,language:}))
   QuadPattern: triple_pattern=[<http://example.org/#x> ?p ?v]

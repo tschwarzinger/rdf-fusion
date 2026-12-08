@@ -92,7 +92,7 @@ async fn test_bgp_planner_complex_filter() {
 
     let (logical, physical) = ctx.get_query_plans(query).await;
     assert_plan_snapshot!(logical, @"
-    BasicGraphPattern: projection=[city, name], columns_to_decode=[city, code, name, pop], filters=[EBV(GT(ENC_TF(pop), Union 5:4:1000000)) AND EBV(EQ(ENC_TF(STR(code)), Union 3:{value:75001,language:})) AS EBV(BOOLEAN_AS_TERM(EBV(GT(ENC_TF(pop),ENC_TF(Struct({term_type:2,value:1000000,data_type:http://www.w3.org/2001/XMLSchema#integer,language_tag:})))) AND EBV(EQ(ENC_TF(STR(code)),ENC_TF(Struct({term_type:2,value:75001,data_type:http://www.w3.org/2001/XMLSchema#string,language_tag:}))))))]
+    BasicGraphPattern: projection=[city, name], columns_to_decode=[city, code, name, pop], filters=[EBV(GT(ENC_TF(pop), Union 5:4:1000000)), EBV(EQ(ENC_TF(STR(code)), Union 3:{value:75001,language:}))]
       QuadPattern: triple_pattern=[?city <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://schema.org/City>]
       QuadPattern: triple_pattern=[?city <http://schema.org/population> ?pop]
       QuadPattern: triple_pattern=[?city <http://schema.org/postalCode> ?code]
@@ -131,7 +131,7 @@ async fn test_bgp_planner_filter_on_join_column_bsbm_explore_5() {
 
     let (logical, physical) = ctx.get_query_plans(query).await;
     assert_plan_snapshot!(logical, @"
-    BasicGraphPattern: projection=[city, name], columns_to_decode=[city, name, type], filters=[EBV(EQ(ENC_TF(STR(city)), Union 3:{value:http://www.wikidata.org/entity/Q90,language:})) AND EBV(EQ(ENC_TF(STR(name)), Union 3:{value:Paris,language:})) AND EBV(EQ(ENC_TF(STR(type)), Union 3:{value:http://schema.org/City,language:})) AS EBV(BOOLEAN_AS_TERM(EBV(BOOLEAN_AS_TERM(EBV(EQ(ENC_TF(STR(city)),ENC_TF(Struct({term_type:2,value:http://www.wikidata.org/entity/Q90,data_type:http://www.w3.org/2001/XMLSchema#string,language_tag:})))) AND EBV(EQ(ENC_TF(STR(name)),ENC_TF(Struct({term_type:2,value:Paris,data_type:http://www.w3.org/2001/XMLSchema#string,language_tag:})))))) AND EBV(EQ(ENC_TF(STR(type)),ENC_TF(Struct({term_type:2,value:http://schema.org/City,data_type:http://www.w3.org/2001/XMLSchema#string,language_tag:}))))))]
+    BasicGraphPattern: projection=[city, name], columns_to_decode=[city, name, type], filters=[EBV(EQ(ENC_TF(STR(city)), Union 3:{value:http://www.wikidata.org/entity/Q90,language:})), EBV(EQ(ENC_TF(STR(name)), Union 3:{value:Paris,language:})), EBV(EQ(ENC_TF(STR(type)), Union 3:{value:http://schema.org/City,language:}))]
       QuadPattern: triple_pattern=[?city <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> ?type]
       QuadPattern: triple_pattern=[?city <http://schema.org/name> ?name]
     ");
@@ -164,12 +164,12 @@ async fn test_bgp_planner_filter_pushdown_with_object_id() {
 
     let (logical, physical) = ctx.get_query_plans(query).await;
     assert_plan_snapshot!(logical, @"
-    BasicGraphPattern: projection=[city], columns_to_decode=[city], filters=[EBV(EQ(ENC_TF(city), Union 2:http://www.wikidata.org/entity/Q90)) AS EBV(EQ(ENC_TF(city),ENC_TF(Struct({term_type:0,value:http://www.wikidata.org/entity/Q90,data_type:,language_tag:}))))]
+    BasicGraphPattern: projection=[city], columns_to_decode=[city], filters=[city = Struct({term_type:0,value:http://www.wikidata.org/entity/Q90,data_type:,language_tag:})]
       QuadPattern: triple_pattern=[?city <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://schema.org/City>]
       QuadPattern: triple_pattern=[?city <http://schema.org/population> ?pop], projection=[0]
     ");
     assert_plan_snapshot!(physical, @"
-    FilterExec: EBV(EQ(ENC_TF(city@0), 2:http://www.wikidata.org/entity/Q90))
+    FilterExec: city@0 = {term_type:0,value:http://www.wikidata.org/entity/Q90,data_type:,language_tag:}
       DecodeObjectIdsExec: projections=[decode(city) as city]
         HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(city@0, city@0)], projection=[city@0]
           ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[?city <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://schema.org/City>], blank_node_mode=Variable, file_groups={1 group: [[quad-tables/GPOS/<file>.parquet]]}, projection=[subject@1 as city], file_type=parquet, predicate=graph@0 IS NULL AND predicate@2 = 1 AND object@3 = 8

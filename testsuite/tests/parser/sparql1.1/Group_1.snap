@@ -3,5 +3,5 @@ source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
 Variant: Select
-Aggregate: groupBy=[[s AS s]], aggr=[[]]
+Aggregate: groupBy=[[s]], aggr=[[]]
   QuadPattern: triple_pattern=[?s <http://example/p> ?v]

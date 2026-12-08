@@ -367,7 +367,7 @@ mod tests {
     use datafusion::logical_expr::{EmptyRelation, LogicalPlan, LogicalPlanBuilder, col};
     use datafusion::optimizer::OptimizerContext;
     use insta::assert_snapshot;
-    use rdf_fusion_common::{BlankNodeRef, Literal, NamedNodeRef, TermRef, VariableRef};
+    use rdf_fusion_common::{BlankNodeRef, Literal, NamedNodeRef, TermRef};
     use rdf_fusion_encoding::plain_term::PLAIN_TERM_ENCODING;
     use rdf_fusion_encoding::string::STRING_ENCODING;
     use rdf_fusion_encoding::typed_family::TypedFamilyEncoding;
@@ -460,12 +460,16 @@ mod tests {
     fn test_boolean_round_trip_rewrite() -> DFResult<()> {
         let context = create_context();
         let schema = make_schema(EncodingName::PlainTerm, false, true);
-        let expr = RdfFusionExprBuilderContext::new(&context, &schema)
+        let not_expr = RdfFusionExprBuilderContext::new(&context, &schema)
             .try_create_builder(col("column1"))?
             .not()?
-            .build_effective_boolean_value()?;
+            .build()?;
+        let ebv_udf = context
+            .functions()
+            .udf(&FunctionName::Builtin(BuiltinName::EffectiveBooleanValue))?;
+        let expr = ebv_udf.call(vec![not_expr]);
 
-        // Ensure the builder is not optimizing
+        // Ensure the unsimplified expression exercises the optimizer rule directly.
         assert_eq!(
             expr.to_string(),
             "EBV(BOOLEAN_AS_TERM(NOT EBV(ENC_TF(column1))))"
@@ -482,17 +486,24 @@ mod tests {
     fn run_literal_equality_test(term: TermRef<'_>) -> Transformed<LogicalPlan> {
         let context = create_context();
         let schema = make_schema(EncodingName::PlainTerm, false, false);
-        let builder_context = RdfFusionExprBuilderContext::new(&context, &schema);
-
-        let literal = builder_context.literal(term).unwrap().build().unwrap();
-
-        let expression = builder_context
-            .variable(VariableRef::new_unchecked("column1"))
-            .unwrap()
-            .equal(literal)
-            .unwrap()
-            .build()
+        let enc_tf = context
+            .functions()
+            .udf(&FunctionName::Builtin(BuiltinName::WithTypedFamilyEncoding))
             .unwrap();
+        let eq_udf = context
+            .functions()
+            .udf(&FunctionName::Builtin(BuiltinName::Equal))
+            .unwrap();
+        let pt_scalar = context
+            .encodings()
+            .plain_term()
+            .encode_term(Ok(term))
+            .unwrap()
+            .into_scalar_value();
+        let expression = eq_udf.call(vec![
+            enc_tf.call(vec![col("column1")]),
+            enc_tf.call(vec![lit(pt_scalar)]),
+        ]);
 
         execute_test_for_expr(&schema, expression)
     }

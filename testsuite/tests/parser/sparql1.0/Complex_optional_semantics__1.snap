@@ -4,7 +4,7 @@ expression: snapshot
 ---
 Variant: Select
 Projection: person, nick, page, img, name, firstN
-  Filter: EBV(BOOLEAN_AS_TERM(EBV(BOOLEAN_AS_TERM(EBV(BOUND(page)) OR EBV(BOUND(img)))) OR EBV(BOUND(firstN))))
+  Filter: EBV(BOUND(page)) OR EBV(BOUND(img)) OR EBV(BOUND(firstN))
     SparqlJoin: Left 
       SparqlJoin: Left 
         QuadPattern: triple_pattern=[?person <http://xmlns.com/foaf/0.1/nick> ?nick]

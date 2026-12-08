@@ -500,12 +500,16 @@ impl<'context> RdfFusionExprBuilderContext<'context> {
         self.wrap_native_boolean_as_term(expr)
     }
 
-    fn wrap_native_boolean_as_term(
+    pub(crate) fn wrap_native_boolean_as_term(
         &self,
         expr: Expr,
     ) -> DFResult<RdfFusionExprBuilder<'context>> {
         let udf = self.create_builtin_udf(BuiltinName::NativeBooleanAsTerm)?;
-        self.try_create_builder(udf.call(vec![expr]))
+        Ok(RdfFusionExprBuilder::new_with_encoding(
+            *self,
+            udf.call(vec![expr]),
+            EncodingName::TypedFamily,
+        ))
     }
 
     //
@@ -666,7 +670,7 @@ impl<'context> RdfFusionExprBuilderContext<'context> {
         Ok(udf.call(args))
     }
 
-    fn prepare_udf_call(
+    pub(crate) fn prepare_udf_call(
         &self,
         name: &FunctionName,
         args: Vec<Expr>,

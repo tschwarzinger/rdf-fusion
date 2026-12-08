@@ -11,7 +11,7 @@ Distinct:
           BasicGraphPattern: 
             QuadPattern: triple_pattern=[?s2 <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example/Set>]
             QuadPattern: triple_pattern=[?s1 <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example/Set>]
-          Filter: EBV(BOOLEAN_AS_TERM(NOT EXISTS (<subquery>)))
+          Filter: NOT EXISTS (<subquery>)
             Subquery:
               Filter: outer_ref(s2) = __inner__s2 AND outer_ref(x) = __inner__x
                 Projection: s2 AS __inner__s2, x AS __inner__x
@@ -20,7 +20,7 @@ Distinct:
               QuadPattern: triple_pattern=[?s1 <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example/Set>]
               QuadPattern: triple_pattern=[?s2 <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example/Set>]
               QuadPattern: triple_pattern=[?s1 <http://example/member> ?x]
-        Filter: EBV(BOOLEAN_AS_TERM(NOT EXISTS (<subquery>)))
+        Filter: NOT EXISTS (<subquery>)
           Subquery:
             Filter: outer_ref(s1) = __inner__s1 AND outer_ref(x) = __inner__x
               Projection: s1 AS __inner__s1, x AS __inner__x

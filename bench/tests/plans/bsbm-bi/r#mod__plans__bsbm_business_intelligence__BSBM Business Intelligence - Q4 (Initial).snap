@@ -9,16 +9,16 @@ Projection: feature AS feature, ENC_PT(priceRatio) AS priceRatio
         DecodeObjectIds: columns=[feature]
           Extend: variable=?priceRatio, expression=DIV(withFeaturePrice, withoutFeaturePrice)
             SparqlJoin: Inner 
-              Aggregate: groupBy=[[feature AS feature]], aggr=[[AVG(xsd:float(xsd:string(ENC_TF(price)))) AS withFeaturePrice]]
+              Aggregate: groupBy=[[feature]], aggr=[[AVG(xsd:float(xsd:string(ENC_TF(price)))) AS withFeaturePrice]]
                 DecodeObjectIds: columns=[price]
                   BasicGraphPattern: 
                     QuadPattern: triple_pattern=[?product <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/instances/ProductType48>]
                     QuadPattern: triple_pattern=[?product <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/productFeature> ?feature]
                     QuadPattern: triple_pattern=[?offer <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/product> ?product]
                     QuadPattern: triple_pattern=[?offer <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/price> ?price]
-              Aggregate: groupBy=[[feature AS feature]], aggr=[[AVG(xsd:float(xsd:string(ENC_TF(price)))) AS withoutFeaturePrice]]
+              Aggregate: groupBy=[[feature]], aggr=[[AVG(xsd:float(xsd:string(ENC_TF(price)))) AS withoutFeaturePrice]]
                 DecodeObjectIds: columns=[price]
-                  Filter: EBV(BOOLEAN_AS_TERM(NOT EXISTS (<subquery>)))
+                  Filter: NOT EXISTS (<subquery>)
                     Subquery:
                       Filter: outer_ref(feature) = __inner__feature AND outer_ref(product) = __inner__product
                         Projection: product AS __inner__product, feature AS __inner__feature
