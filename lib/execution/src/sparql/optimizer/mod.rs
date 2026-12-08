@@ -1,12 +1,25 @@
 mod fast_join_selection;
 mod single_pass_projection_pushdown;
+mod skippable_aggregate_statistics;
 mod skippable_ensure_requirements;
+mod skippable_filter_pushdown;
+mod skippable_limit_pushdown;
+mod skippable_limited_distinct_aggregation;
+mod skippable_optimize_aggregate_order;
+mod skippable_pushdown_sort;
 
 pub use fast_join_selection::FastJoinSelection;
 pub use single_pass_projection_pushdown::SinglePassProjectionPushdown;
+pub use skippable_aggregate_statistics::SkippableAggregateStatistics;
 pub use skippable_ensure_requirements::SkippableEnsureRequirements;
+pub use skippable_filter_pushdown::SkippableFilterPushdown;
+pub use skippable_limit_pushdown::SkippableLimitPushdown;
+pub use skippable_limited_distinct_aggregation::SkippableLimitedDistinctAggregation;
+pub use skippable_optimize_aggregate_order::SkippableOptimizeAggregateOrder;
+pub use skippable_pushdown_sort::SkippablePushdownSort;
 
 use crate::sparql::OptimizationLevel;
+use datafusion::common::tree_node::{TreeNode, TreeNodeRecursion};
 use datafusion::optimizer::decorrelate_predicate_subquery::DecorrelatePredicateSubquery;
 use datafusion::optimizer::eliminate_cross_join::EliminateCrossJoin;
 use datafusion::optimizer::eliminate_filter::EliminateFilter;
@@ -24,17 +37,13 @@ use datafusion::optimizer::scalar_subquery_to_join::ScalarSubqueryToJoin;
 use datafusion::optimizer::simplify_expressions::SimplifyExpressions;
 use datafusion::optimizer::{Optimizer, OptimizerRule};
 use datafusion::physical_optimizer::PhysicalOptimizerRule;
-use datafusion::physical_optimizer::aggregate_statistics::AggregateStatistics;
 use datafusion::physical_optimizer::combine_partial_final_agg::CombinePartialFinalAggregate;
 use datafusion::physical_optimizer::ensure_coop::EnsureCooperative;
-use datafusion::physical_optimizer::filter_pushdown::FilterPushdown;
-use datafusion::physical_optimizer::limit_pushdown::LimitPushdown;
-use datafusion::physical_optimizer::limited_distinct_aggregation::LimitedDistinctAggregation;
 use datafusion::physical_optimizer::optimizer::PhysicalOptimizer;
 use datafusion::physical_optimizer::output_requirements::OutputRequirements;
-use datafusion::physical_optimizer::pushdown_sort::PushdownSort;
 use datafusion::physical_optimizer::sanity_checker::SanityCheckPlan;
-use datafusion::physical_optimizer::update_aggr_exprs::OptimizeAggregateOrder;
+use datafusion::physical_plan::ExecutionPlan;
+use rdf_fusion_common::DFResult;
 use rdf_fusion_extensions::RdfFusionContextView;
 use rdf_fusion_logical::bgp::BgpPushdownRule;
 use rdf_fusion_logical::expr::SimplifySparqlExpressionsRule;
@@ -187,30 +196,46 @@ fn create_essential_physical_optimizers() -> Vec<PhysicalOptimizerRuleRef> {
 /// returns duplicate groups. The check is cheap (tens of microseconds for BSBM queries).
 ///
 /// Rules that did not change the plans of the evaluated queries (BSBM, W3C test suite) but
-/// can apply to SPARQL queries are kept. For example, [`LimitPushdown`] and [`PushdownSort`] apply
-/// to the Parquet quad scans, which support limits and sort orders.
+/// can apply to SPARQL queries are kept. For example, [`SkippableLimitPushdown`] and
+/// [`SkippablePushdownSort`] apply to the Parquet quad scans, which support limits and sort orders.
 ///
-/// [`SinglePassProjectionPushdown`] runs once after [`LimitPushdown`] rather than before and after
-/// it (as in [`PhysicalOptimizer::new`]), since the intermediate rules between DataFusion's two
-/// projection pushdown passes are omitted here and `LimitPushdown` passes through projections.
+/// [`SinglePassProjectionPushdown`] runs once after [`SkippableLimitPushdown`] rather than before
+/// and after it (as in [`PhysicalOptimizer::new`]), since the intermediate rules between
+/// DataFusion's two projection pushdown passes are omitted here and `LimitPushdown` passes through
+/// projections.
 fn create_default_physical_optimizers() -> Vec<PhysicalOptimizerRuleRef> {
     vec![
         Arc::new(OutputRequirements::new_add_mode()),
-        Arc::new(AggregateStatistics::new()),
+        Arc::new(SkippableAggregateStatistics::new()),
         Arc::new(FastJoinSelection::new()),
-        Arc::new(LimitedDistinctAggregation::new()),
-        Arc::new(FilterPushdown::new()),
+        Arc::new(SkippableLimitedDistinctAggregation::new()),
+        Arc::new(SkippableFilterPushdown::new()),
         Arc::new(SkippableEnsureRequirements::new()),
         Arc::new(CombinePartialFinalAggregate::new()),
-        Arc::new(OptimizeAggregateOrder::new()),
+        Arc::new(SkippableOptimizeAggregateOrder::new()),
         Arc::new(OutputRequirements::new_remove_mode()),
-        Arc::new(LimitPushdown::new()),
+        Arc::new(SkippableLimitPushdown::new()),
         Arc::new(SinglePassProjectionPushdown::new()),
-        Arc::new(PushdownSort::new()),
+        Arc::new(SkippablePushdownSort::new()),
         Arc::new(EnsureCooperative::new()),
-        Arc::new(FilterPushdown::new_post_optimization()),
+        Arc::new(SkippableFilterPushdown::new_post_optimization()),
         Arc::new(SanityCheckPlan::new()),
     ]
+}
+
+/// Returns whether the physical plan contains any operator of type `T`.
+pub(super) fn has_node<T: ExecutionPlan + 'static>(
+    plan: &Arc<dyn ExecutionPlan>,
+) -> DFResult<bool> {
+    let mut found = false;
+    plan.apply(|node| {
+        if node.is::<T>() {
+            found = true;
+            return Ok(TreeNodeRecursion::Stop);
+        }
+        Ok(TreeNodeRecursion::Continue)
+    })?;
+    Ok(found)
 }
 
 #[cfg(test)]

@@ -4,12 +4,17 @@ use anyhow::{Context, Result};
 use datafusion::common::config::ConfigOptions;
 use datafusion::common::internal_err;
 use datafusion::execution::SessionStateBuilder;
+use datafusion::physical_optimizer::aggregate_statistics::AggregateStatistics;
 use datafusion::physical_optimizer::ensure_requirements::EnsureRequirements;
+use datafusion::physical_optimizer::filter_pushdown::FilterPushdown;
 use datafusion::physical_optimizer::join_selection::JoinSelection;
 use datafusion::physical_optimizer::limit_pushdown::LimitPushdown;
+use datafusion::physical_optimizer::limited_distinct_aggregation::LimitedDistinctAggregation;
 use datafusion::physical_optimizer::optimizer::ConfigOnlyContext;
 use datafusion::physical_optimizer::output_requirements::OutputRequirements;
 use datafusion::physical_optimizer::projection_pushdown::ProjectionPushdown;
+use datafusion::physical_optimizer::pushdown_sort::PushdownSort;
+use datafusion::physical_optimizer::update_aggr_exprs::OptimizeAggregateOrder;
 use datafusion::physical_optimizer::{PhysicalOptimizerContext, PhysicalOptimizerRule};
 use datafusion::physical_plan::{ExecutionPlan, ExecutionPlanProperties, displayable};
 use rdf_fusion::common::DFResult;
@@ -112,6 +117,12 @@ struct SuiteStats {
     join_selection: Arc<RuleStats>,
     ensure_requirements: Arc<RuleStats>,
     limit_and_projection: Arc<RuleStats>,
+    filter_pushdown_pre: Arc<RuleStats>,
+    filter_pushdown_post: Arc<RuleStats>,
+    optimize_aggregate_order: Arc<RuleStats>,
+    aggregate_statistics: Arc<RuleStats>,
+    limited_distinct_agg: Arc<RuleStats>,
+    pushdown_sort: Arc<RuleStats>,
 }
 
 impl SuiteStats {
@@ -128,14 +139,27 @@ impl SuiteStats {
                 "Expected {name} to exercise both unchanged and changed paths, got invocations={invocations}, unchanged={unchanged}, changed={changed}"
             );
         }
-        let proj_invocations = self
-            .limit_and_projection
-            .invocations
-            .load(Ordering::Relaxed);
-        assert!(
-            proj_invocations > 0,
-            "Expected LimitPushdown + SinglePassProjectionPushdown to be exercised"
-        );
+        for (name, stats) in [
+            (
+                "LimitPushdown + SinglePassProjectionPushdown",
+                &self.limit_and_projection,
+            ),
+            ("SkippableFilterPushdown (Pre)", &self.filter_pushdown_pre),
+            ("SkippableFilterPushdown (Post)", &self.filter_pushdown_post),
+            (
+                "SkippableOptimizeAggregateOrder",
+                &self.optimize_aggregate_order,
+            ),
+            ("SkippableAggregateStatistics", &self.aggregate_statistics),
+            (
+                "SkippableLimitedDistinctAggregation",
+                &self.limited_distinct_agg,
+            ),
+            ("SkippablePushdownSort", &self.pushdown_sort),
+        ] {
+            let invocations = stats.invocations.load(Ordering::Relaxed);
+            assert!(invocations > 0, "Expected {name} to be exercised");
+        }
     }
 }
 
@@ -238,12 +262,24 @@ fn wrap_with_verification(
     let output_requirements_remove = OutputRequirements::new_remove_mode();
     let limit_pushdown = LimitPushdown::new();
     let projection_pushdown = ProjectionPushdown::new();
+    let filter_pushdown_pre = FilterPushdown::new();
+    let filter_pushdown_post = FilterPushdown::new_post_optimization();
+    let optimize_agg_order = OptimizeAggregateOrder::new();
+    let aggregate_statistics = AggregateStatistics::new();
+    let limited_distinct = LimitedDistinctAggregation::new();
+    let pushdown_sort = PushdownSort::new();
 
     let join_name = join_selection.name();
     let ensure_name = ensure_requirements.name();
     let output_req_name = output_requirements_remove.name();
     let limit_name = limit_pushdown.name();
     let projection_name = projection_pushdown.name();
+    let filter_pre_name = filter_pushdown_pre.name();
+    let filter_post_name = filter_pushdown_post.name();
+    let opt_agg_name = optimize_agg_order.name();
+    let agg_stats_name = aggregate_statistics.name();
+    let limited_distinct_name = limited_distinct.name();
+    let pushdown_sort_name = pushdown_sort.name();
 
     let mut wrapped_join = 0usize;
     let mut wrapped_ensure = 0usize;
@@ -270,6 +306,48 @@ fn wrap_with_verification(
                 reference: vec![Arc::new(EnsureRequirements::new())],
                 stats: Arc::clone(&stats.ensure_requirements),
             }));
+        } else if level == OptimizationLevel::Default && name == filter_pre_name {
+            wrapped.push(Arc::new(VerifyingRule {
+                label: "SkippableFilterPushdown(Pre) vs FilterPushdown(Pre)",
+                fast: vec![rule],
+                reference: vec![Arc::new(FilterPushdown::new())],
+                stats: Arc::clone(&stats.filter_pushdown_pre),
+            }));
+        } else if level == OptimizationLevel::Default && name == filter_post_name {
+            wrapped.push(Arc::new(VerifyingRule {
+                label: "SkippableFilterPushdown(Post) vs FilterPushdown(Post)",
+                fast: vec![rule],
+                reference: vec![Arc::new(FilterPushdown::new_post_optimization())],
+                stats: Arc::clone(&stats.filter_pushdown_post),
+            }));
+        } else if level == OptimizationLevel::Default && name == opt_agg_name {
+            wrapped.push(Arc::new(VerifyingRule {
+                label: "SkippableOptimizeAggregateOrder vs OptimizeAggregateOrder",
+                fast: vec![rule],
+                reference: vec![Arc::new(OptimizeAggregateOrder::new())],
+                stats: Arc::clone(&stats.optimize_aggregate_order),
+            }));
+        } else if level == OptimizationLevel::Default && name == agg_stats_name {
+            wrapped.push(Arc::new(VerifyingRule {
+                label: "SkippableAggregateStatistics vs AggregateStatistics",
+                fast: vec![rule],
+                reference: vec![Arc::new(AggregateStatistics::new())],
+                stats: Arc::clone(&stats.aggregate_statistics),
+            }));
+        } else if level == OptimizationLevel::Default && name == limited_distinct_name {
+            wrapped.push(Arc::new(VerifyingRule {
+                label: "SkippableLimitedDistinctAggregation vs LimitedDistinctAggregation",
+                fast: vec![rule],
+                reference: vec![Arc::new(LimitedDistinctAggregation::new())],
+                stats: Arc::clone(&stats.limited_distinct_agg),
+            }));
+        } else if level == OptimizationLevel::Default && name == pushdown_sort_name {
+            wrapped.push(Arc::new(VerifyingRule {
+                label: "SkippablePushdownSort vs PushdownSort",
+                fast: vec![rule],
+                reference: vec![Arc::new(PushdownSort::new())],
+                stats: Arc::clone(&stats.pushdown_sort),
+            }));
         } else if level == OptimizationLevel::Default
             && name == output_req_name
             && iter.peek().is_some_and(|next| next.name() == limit_name)
@@ -281,7 +359,7 @@ fn wrap_with_verification(
             assert_eq!(proj_rule.name(), projection_name);
             wrapped_limit_proj += 1;
             wrapped.push(Arc::new(VerifyingRule {
-                label: "OutputRequirements(Remove) + LimitPushdown + SinglePassProjectionPushdown vs ProjectionPushdown + OutputRequirements(Remove) + LimitPushdown + ProjectionPushdown",
+                label: "OutputRequirements(Remove) + SkippableLimitPushdown + SinglePassProjectionPushdown vs ProjectionPushdown + OutputRequirements(Remove) + LimitPushdown + ProjectionPushdown",
                 fast: vec![rule, limit_rule, proj_rule],
                 reference: vec![
                     Arc::new(ProjectionPushdown::new()),
