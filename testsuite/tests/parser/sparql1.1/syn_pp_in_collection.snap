@@ -6,10 +6,10 @@ Variant: Select
 Projection: s, p
   SparqlJoin: Inner 
     BasicGraphPattern: 
-      QuadPattern: triple_pattern=[_:<guid> <http://www.w3.org/1999/02/22-rdf-syntax-ns#first> _:<guid>]
-      QuadPattern: triple_pattern=[_:<guid> <http://www.w3.org/1999/02/22-rdf-syntax-ns#rest> _:<guid>]
-      QuadPattern: triple_pattern=["hello" <http://example.org/r> _:<guid>]
-      QuadPattern: triple_pattern=[_:<guid> <http://www.w3.org/1999/02/22-rdf-syntax-ns#first> _:<guid>]
-      QuadPattern: triple_pattern=[_:<guid> <http://www.w3.org/1999/02/22-rdf-syntax-ns#rest> <http://www.w3.org/1999/02/22-rdf-syntax-ns#nil>]
-      QuadPattern: triple_pattern=[?s ?p _:<guid>]
-    PropertyPath: _:<guid> ((<http://example.org/p>)* / <http://example.org/q>) "123"^^<http://www.w3.org/2001/XMLSchema#integer>
+      QuadPattern: triple_pattern=[_:-b0 <http://www.w3.org/1999/02/22-rdf-syntax-ns#first> _:-b1]
+      QuadPattern: triple_pattern=[_:-b0 <http://www.w3.org/1999/02/22-rdf-syntax-ns#rest> _:-b2]
+      QuadPattern: triple_pattern=["hello" <http://example.org/r> _:-b3]
+      QuadPattern: triple_pattern=[_:-b2 <http://www.w3.org/1999/02/22-rdf-syntax-ns#first> _:-b3]
+      QuadPattern: triple_pattern=[_:-b2 <http://www.w3.org/1999/02/22-rdf-syntax-ns#rest> <http://www.w3.org/1999/02/22-rdf-syntax-ns#nil>]
+      QuadPattern: triple_pattern=[?s ?p _:-b0]
+    PropertyPath: _:-b1 ((<http://example.org/p>)* / <http://example.org/q>) "123"^^<http://www.w3.org/2001/XMLSchema#integer>

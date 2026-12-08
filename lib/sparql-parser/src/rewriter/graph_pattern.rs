@@ -20,13 +20,15 @@ use rdf_fusion_logical::{
 };
 use std::cell::RefCell;
 use std::collections::HashSet;
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// A rewriter that can transforms [`ast::GraphPattern`] to a [`LogicalPlan`].
 pub struct GraphPatternRewriter {
     builder_context: RdfFusionLogicalPlanBuilderContext,
     planner_context: RewriterContext,
-    state: RefCell<RewriteState>,
+    graph_context: RefCell<GraphContext>,
+    blank_node_state: Rc<RefCell<BlankNodeState>>,
 }
 
 /// The result from analyzing a `SELECT`.
@@ -46,7 +48,8 @@ impl GraphPatternRewriter {
         Self::with_state(
             builder_context,
             planner_context,
-            RewriteState::new(active_graph),
+            GraphContext::new(active_graph),
+            Rc::new(RefCell::new(BlankNodeState::default())),
         )
     }
 
@@ -55,12 +58,14 @@ impl GraphPatternRewriter {
     fn with_state(
         builder_context: RdfFusionLogicalPlanBuilderContext,
         planner_context: RewriterContext,
-        state: RewriteState,
+        graph_context: GraphContext,
+        blank_node_state: Rc<RefCell<BlankNodeState>>,
     ) -> Self {
         Self {
             builder_context,
             planner_context,
-            state: RefCell::new(state),
+            graph_context: RefCell::new(graph_context),
+            blank_node_state,
         }
     }
 
@@ -69,7 +74,7 @@ impl GraphPatternRewriter {
     }
 
     pub fn next_bnode_term(&self) -> TermPattern {
-        TermPattern::BlankNode(CommonBlankNode::default())
+        TermPattern::BlankNode(self.blank_node_state.borrow_mut().next_anonymous())
     }
 
     pub fn next_guid_var(&self) -> Variable {
@@ -237,8 +242,8 @@ impl GraphPatternRewriter {
             }
             ast::GraphPattern::SubSelect(s) => {
                 let (active_graph, parent_graph_name_var) = {
-                    let state = self.state.borrow();
-                    (state.active_graph.clone(), state.graph_name_var.clone())
+                    let context = self.graph_context.borrow();
+                    (context.active_graph.clone(), context.graph_name_var.clone())
                 };
                 let graph_name_var = match parent_graph_name_var {
                     Some(g_var) => {
@@ -266,12 +271,13 @@ impl GraphPatternRewriter {
                     }
                     None => None,
                 };
-                let mut sub_state = RewriteState::new(active_graph);
-                sub_state.graph_name_var = graph_name_var;
+                let mut sub_context = GraphContext::new(active_graph);
+                sub_context.graph_name_var = graph_name_var;
                 let sub_rewriter = GraphPatternRewriter::with_state(
                     self.builder_context.clone(),
                     self.planner_context.clone(),
-                    sub_state,
+                    sub_context,
+                    Rc::clone(&self.blank_node_state),
                 );
 
                 let plan = sub_rewriter.rewrite_graph_pattern(&s.where_clause)?;
@@ -866,12 +872,12 @@ impl GraphPatternRewriter {
             }
             ast::GraphPatternElement::Values(values) => self.rewrite_values_clause(values),
             ast::GraphPatternElement::Graph { name, pattern } => {
-                let (next_state, graph_var_opt) = {
-                    let mut state = self.state.borrow().clone();
+                let (next_context, graph_var_opt) = {
+                    let mut context = self.graph_context.borrow().clone();
                     let (active_graph, graph_var_opt) = match name {
                         ast::VarOrIri::Var(v) => {
                             let var = Variable::new_unchecked(v.value);
-                            state.graph_name_var = Some(var.clone());
+                            context.graph_name_var = Some(var.clone());
                             let ag = match self
                                 .planner_context
                                 .dataset()
@@ -887,7 +893,7 @@ impl GraphPatternRewriter {
                             (ag, Some(var))
                         }
                         ast::VarOrIri::Iri(iri) => {
-                            state.graph_name_var = None;
+                            context.graph_name_var = None;
                             let named_node = self.planner_context().resolve_iri(iri)?;
                             let ag = match self
                                 .planner_context
@@ -911,13 +917,13 @@ impl GraphPatternRewriter {
                             (ag, None)
                         }
                     };
-                    state.active_graph = active_graph;
-                    (state, graph_var_opt)
+                    context.active_graph = active_graph;
+                    (context, graph_var_opt)
                 };
 
-                let old_state = self.state.replace(next_state);
+                let old_context = self.graph_context.replace(next_context);
                 let mut plan = self.rewrite_graph_pattern(pattern)?;
-                self.state.replace(old_state);
+                self.graph_context.replace(old_context);
 
                 if let Some(graph_var) = graph_var_opt
                     && plan.schema().has_column(
@@ -991,8 +997,8 @@ impl GraphPatternRewriter {
     ) -> Result<RdfFusionLogicalPlanBuilder, SparqlParseError> {
         let mut plan: Option<RdfFusionLogicalPlanBuilder> = if !patterns.is_empty() {
             Some(self.builder_context.create_bgp(
-                &self.state.borrow().active_graph,
-                self.state.borrow().graph_name_var.as_ref(),
+                &self.graph_context.borrow().active_graph,
+                self.graph_context.borrow().graph_name_var.as_ref(),
                 patterns,
             )?)
         } else {
@@ -1163,8 +1169,9 @@ impl GraphPatternRewriter {
                     self.unroll_path(subject, p, &object_term, bgp_patterns)?;
                 } else {
                     let path_expr = self.path_to_property_path_expression(p)?;
-                    let active_graph = self.state.borrow().active_graph.clone();
-                    let graph_variable = self.state.borrow().graph_name_var.clone();
+                    let active_graph = self.graph_context.borrow().active_graph.clone();
+                    let graph_variable =
+                        self.graph_context.borrow().graph_name_var.clone();
                     let plan = self.builder_context.create_property_path(
                         active_graph,
                         graph_variable,
@@ -1271,25 +1278,9 @@ impl GraphPatternRewriter {
             }
             ast::VarOrTerm::BlankNode(b) => {
                 if let Some(label) = b.value.0 {
-                    let bgp_id = self.state.borrow().current_bgp_id;
-                    let scopes = &mut self.state.borrow_mut().bnode_scopes;
-                    if let Some(&(prev_bgp_id, prev_span)) = scopes.get(label) {
-                        if prev_bgp_id != bgp_id {
-                            return Err(SparqlParseError::new_with_info(
-                                b.span,
-                                format!("Blank node label _:{label} used here"),
-                                format!(
-                                    "Blank node label _:{label} is used across different basic graph patterns"
-                                ),
-                                prev_span,
-                                format!(
-                                    "Blank node label _:{label} previously used here"
-                                ),
-                            ));
-                        }
-                    } else {
-                        scopes.insert(label.to_string(), (bgp_id, b.span));
-                    }
+                    self.blank_node_state
+                        .borrow_mut()
+                        .record_labeled_bnode(label, b.span)?;
                     Ok(TermPattern::BlankNode(CommonBlankNode::new_unchecked(
                         label,
                     )))
@@ -1521,8 +1512,8 @@ impl GraphPatternRewriter {
             Ok(self.builder_context.create_empty_solution())
         } else {
             Ok(self.builder_context.create_bgp(
-                &self.state.borrow().active_graph,
-                self.state.borrow().graph_name_var.as_ref(),
+                &self.graph_context.borrow().active_graph,
+                self.graph_context.borrow().graph_name_var.as_ref(),
                 triples,
             )?)
         }
@@ -1588,12 +1579,12 @@ impl GraphPatternRewriter {
     ) -> Result<RdfFusionLogicalPlanBuilder, SparqlParseError> {
         let mut plan: Option<RdfFusionLogicalPlanBuilder> = None;
         for (graph_name, triples) in &quad_patterns.patterns {
-            let mut state = self.state.borrow().clone();
+            let mut context = self.graph_context.borrow().clone();
 
             if let Some(name) = graph_name {
                 let active_graph = match name {
                     ast::VarOrIri::Var(v) => {
-                        state.graph_name_var = Some(Variable::new_unchecked(v.value));
+                        context.graph_name_var = Some(Variable::new_unchecked(v.value));
                         match self.planner_context.dataset().available_named_graphs() {
                             None => ActiveGraph::AnyNamedGraph,
                             Some(graphs) => {
@@ -1604,12 +1595,12 @@ impl GraphPatternRewriter {
                         }
                     }
                     ast::VarOrIri::Iri(iri) => {
-                        state.graph_name_var = None;
+                        context.graph_name_var = None;
                         let named_node = self.planner_context.resolve_iri(iri)?;
                         ActiveGraph::Union(vec![named_node.into()])
                     }
                 };
-                state = state.with_active_graph(active_graph);
+                context = context.with_active_graph(active_graph);
             }
 
             let mut patterns = Vec::new();
@@ -1644,8 +1635,8 @@ impl GraphPatternRewriter {
             }
 
             let bgp_plan = self.builder_context.create_bgp(
-                &state.active_graph,
-                state.graph_name_var.as_ref(),
+                &context.active_graph,
+                context.graph_name_var.as_ref(),
                 &patterns,
             )?;
 
@@ -1688,7 +1679,7 @@ impl<'r> BgpBuilder<'r> {
     /// contiguous block of BGP-starting elements.
     fn open_bgp(&mut self) {
         if !self.bgp_open {
-            self.rewriter.state.borrow_mut().current_bgp_id += 1;
+            self.rewriter.blank_node_state.borrow_mut().open_bgp();
             self.bgp_open = true;
         }
     }
@@ -1800,16 +1791,42 @@ impl<'r> BgpBuilder<'r> {
     }
 }
 
-/// The single mutable state record owned by a [`GraphPatternRewriter`].
+/// The lexically scoped active-graph context of a [`GraphPatternRewriter`].
 ///
-/// It combines the active-graph context, which is threaded downwards into nested rewrites,
-/// with the bookkeeping needed to validate labeled blank nodes across basic graph patterns.
+/// Saved and restored around `GRAPH` blocks, and reset when entering a `SubSelect`.
 #[derive(Clone, Default)]
-struct RewriteState {
+struct GraphContext {
     /// The active graph against which the current pattern is evaluated.
     active_graph: ActiveGraph,
     /// The variable holding the current graph name, if any.
     graph_name_var: Option<Variable>,
+}
+
+impl GraphContext {
+    /// Creates a fresh context evaluated against `active_graph`.
+    fn new(active_graph: ActiveGraph) -> Self {
+        Self {
+            active_graph,
+            graph_name_var: None,
+        }
+    }
+
+    /// Returns a copy of this context narrowed to `active_graph` (clearing the graph-name
+    /// variable, as the graph name changes together with the active graph).
+    fn with_active_graph(&self, active_graph: ActiveGraph) -> Self {
+        Self {
+            active_graph,
+            graph_name_var: None,
+        }
+    }
+}
+
+/// Query-wide blank node bookkeeping shared across a [`GraphPatternRewriter`] and any nested
+/// sub-rewriters (e.g., for `SubSelect`), never rolled back when exiting `GRAPH` blocks.
+#[derive(Default)]
+struct BlankNodeState {
+    /// Counter for naming anonymous blank nodes (`_:-b0`, `_:-b1`, ...).
+    anonymous_count: usize,
     /// Tracks the basic graph pattern in which each labeled blank node was first seen,
     /// used to reject labels that are reused across different basic graph patterns.
     bnode_scopes: std::collections::HashMap<String, (usize, Span)>,
@@ -1817,24 +1834,41 @@ struct RewriteState {
     current_bgp_id: usize,
 }
 
-impl RewriteState {
-    /// Creates a fresh state evaluated against `active_graph`, with no pending blank-node
-    /// or basic-graph-pattern bookkeeping.
-    fn new(active_graph: ActiveGraph) -> Self {
-        RewriteState {
-            active_graph,
-            ..Default::default()
-        }
+impl BlankNodeState {
+    fn next_anonymous(&mut self) -> CommonBlankNode {
+        let id = self.anonymous_count;
+        self.anonymous_count += 1;
+        // Neither SPARQL variables (cannot contain `-`) nor labeled blank nodes (cannot start
+        // with `-`) can clash with these names.
+        CommonBlankNode::new_unchecked(format!("-b{id}"))
     }
 
-    /// Returns a copy of this state narrowed to `active_graph` (clearing the graph-name
-    /// variable, as the graph name changes together with the active graph).
-    fn with_active_graph(&self, active_graph: ActiveGraph) -> RewriteState {
-        RewriteState {
-            active_graph,
-            graph_name_var: None,
-            ..self.clone()
+    fn open_bgp(&mut self) {
+        self.current_bgp_id += 1;
+    }
+
+    fn record_labeled_bnode(
+        &mut self,
+        label: &str,
+        span: Span,
+    ) -> Result<(), SparqlParseError> {
+        let bgp_id = self.current_bgp_id;
+        if let Some(&(prev_bgp_id, prev_span)) = self.bnode_scopes.get(label) {
+            if prev_bgp_id != bgp_id {
+                return Err(SparqlParseError::new_with_info(
+                    span,
+                    format!("Blank node label _:{label} used here"),
+                    format!(
+                        "Blank node label _:{label} is used across different basic graph patterns"
+                    ),
+                    prev_span,
+                    format!("Blank node label _:{label} previously used here"),
+                ));
+            }
+        } else {
+            self.bnode_scopes.insert(label.to_string(), (bgp_id, span));
         }
+        Ok(())
     }
 }
 

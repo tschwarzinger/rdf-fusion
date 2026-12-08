@@ -15,5 +15,5 @@ Projection: name, plan, dept, img
     SparqlJoin: Inner 
       QuadPattern: triple_pattern=[?person <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://xmlns.com/foaf/0.1/Person>]
       BasicGraphPattern: 
-        QuadPattern: graph_variable=?g triple_pattern=[_:<guid> <http://xmlns.com/foaf/0.1/name> ?name], active_graph: Any Named Graph 
-        QuadPattern: graph_variable=?g triple_pattern=[_:<guid> <http://xmlns.com/foaf/0.1/depiction> ?img], active_graph: Any Named Graph
+        QuadPattern: graph_variable=?g triple_pattern=[_:-b0 <http://xmlns.com/foaf/0.1/name> ?name], active_graph: Any Named Graph 
+        QuadPattern: graph_variable=?g triple_pattern=[_:-b0 <http://xmlns.com/foaf/0.1/depiction> ?img], active_graph: Any Named Graph

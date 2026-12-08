@@ -7,4 +7,4 @@ Projection: p, v, q
   Filter: EBV(Union 4:true)
     BasicGraphPattern: 
       QuadPattern: triple_pattern=[_:a ?p ?v]
-      QuadPattern: triple_pattern=[_:<guid> ?q _:a]
+      QuadPattern: triple_pattern=[_:-b0 ?q _:a]

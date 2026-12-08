@@ -6,4 +6,4 @@ Variant: Ask
 Projection: ENC_PT(g) AS g
   Filter: EBV(EQ(g, Union 3:{value:1 22,language:})) OR EBV(EQ(g, Union 3:{value:22 1,language:}))
     Aggregate: groupBy=[[]], aggr=[[GROUP_CONCAT(ENC_TF(o), Union 3:{value: ,language:}) AS g]]
-      QuadPattern: triple_pattern=[_:<guid> <http://www.example.org/p1> ?o]
+      QuadPattern: triple_pattern=[_:-b0 <http://www.example.org/p1> ?o]

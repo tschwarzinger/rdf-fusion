@@ -21,9 +21,14 @@ impl BlankNodeRenamer {
 
     /// Returns the renamed blank node.
     pub fn rename(&self, blank_node: &BlankNode) -> BlankNode {
+        self.rename_label(blank_node.as_str())
+    }
+
+    /// Returns the renamed blank node for the given blank node label.
+    pub fn rename_label(&self, label: &str) -> BlankNode {
         let mut hasher = Md5::new();
         hasher.update(self.seed.as_bytes());
-        hasher.update(blank_node.as_str().as_bytes());
+        hasher.update(label.as_bytes());
         BlankNode::new_from_unique_id(u128::from_le_bytes(hasher.finalize().into()))
     }
 

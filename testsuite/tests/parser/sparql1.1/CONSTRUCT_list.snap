@@ -4,9 +4,9 @@ expression: snapshot
 ---
 Variant: Construct
 Template:
-  _:<guid> <http://www.w3.org/1999/02/22-rdf-syntax-ns#first> ?s
-  _:<guid> <http://www.w3.org/1999/02/22-rdf-syntax-ns#rest> _:<guid>
-  _:<guid> <http://www.w3.org/1999/02/22-rdf-syntax-ns#first> ?o
-  _:<guid> <http://www.w3.org/1999/02/22-rdf-syntax-ns#rest> <http://www.w3.org/1999/02/22-rdf-syntax-ns#nil>
-  _:<guid> <http://example.org/prop> ?p
+  _:-b0 <http://www.w3.org/1999/02/22-rdf-syntax-ns#first> ?s
+  _:-b0 <http://www.w3.org/1999/02/22-rdf-syntax-ns#rest> _:-b1
+  _:-b1 <http://www.w3.org/1999/02/22-rdf-syntax-ns#first> ?o
+  _:-b1 <http://www.w3.org/1999/02/22-rdf-syntax-ns#rest> <http://www.w3.org/1999/02/22-rdf-syntax-ns#nil>
+  _:-b0 <http://example.org/prop> ?p
 QuadPattern: triple_pattern=[?s ?p ?o]

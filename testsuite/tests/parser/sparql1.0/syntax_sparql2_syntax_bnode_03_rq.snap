@@ -4,4 +4,4 @@ expression: snapshot
 ---
 Variant: Select
 Projection:
-  QuadPattern: triple_pattern=[_:<guid> <http://example.org/p> <http://example.org/q>]
+  QuadPattern: triple_pattern=[_:-b0 <http://example.org/p> <http://example.org/q>]

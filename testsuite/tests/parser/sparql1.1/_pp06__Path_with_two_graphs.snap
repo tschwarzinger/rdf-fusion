@@ -5,5 +5,5 @@ expression: snapshot
 Variant: Select
 Projection: x
   BasicGraphPattern: 
-    QuadPattern: graph_variable=?g triple_pattern=[<http://www.example.org/instance#a> <http://www.example.org/schema#p1> _:<guid>], active_graph: Any Named Graph 
-    QuadPattern: graph_variable=?g triple_pattern=[_:<guid> <http://www.example.org/schema#p2> ?x], active_graph: Any Named Graph
+    QuadPattern: graph_variable=?g triple_pattern=[<http://www.example.org/instance#a> <http://www.example.org/schema#p1> _:-b0], active_graph: Any Named Graph 
+    QuadPattern: graph_variable=?g triple_pattern=[_:-b0 <http://www.example.org/schema#p2> ?x], active_graph: Any Named Graph

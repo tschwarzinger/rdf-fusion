@@ -4,4 +4,4 @@ expression: snapshot
 ---
 Variant: Select
 Projection: X
-  PropertyPath: _:<guid> ((<http://www.example.org/p> | <http://www.example.org/q>) | <http://www.example.org/r>) ?X
+  PropertyPath: _:-b0 ((<http://www.example.org/p> | <http://www.example.org/q>) | <http://www.example.org/r>) ?X

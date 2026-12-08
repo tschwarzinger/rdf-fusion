@@ -424,4 +424,53 @@ mod tests {
             "unexpected: {err}"
         );
     }
+
+    #[test]
+    fn reject_blank_node_reuse_across_graphs() {
+        let ctx = test_context_view();
+        let query_str = "SELECT * WHERE { GRAPH <http://example.org/g1> { _:a ?p ?v } GRAPH <http://example.org/g2> { _:a ?q 1 } }";
+        let ast = SparqlParser::new(query_str, Arc::clone(ctx.functions()))
+            .parse_query()
+            .unwrap();
+        let err = QueryRewriter::new(ctx)
+            .rewrite(&ast, &ParserOptions::default())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("Blank node label _:a used here"),
+            "unexpected: {err}"
+        );
+    }
+
+    #[test]
+    fn reject_blank_node_reuse_across_subselect() {
+        let ctx = test_context_view();
+        let query_str = "SELECT * WHERE { _:a ?p ?v . { SELECT * WHERE { _:a ?q 1 } } }";
+        let ast = SparqlParser::new(query_str, Arc::clone(ctx.functions()))
+            .parse_query()
+            .unwrap();
+        let err = QueryRewriter::new(ctx)
+            .rewrite(&ast, &ParserOptions::default())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("Blank node label _:a used here"),
+            "unexpected: {err}"
+        );
+    }
+
+    #[test]
+    fn anonymous_blank_nodes_distinct_across_graphs() {
+        let ctx = test_context_view();
+        let query_str = "SELECT ?s WHERE { GRAPH <http://example.org/g1> { ?s <http://example.org/p> [] } GRAPH <http://example.org/g2> { ?s <http://example.org/q> [] } }";
+        let ast = SparqlParser::new(query_str, Arc::clone(ctx.functions()))
+            .parse_query()
+            .unwrap();
+        let query = QueryRewriter::new(ctx)
+            .rewrite(&ast, &ParserOptions::default())
+            .unwrap();
+        let plan_str = format!("{}", query.logical_plan());
+        assert!(plan_str.contains("_:-b0"), "expected _:-b0 in:\n{plan_str}");
+        assert!(plan_str.contains("_:-b1"), "expected _:-b1 in:\n{plan_str}");
+    }
 }

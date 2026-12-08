@@ -369,6 +369,20 @@ async fn test_blank_nodes_do_not_clash_with_variables() -> Result<(), Box<dyn Er
 }
 
 #[tokio::test]
+async fn test_anonymous_blank_nodes_do_not_clash() -> Result<(), Box<dyn Error>> {
+    let ctx = StoreTestContext::from_store(store_with_sample_triples().await?);
+
+    ctx.assert_solution_count("SELECT ?b0 WHERE { ?b0 <http://example.com/p> [] }", 2)
+        .await;
+    ctx.assert_solution_count(
+        "SELECT ?s WHERE { ?s <http://example.com/p> [] . _:b-0 <http://example.com/p> <http://example.com/o1> }",
+        2,
+    )
+    .await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn test_ask_with_blank_node_columns() -> Result<(), Box<dyn Error>> {
     let store = store_with_sample_triples().await?;
 
@@ -411,5 +425,36 @@ async fn test_insert_where_with_blank_node_columns() -> Result<(), Box<dyn Error
     let ctx = StoreTestContext::from_store(store);
     ctx.assert_solution_count("SELECT ?s WHERE { ?s <http://example.com/q> 1 }", 2)
         .await;
+    Ok(())
+}
+
+/// Each execution of `INSERT DATA` creates new blank nodes (both anonymous and labeled), while
+/// preserving blank node identity within a single operation.
+#[tokio::test]
+async fn test_insert_data_creates_new_blank_nodes() -> Result<(), Box<dyn Error>> {
+    let store = Store::new_in_memory();
+    let anon_update = "INSERT DATA { <http://example.com/s> <http://example.com/p> [] }";
+    store.update(anon_update).await?;
+    store.update(anon_update).await?;
+
+    let labeled_update = "INSERT DATA {
+        <http://example.com/s> <http://example.com/q> _:a .
+        _:a <http://example.com/r> 1 .
+    }";
+    store.update(labeled_update).await?;
+    store.update(labeled_update).await?;
+
+    let ctx = StoreTestContext::from_store(store);
+
+    ctx.assert_solution_count(
+        "SELECT ?o WHERE { <http://example.com/s> <http://example.com/p> ?o }",
+        2,
+    )
+    .await;
+    ctx.assert_solution_count(
+        "SELECT ?b WHERE { <http://example.com/s> <http://example.com/q> ?b . ?b <http://example.com/r> 1 }",
+        2,
+    )
+    .await;
     Ok(())
 }

@@ -2,11 +2,15 @@ use crate::RdfFusionContext;
 use crate::results::QueryResults;
 use crate::sparql::QueryEvaluationError;
 use crate::sparql::{QueryOptions, UpdateOptions, evaluate_query_with_snapshot};
+use datafusion::arrow::array::{
+    Array, ArrayRef, RecordBatch, StringBuilder, StructArray,
+};
 use datafusion::dataframe::DataFrame;
 use futures::{StreamExt, TryStreamExt};
 use oxrdfio::RdfParser;
 use sparesults::QuerySolution as OxQuerySolution;
 
+use rdf_fusion_common::DFResult;
 use rdf_fusion_common::sparql::{GraphNamePattern, GroundQuadPattern, QuadPattern};
 use rdf_fusion_common::sparql::{
     GraphTarget, QueryVariant, RdfFusionQuery, RdfFusionUpdate, UpdateOperation,
@@ -15,10 +19,15 @@ use rdf_fusion_common::{
     BlankNode, GraphName, NamedNodePattern, Quad, Term, TermPattern,
 };
 
+use rdf_fusion_encoding::plain_term::{
+    PlainTermArray, PlainTermEncodingField, PlainTermType,
+};
 use rdf_fusion_encoding::quads_to_plain_term_dataframe;
 use rdf_fusion_extensions::storage::graph_target_to_plain_term_dataframe;
+use rdf_fusion_storage::rdf_files::BlankNodeRenamer;
 use std::collections::HashMap;
 use std::io;
+use std::sync::Arc;
 use tokio_util::io::StreamReader;
 
 /// Implements the SPARQL `UPDATE` query.
@@ -33,7 +42,11 @@ pub async fn evaluate_update(
     for operation in update.operations() {
         match operation {
             UpdateOperation::InsertData { quads } => {
-                let df = ctx.session_context().read_batch(quads.clone())?;
+                // Each execution of `INSERT DATA` must produce fresh blank nodes so that repeated
+                // executions (or labels matching existing store blank nodes) do not collide.
+                let quads =
+                    rename_blank_nodes_in_batch(quads, &BlankNodeRenamer::new_random())?;
+                let df = ctx.session_context().read_batch(quads)?;
                 transaction.insert(df).await?;
             }
             UpdateOperation::DeleteData { quads } => {
@@ -206,6 +219,69 @@ pub async fn evaluate_update(
     transaction.commit().await?;
 
     Ok(())
+}
+
+/// Renames all blank nodes in a plain-term encoded quads [`RecordBatch`].
+///
+/// Columns that do not contain any blank nodes are reused without copying.
+fn rename_blank_nodes_in_batch(
+    batch: &RecordBatch,
+    renamer: &BlankNodeRenamer,
+) -> DFResult<RecordBatch> {
+    let mut columns = Vec::with_capacity(batch.num_columns());
+    let mut any_changed = false;
+    for col in batch.columns() {
+        let renamed = rename_blank_nodes_in_column(col, renamer)?;
+        any_changed |= !Arc::ptr_eq(col, &renamed);
+        columns.push(renamed);
+    }
+    if !any_changed {
+        return Ok(batch.clone());
+    }
+    Ok(RecordBatch::try_new(batch.schema(), columns)?)
+}
+
+fn rename_blank_nodes_in_column(
+    column: &ArrayRef,
+    renamer: &BlankNodeRenamer,
+) -> DFResult<ArrayRef> {
+    let plain_terms = PlainTermArray::try_from(Arc::clone(column))?;
+    let parts = plain_terms.as_parts();
+    let blank_node_type = i8::from(PlainTermType::BlankNode);
+
+    let has_blank_nodes = (0..parts.term_type.len()).any(|i| {
+        parts.struct_array.is_valid(i)
+            && parts.term_type.is_valid(i)
+            && parts.term_type.value(i) == blank_node_type
+    });
+    if !has_blank_nodes {
+        return Ok(Arc::clone(column));
+    }
+
+    let mut builder =
+        StringBuilder::with_capacity(parts.value.len(), parts.value.values().len());
+    for i in 0..parts.value.len() {
+        if !parts.value.is_valid(i) {
+            builder.append_null();
+        } else if parts.struct_array.is_valid(i)
+            && parts.term_type.is_valid(i)
+            && parts.term_type.value(i) == blank_node_type
+        {
+            let renamed = renamer.rename_label(parts.value.value(i));
+            builder.append_value(renamed.as_str());
+        } else {
+            builder.append_value(parts.value.value(i));
+        }
+    }
+
+    let mut child_columns = parts.struct_array.columns().to_vec();
+    child_columns[PlainTermEncodingField::Value.index()] = Arc::new(builder.finish());
+    let renamed = StructArray::try_new(
+        parts.struct_array.fields().clone(),
+        child_columns,
+        parts.struct_array.nulls().cloned(),
+    )?;
+    Ok(Arc::new(renamed))
 }
 
 async fn create_graph_target_dataframe(

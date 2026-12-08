@@ -7,4 +7,4 @@ Projection: ENC_PT(c) AS c
   Aggregate: groupBy=[[]], aggr=[[COUNT(Struct({term_type:2,value:1,data_type:http://www.w3.org/2001/XMLSchema#integer,language_tag:})) AS c]]
     Filter: p = Struct({term_type:0,value:http://www.example.org/p1,data_type:,language_tag:}) AND (EBV(EQ(g, Union 3:{value:1 22,language:})) OR EBV(EQ(g, Union 3:{value:22 1,language:}))) OR p = Struct({term_type:0,value:http://www.example.org/p2,data_type:,language_tag:}) AND (EBV(EQ(g, Union 3:{value:aaa bb c,language:})) OR EBV(EQ(g, Union 3:{value:aaa c bb,language:})) OR EBV(EQ(g, Union 3:{value:bb aaa c,language:})) OR EBV(EQ(g, Union 3:{value:bb c aaa,language:})) OR EBV(EQ(g, Union 3:{value:c aaa bb,language:})) OR EBV(EQ(g, Union 3:{value:c bb aaa,language:})))
       Aggregate: groupBy=[[p]], aggr=[[GROUP_CONCAT(ENC_TF(o), Union 3:{value: ,language:}) AS g]]
-        QuadPattern: triple_pattern=[_:<guid> ?p ?o]
+        QuadPattern: triple_pattern=[_:-b0 ?p ?o]

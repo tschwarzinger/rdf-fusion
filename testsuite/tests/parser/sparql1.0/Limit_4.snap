@@ -6,4 +6,4 @@ Variant: Select
 Limit: skip=0, fetch=100
   DistinctOn: on_expr=[[AS_SORTABLE_BYTES(ENC_TF(v))]], select_expr=[[v]], sort_expr=[[AS_SORTABLE_BYTES(ENC_TF(v)) ASC NULLS FIRST]]
     Projection: v
-      QuadPattern: triple_pattern=[_:<guid> <http://example.org/ns#num> ?v]
+      QuadPattern: triple_pattern=[_:-b0 <http://example.org/ns#num> ?v]

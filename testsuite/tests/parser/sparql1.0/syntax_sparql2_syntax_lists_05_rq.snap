@@ -5,7 +5,7 @@ expression: snapshot
 Variant: Select
 Projection:
   BasicGraphPattern: 
-    QuadPattern: triple_pattern=[_:<guid> <http://www.w3.org/1999/02/22-rdf-syntax-ns#first> "1"^^<http://www.w3.org/2001/XMLSchema#integer>]
-    QuadPattern: triple_pattern=[_:<guid> <http://www.w3.org/1999/02/22-rdf-syntax-ns#rest> _:<guid>]
-    QuadPattern: triple_pattern=[_:<guid> <http://www.w3.org/1999/02/22-rdf-syntax-ns#first> "2"^^<http://www.w3.org/2001/XMLSchema#integer>]
-    QuadPattern: triple_pattern=[_:<guid> <http://www.w3.org/1999/02/22-rdf-syntax-ns#rest> <http://www.w3.org/1999/02/22-rdf-syntax-ns#nil>]
+    QuadPattern: triple_pattern=[_:-b0 <http://www.w3.org/1999/02/22-rdf-syntax-ns#first> "1"^^<http://www.w3.org/2001/XMLSchema#integer>]
+    QuadPattern: triple_pattern=[_:-b0 <http://www.w3.org/1999/02/22-rdf-syntax-ns#rest> _:-b1]
+    QuadPattern: triple_pattern=[_:-b1 <http://www.w3.org/1999/02/22-rdf-syntax-ns#first> "2"^^<http://www.w3.org/2001/XMLSchema#integer>]
+    QuadPattern: triple_pattern=[_:-b1 <http://www.w3.org/1999/02/22-rdf-syntax-ns#rest> <http://www.w3.org/1999/02/22-rdf-syntax-ns#nil>]

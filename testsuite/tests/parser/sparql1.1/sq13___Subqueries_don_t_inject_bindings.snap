@@ -7,9 +7,9 @@ DistinctOn: on_expr=[[AS_SORTABLE_BYTES(ENC_TF(O1)), AS_SORTABLE_BYTES(ENC_TF(O2
   Projection: O1, O2
     SparqlJoin: Inner 
       BasicGraphPattern: 
-        QuadPattern: triple_pattern=[_:<guid> <http://www.w3.org/2000/01/rdf-schema#label> ?L]
-        QuadPattern: triple_pattern=[?O1 <http://www.example.orghasItem> _:<guid>]
+        QuadPattern: triple_pattern=[_:-b0 <http://www.w3.org/2000/01/rdf-schema#label> ?L]
+        QuadPattern: triple_pattern=[?O1 <http://www.example.orghasItem> _:-b0]
       Projection: O2
         BasicGraphPattern: 
-          QuadPattern: triple_pattern=[_:<guid> <http://www.w3.org/2000/01/rdf-schema#label> ?L]
-          QuadPattern: triple_pattern=[?O2 <http://www.example.orghasItem> _:<guid>]
+          QuadPattern: triple_pattern=[_:-b1 <http://www.w3.org/2000/01/rdf-schema#label> ?L]
+          QuadPattern: triple_pattern=[?O2 <http://www.example.orghasItem> _:-b1]

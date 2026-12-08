@@ -7,4 +7,4 @@ Projection: ENC_PT(result) AS result
   Projection: result
     Sort: AS_SORTABLE_BYTES(xsd:float(ENC_TF(value))) ASC NULLS FIRST
       Extend: variable=?result, expression=xsd:float(ENC_TF(value))
-        QuadPattern: triple_pattern=[_:<guid> <http://example.com/hasValue> ?value]
+        QuadPattern: triple_pattern=[_:-b0 <http://example.com/hasValue> ?value]

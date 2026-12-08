@@ -6,4 +6,4 @@ Variant: Select
 Limit: skip=100, fetch=1
   Projection: v
     Sort: AS_SORTABLE_BYTES(ENC_TF(v)) ASC NULLS FIRST
-      QuadPattern: triple_pattern=[_:<guid> ?p ?v]
+      QuadPattern: triple_pattern=[_:-b0 ?p ?v]

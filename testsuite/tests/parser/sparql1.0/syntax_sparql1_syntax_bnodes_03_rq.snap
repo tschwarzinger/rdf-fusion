@@ -5,6 +5,6 @@ expression: snapshot
 Variant: Select
 Projection: x, y, pa, b
   BasicGraphPattern: 
-    QuadPattern: triple_pattern=[_:<guid> ?x ?y]
-    QuadPattern: triple_pattern=[_:<guid> ?pa ?b]
-    QuadPattern: triple_pattern=[_:<guid> <http://example.org/ns#p> _:<guid>]
+    QuadPattern: triple_pattern=[_:-b0 ?x ?y]
+    QuadPattern: triple_pattern=[_:-b1 ?pa ?b]
+    QuadPattern: triple_pattern=[_:-b0 <http://example.org/ns#p> _:-b1]
