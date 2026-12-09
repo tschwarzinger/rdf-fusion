@@ -3,8 +3,10 @@
 //!
 //! The tests themselves live in the `parquet` and `delta` modules.
 
+use datafusion::physical_expr::expressions::Column;
 use datafusion::physical_plan::ExecutionPlan;
 use datafusion::physical_plan::display::DisplayableExecutionPlan;
+use datafusion::physical_plan::joins::HashJoinExec;
 use datafusion::prelude::{SessionConfig, SessionContext};
 use futures::StreamExt;
 use rdf_fusion_common::config::RdfFusionOptions;
@@ -57,19 +59,128 @@ pub(super) struct QueryResult {
     pub(super) switch_bytes_scanned_planning: usize,
     /// The rows decoded by the scans (i.e., not pruned by statistics or the page index).
     pub(super) rows_decoded: usize,
-    /// The verbose display of each `ParquetQuadScanExec` after execution.
+    /// Summarized join nodes in plan order.
+    joins: Vec<String>,
+    /// Summarized `ParquetQuadScanExec` nodes in plan order.
     scans: Vec<String>,
 }
 
-impl QueryResult {
-    /// Returns how the probe scan (`?author ex:name ?name`) decided.
-    pub(super) fn probe_scan_switch(&self) -> String {
-        self.scans
-            .iter()
-            .find(|scan| scan.contains("http://example.org/name"))
-            .and_then(|scan| scan.split_once("quad_table_switch="))
-            .map(|(_, decision)| decision.to_owned())
-            .unwrap_or_default()
+/// Builder for running a switching test scenario and rendering a readable transcript.
+pub(super) struct Scenario<'a> {
+    test: &'a SwitchTest,
+    sparql: String,
+    options: Vec<(&'static str, &'static str)>,
+    compare_baseline: bool,
+}
+
+impl<'a> Scenario<'a> {
+    /// Sets a session option for this scenario.
+    pub(super) fn option(mut self, key: &'static str, value: &'static str) -> Self {
+        self.options.push((key, value));
+        self
+    }
+
+    /// Also runs the query with quad table switching disabled, asserting identical solutions
+    /// and recording baseline metrics for comparison.
+    pub(super) fn compare_with_baseline(mut self) -> Self {
+        self.compare_baseline = true;
+        self
+    }
+
+    /// Executes the scenario and returns its [`ScenarioRun`].
+    pub(super) async fn run(self) -> ScenarioRun {
+        let query = format!("{PREFIX} {}", self.sparql);
+        let result = self.test.run(&query, &self.options).await;
+        let baseline = if self.compare_baseline {
+            let mut baseline_options = self.options.clone();
+            baseline_options.push(DISABLE_SWITCHING);
+            let baseline = self.test.run(&query, &baseline_options).await;
+            assert_eq!(
+                result.solutions, baseline.solutions,
+                "Switched solutions differed from baseline.\nPlan:\n{}",
+                result.plan
+            );
+            Some(baseline)
+        } else {
+            None
+        };
+        ScenarioRun {
+            options: self.options,
+            result,
+            baseline,
+        }
+    }
+}
+
+/// The outcome of a [`Scenario`], with a compact [`Self::transcript`] for snapshot assertions.
+pub(super) struct ScenarioRun {
+    options: Vec<(&'static str, &'static str)>,
+    pub(super) result: QueryResult,
+    pub(super) baseline: Option<QueryResult>,
+}
+
+impl ScenarioRun {
+    /// Formats a compact, deterministic transcript of options, solution count, joins, and each
+    /// scan's dynamic filter and switching decision.
+    pub(super) fn transcript(&self) -> String {
+        let mut lines = Vec::new();
+        if !self.options.is_empty() {
+            let opts = self
+                .options
+                .iter()
+                .map(|(k, v)| format!("{}={v}", k.rsplit('.').next().unwrap_or(k)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            lines.push(format!("options: {opts}"));
+        }
+        let baseline_note = if self.baseline.is_some() {
+            " (matches baseline)"
+        } else {
+            ""
+        };
+        lines.push(format!(
+            "solutions: {}{baseline_note}",
+            self.result.solutions.len()
+        ));
+        if !self.result.joins.is_empty() {
+            lines.push("joins:".to_owned());
+            for join in &self.result.joins {
+                lines.push(format!("  {join}"));
+            }
+        }
+        lines.push("scans:".to_owned());
+        for scan in &self.result.scans {
+            lines.push(format!("  {scan}"));
+        }
+        lines.join("\n")
+    }
+
+    /// Asserts that switching scanned at least `factor` times fewer bytes than the baseline.
+    pub(super) fn assert_scanned_less_by(&self, factor: usize) {
+        let baseline = self
+            .baseline
+            .as_ref()
+            .expect("call compare_with_baseline() before asserting baseline metrics");
+        assert!(
+            self.result.bytes_scanned * factor < baseline.bytes_scanned,
+            "Expected the switched scan to read at least {factor}x less: {} vs. {}",
+            self.result.bytes_scanned,
+            baseline.bytes_scanned
+        );
+    }
+
+    /// Asserts that switching decoded at least `factor` times fewer rows than the baseline.
+    pub(super) fn assert_decoded_fewer_rows_by(&self, factor: usize) {
+        let baseline = self
+            .baseline
+            .as_ref()
+            .expect("call compare_with_baseline() before asserting baseline metrics");
+        assert!(
+            self.result.rows_decoded * factor < baseline.rows_decoded,
+            "Expected the switched scan to decode at least {factor}x fewer rows: {} vs. {}",
+            self.result.rows_decoded,
+            baseline.rows_decoded
+        );
     }
 }
 
@@ -104,6 +215,16 @@ impl SwitchTest {
         rdf_fusion_context(&self.context, Arc::clone(&self.storage), &[])
             .session_context()
             .clone()
+    }
+
+    /// Starts a query scenario against this storage. [`PREFIX`] is prepended automatically.
+    pub(super) fn query(&self, sparql: &str) -> Scenario<'_> {
+        Scenario {
+            test: self,
+            sparql: sparql.to_owned(),
+            options: Vec::new(),
+            compare_baseline: false,
+        }
     }
 
     /// Runs the query in a new context (with an empty metadata cache) with the given options.
@@ -153,8 +274,9 @@ impl SwitchTest {
         solutions.sort();
 
         let plan = &explanation.execution_plan;
+        let mut joins = Vec::new();
         let mut scans = Vec::new();
-        collect_scans(plan, &mut scans);
+        collect_plan_summary(plan, &mut joins, &mut scans);
         QueryResult {
             solutions,
             plan: DisplayableExecutionPlan::with_metrics(plan.as_ref())
@@ -174,6 +296,7 @@ impl SwitchTest {
             ),
             rows_decoded: sum_metric(plan, "pushdown_rows_matched")
                 + sum_metric(plan, "pushdown_rows_pruned"),
+            joins,
             scans,
         }
     }
@@ -247,20 +370,94 @@ pub(super) fn quad(subject: &str, predicate: &str, object: &str) -> Quad {
     )
 }
 
-fn collect_scans(plan: &Arc<dyn ExecutionPlan>, scans: &mut Vec<String>) {
-    if plan.name() == "ParquetQuadScanExec" {
+fn collect_plan_summary(
+    plan: &Arc<dyn ExecutionPlan>,
+    joins: &mut Vec<String>,
+    scans: &mut Vec<String>,
+) {
+    if let Some(join) = plan.downcast_ref::<HashJoinExec>() {
+        let keys = join
+            .on()
+            .iter()
+            .map(|(left, _)| {
+                left.downcast_ref::<Column>()
+                    .map(|c| c.name().to_owned())
+                    .unwrap_or_else(|| left.to_string())
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        joins.push(format!("HashJoinExec ({:?}, on=[{keys}])", join.mode));
+    } else if plan.name() == "ParquetQuadScanExec" {
         // The verbose format explains why a scan kept the planned quad table.
-        scans.push(
-            DisplayableExecutionPlan::new(plan.as_ref())
-                .indent(true)
-                .to_string()
-                .trim_end()
-                .to_owned(),
-        );
+        let display = DisplayableExecutionPlan::new(plan.as_ref())
+            .indent(true)
+            .to_string();
+        scans.push(summarize_scan(display.trim()));
     }
     for child in plan.children() {
-        collect_scans(child, scans);
+        collect_plan_summary(child, joins, scans);
     }
+}
+
+/// Formats a `ParquetQuadScanExec` line as
+/// `[?author ex:name ?name] (filter: subject IN) -> [switched to ...]`.
+fn summarize_scan(display: &str) -> String {
+    let pattern = between(display, "triple_pattern=[", "]")
+        .map(shorten_iris)
+        .unwrap_or_else(|| "?".to_owned());
+    let filter = summarize_dynamic_filter(display);
+    let decision = display
+        .split_once("quad_table_switch=")
+        .map(|(_, d)| d.trim())
+        .unwrap_or("none");
+    format!("[{pattern}] ({filter}) -> {decision}")
+}
+
+fn between<'a>(text: &'a str, start: &str, end: &str) -> Option<&'a str> {
+    let (_, after) = text.split_once(start)?;
+    let (middle, _) = after.split_once(end)?;
+    Some(middle)
+}
+
+fn shorten_iris(pattern: &str) -> String {
+    pattern
+        .split_whitespace()
+        .map(|tok| {
+            tok.strip_prefix("<http://example.org/")
+                .and_then(|s| s.strip_suffix('>'))
+                .map(|local| format!("ex:{local}"))
+                .unwrap_or_else(|| tok.to_owned())
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn summarize_dynamic_filter(display: &str) -> String {
+    let Some(df) = between(display, "DynamicFilter [ ", " ], ") else {
+        return "no dynamic filter".to_owned();
+    };
+    let prefix = if df.contains("CASE ") {
+        "partitioned "
+    } else {
+        ""
+    };
+    if let Some(args) = between(df, "struct(", ") IN (SET)") {
+        let cols = args
+            .split(", ")
+            .map(|arg| arg.split('@').next().unwrap_or(arg))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return format!("filter: {prefix}struct({cols}) IN");
+    }
+    if let Some((before_in, _)) = df.split_once(" IN (SET)") {
+        let col = before_in
+            .rsplit(' ')
+            .next()
+            .and_then(|c| c.split('@').next())
+            .unwrap_or("?");
+        return format!("filter: {prefix}{col} IN");
+    }
+    format!("filter: {prefix}no IN list")
 }
 
 /// Sums the metric with the given name over all nodes of the plan.

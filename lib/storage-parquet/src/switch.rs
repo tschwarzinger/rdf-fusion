@@ -10,6 +10,7 @@ use datafusion::execution::{SessionState, SessionStateBuilder, TaskContext};
 use datafusion::logical_expr::{Expr, Operator, col, lit};
 use datafusion::parquet::arrow::parquet_column;
 use datafusion::parquet::file::metadata::{PageIndexPolicy, ParquetMetaData};
+use datafusion::physical_expr::ScalarFunctionExpr;
 use datafusion::physical_expr::expressions::{
     BinaryExpr, CaseExpr, Column, DynamicFilterPhysicalExpr, InListExpr, Literal,
 };
@@ -519,7 +520,9 @@ struct InListCondition {
 ///
 /// HashJoinExec creates the following filters:
 /// - `CollectLeft`: `col >= min AND col <= max AND col IN (SET) ([..])` (the IN list is missing if
-///   the build side has too many distinct values).
+///   the build side has too many distinct values). For a join on multiple columns, the IN list
+///   contains tuples: `struct(col0, col1) IN (SET) ([{c0:..,c1:..}, ...])`. Each column is
+///   restricted to the values of its field (see [`struct_in_list_conditions`]).
 /// - `Partitioned`: `CASE hash(col) % n WHEN 0 THEN <filter of partition 0> ... ELSE false END`.
 ///   A row matches the filter of at most one partition. Hence, a column is restricted to the union
 ///   of the IN lists of all partitions, if each partition has an IN list for it.
@@ -536,9 +539,6 @@ fn in_list_conditions(expr: &Arc<dyn PhysicalExpr>) -> Vec<InListCondition> {
         if in_list.negated() {
             return Vec::new();
         }
-        let Some(column) = in_list.expr().downcast_ref::<Column>() else {
-            return Vec::new();
-        };
         let Some(values) = in_list
             .list()
             .iter()
@@ -547,15 +547,19 @@ fn in_list_conditions(expr: &Arc<dyn PhysicalExpr>) -> Vec<InListCondition> {
         else {
             return Vec::new();
         };
-        // A null value never matches.
-        let values = values
-            .into_iter()
-            .filter(|value| !value.is_null())
-            .collect();
-        return vec![InListCondition {
-            column: column.name().to_owned(),
-            values,
-        }];
+        if let Some(column) = in_list.expr().downcast_ref::<Column>() {
+            return vec![InListCondition {
+                column: column.name().to_owned(),
+                // A null value never matches.
+                values: values.into_iter().filter(|v| !v.is_null()).collect(),
+            }];
+        }
+        if let Some(func) = in_list.expr().downcast_ref::<ScalarFunctionExpr>()
+            && func.fun().name() == "struct"
+        {
+            return struct_in_list_conditions(func.args(), &values);
+        }
+        return Vec::new();
     }
 
     if let Some(case) = expr.downcast_ref::<CaseExpr>() {
@@ -581,8 +585,7 @@ fn in_list_conditions(expr: &Arc<dyn PhysicalExpr>) -> Vec<InListCondition> {
                         .find(|other| other.column == condition.column)?;
                     values.extend(other.values.iter().cloned());
                 }
-                let mut seen = HashSet::new();
-                values.retain(|value| seen.insert(value.clone()));
+                dedup_preserve_order(&mut values);
                 Some(InListCondition {
                     column: condition.column.clone(),
                     values,
@@ -592,6 +595,59 @@ fn in_list_conditions(expr: &Arc<dyn PhysicalExpr>) -> Vec<InListCondition> {
     }
 
     Vec::new()
+}
+
+/// Returns the conditions of `struct(fields) IN (values)`.
+///
+/// A row matches if its tuple of fields equals one of the tuples in `values`. Hence, each field
+/// that is a column is restricted to the values of this field in the tuples. Fields that are not
+/// columns are ignored.
+///
+/// A column with a null value in any tuple has no condition. Struct equality may consider null
+/// fields equal, while an equality filter on the column never matches null.
+fn struct_in_list_conditions(
+    fields: &[Arc<dyn PhysicalExpr>],
+    values: &[ScalarValue],
+) -> Vec<InListCondition> {
+    // The fields of each tuple. A null tuple never matches.
+    let Some(tuples) = values
+        .iter()
+        .filter(|value| !value.is_null())
+        .map(|value| match value {
+            ScalarValue::Struct(array) if array.num_columns() == fields.len() => {
+                Some(array.columns())
+            }
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()
+    else {
+        return Vec::new();
+    };
+
+    fields
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, field)| {
+            let column = field.downcast_ref::<Column>()?;
+            let mut values = tuples
+                .iter()
+                .map(|tuple| ScalarValue::try_from_array(tuple[idx].as_ref(), 0).ok())
+                .collect::<Option<Vec<_>>>()?;
+            if values.iter().any(ScalarValue::is_null) {
+                return None;
+            }
+            dedup_preserve_order(&mut values);
+            Some(InListCondition {
+                column: column.name().to_owned(),
+                values,
+            })
+        })
+        .collect()
+}
+
+fn dedup_preserve_order(values: &mut Vec<ScalarValue>) {
+    let mut seen = HashSet::new();
+    values.retain(|value| seen.insert(value.clone()));
 }
 
 fn is_false(expr: &Arc<dyn PhysicalExpr>) -> bool {
@@ -660,9 +716,12 @@ fn count_rows_and_pages(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use datafusion::arrow::datatypes::{DataType, Field, Schema};
+    use datafusion::arrow::array::{ArrayRef, StringArray, StructArray};
+    use datafusion::arrow::datatypes::{DataType, Field, Fields, Schema};
     use datafusion::common::DFSchema;
+    use datafusion::config::ConfigOptions;
     use datafusion::datasource::physical_plan::parquet::PagePruningAccessPlanFilter;
+    use datafusion::functions::core::r#struct as struct_func;
     use datafusion::logical_expr::execution_props::ExecutionProps;
     use datafusion::logical_expr::physical_planning_context::PhysicalPlanningContext;
     use datafusion::physical_expr::create_physical_expr;
@@ -807,5 +866,111 @@ mod tests {
             .unwrap(),
         );
         assert_eq!(in_list_conditions(&case), vec![]);
+    }
+
+    fn struct_in_list(
+        fields: Vec<Arc<dyn PhysicalExpr>>,
+        rows: &[(&str, Option<&str>)],
+    ) -> Arc<dyn PhysicalExpr> {
+        let schema = schema();
+        let struct_fields: Fields = (0..fields.len())
+            .map(|i| Field::new(format!("c{i}"), DataType::Utf8, true))
+            .collect();
+        let return_field = Arc::new(Field::new(
+            "struct",
+            DataType::Struct(struct_fields.clone()),
+            true,
+        ));
+        let struct_expr: Arc<dyn PhysicalExpr> = Arc::new(ScalarFunctionExpr::new(
+            "struct",
+            struct_func(),
+            fields,
+            return_field,
+            Arc::new(ConfigOptions::default()),
+        ));
+        let c0: ArrayRef =
+            Arc::new(StringArray::from_iter_values(rows.iter().map(|(a, _)| *a)));
+        let c1: ArrayRef = Arc::new(StringArray::from_iter(rows.iter().map(|(_, b)| *b)));
+        let struct_array: ArrayRef = Arc::new(StructArray::from(vec![
+            (Arc::clone(&struct_fields[0]), c0),
+            (Arc::clone(&struct_fields[1]), c1),
+        ]));
+        Arc::new(
+            InListExpr::try_new_from_array(struct_expr, struct_array, false, &schema)
+                .unwrap(),
+        )
+    }
+
+    fn subject_object_in_list(rows: &[(&str, Option<&str>)]) -> Arc<dyn PhysicalExpr> {
+        let schema = schema();
+        struct_in_list(
+            vec![
+                col("subject", &schema).unwrap(),
+                col("object", &schema).unwrap(),
+            ],
+            rows,
+        )
+    }
+
+    #[test]
+    fn extracts_in_list_from_struct() {
+        let expr = subject_object_in_list(&[
+            ("a", Some("x")),
+            ("b", Some("x")),
+            ("c", Some("y")),
+        ]);
+        assert_eq!(
+            in_list_conditions(&expr),
+            vec![
+                condition("subject", &["a", "b", "c"]),
+                condition("object", &["x", "y"]),
+            ]
+        );
+    }
+
+    #[test]
+    fn struct_in_list_ignores_non_columns_and_null_fields() {
+        let with_null = subject_object_in_list(&[("a", Some("x")), ("b", None)]);
+        assert_eq!(
+            in_list_conditions(&with_null),
+            vec![condition("subject", &["a", "b"])]
+        );
+
+        let schema = schema();
+        let with_literal = struct_in_list(
+            vec![col("subject", &schema).unwrap(), lit("const")],
+            &[("a", Some("const")), ("b", Some("const"))],
+        );
+        assert_eq!(
+            in_list_conditions(&with_literal),
+            vec![condition("subject", &["a", "b"])]
+        );
+    }
+
+    #[test]
+    fn unions_struct_in_lists_of_partitioned_case() {
+        let schema = schema();
+        let case: Arc<dyn PhysicalExpr> = Arc::new(
+            CaseExpr::try_new(
+                Some(col("object", &schema).unwrap()),
+                vec![
+                    (
+                        lit(0u64),
+                        subject_object_in_list(&[("a", Some("x")), ("b", Some("x"))]),
+                    ),
+                    (lit(1u64), lit(false)),
+                    (lit(2u64), subject_object_in_list(&[("c", Some("y"))])),
+                ],
+                Some(lit(false)),
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            in_list_conditions(&case),
+            vec![
+                condition("subject", &["a", "b", "c"]),
+                condition("object", &["x", "y"]),
+            ]
+        );
     }
 }

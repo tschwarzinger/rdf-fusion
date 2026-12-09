@@ -2,7 +2,8 @@
 //! time.
 
 use crate::storage::delta::create_test_log_store;
-use crate::storage::switch::{DISABLE_SWITCHING, PREFIX, SwitchTest, quad, test_quads};
+use crate::storage::switch::{SwitchTest, quad, test_quads};
+use insta::assert_snapshot;
 use rdf_fusion_common::{GraphName, Literal, NamedNode, Quad};
 use rdf_fusion_encoding::{QuadStorageEncodingName, quads_to_plain_term_dataframe};
 use rdf_fusion_extensions::storage::QuadStorage;
@@ -13,28 +14,22 @@ use url::Url;
 #[tokio::test]
 async fn test_switch_selective_join_switches_probe_scan() {
     let (env, _) = create_switch_test().await;
-    let query = format!(
-        "{PREFIX} SELECT ?author ?name WHERE {{ ex:pub3 ex:authoredBy ?author . ?author ex:name ?name }}"
-    );
+    let run = env
+        .query("SELECT ?author ?name WHERE { ex:pub3 ex:authoredBy ?author . ?author ex:name ?name }")
+        .compare_with_baseline()
+        .run()
+        .await;
 
-    let switched = env.run(&query, &[]).await;
-    let planned = env.run(&query, &[DISABLE_SWITCHING]).await;
-
-    assert_eq!(switched.solutions, planned.solutions);
-    assert_eq!(switched.solutions.len(), 3);
-    let decision = switched.probe_scan_switch();
-    assert!(
-        decision.starts_with("[switched to Native(GSPO) for 3 values of subject"),
-        "Expected a switch: {}",
-        switched.plan
-    );
+    assert_snapshot!(run.transcript(), @"
+    solutions: 3 (matches baseline)
+    joins:
+      HashJoinExec (CollectLeft, on=[author])
+    scans:
+      [ex:pub3 ex:authoredBy ?author] (no dynamic filter) -> none
+      [?author ex:name ?name] (filter: subject IN) -> [switched to Native(GSPO) for 3 values of subject, estimated_rows=324 instead of 20053]
+    ");
     // The scanned bytes are not compared, as the Delta storage caches the data across queries.
-    assert!(
-        switched.rows_decoded * 4 < planned.rows_decoded,
-        "Expected the switched scan to decode much fewer rows: {} vs. {}",
-        switched.rows_decoded,
-        planned.rows_decoded
-    );
+    run.assert_decoded_fewer_rows_by(4);
 }
 
 #[tokio::test]
@@ -61,22 +56,28 @@ async fn test_switch_with_changeset_returns_same_solutions() {
         ],
     )
     .await;
-    let query = format!(
-        "{PREFIX} SELECT ?author ?name WHERE {{ ex:pub3 ex:authoredBy ?author . ?author ex:name ?name }}"
-    );
 
-    let switched = env.run(&query, &[]).await;
-    let planned = env.run(&query, &[DISABLE_SWITCHING]).await;
+    let run = env
+        .query("SELECT ?author ?name WHERE { ex:pub3 ex:authoredBy ?author . ?author ex:name ?name }")
+        .compare_with_baseline()
+        .run()
+        .await;
 
-    assert_eq!(switched.solutions, planned.solutions);
-    assert_eq!(switched.solutions.len(), 4);
+    assert_snapshot!(run.transcript(), @"
+    solutions: 4 (matches baseline)
+    joins:
+      HashJoinExec (CollectLeft, on=[author])
+    scans:
+      [ex:pub3 ex:authoredBy ?author] (no dynamic filter) -> none
+      [?author ex:name ?name] (no dynamic filter) -> none
+    ");
     assert!(
-        switched
+        run.result
             .solutions
             .iter()
             .any(|solution| solution.contains("New Author")),
         "{:?}",
-        switched.solutions
+        run.result.solutions
     );
 }
 
