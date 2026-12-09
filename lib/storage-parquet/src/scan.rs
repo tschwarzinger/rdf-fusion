@@ -90,8 +90,8 @@ impl ParquetQuadScanExec {
         &self.quad_pattern
     }
 
-    /// Provides access to the underlying execution plan that implements the actual scan.
-    pub(crate) fn inner_scan(&self) -> &Arc<DataSourceExec> {
+    /// Returns the inner [`DataSourceExec`].
+    pub fn inner_scan(&self) -> &Arc<DataSourceExec> {
         &self.inner
     }
 

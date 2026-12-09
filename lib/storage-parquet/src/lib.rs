@@ -26,6 +26,7 @@ pub use dataset::*;
 pub use loader::*;
 pub use parquet_sink::*;
 pub use reader::*;
+pub use scan::ParquetQuadScanExec;
 pub use scan_builder::*;
 pub use snapshot::*;
 pub use storage::*;
