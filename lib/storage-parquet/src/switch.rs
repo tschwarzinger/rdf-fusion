@@ -80,9 +80,10 @@ pub trait SwitchableQuadTables: Debug + Send + Sync {
 ///
 /// # Equivalence
 ///
-/// The alternative scan uses the same pattern, projection, and number of partitions. Partition `i`
-/// of the switched scan executes partition `i` of the alternative scan. As the alternative scan is
-/// ordered differently, a scan that declares an output ordering never switches.
+/// The alternative scan uses the same pattern, projection, pushed-down filters, and number of
+/// partitions. Partition `i` of the switched scan executes partition `i` of the alternative scan.
+/// As the alternative scan is ordered differently, a scan that declares an output ordering never
+/// switches.
 #[derive(Clone)]
 pub struct QuadTableSwitch {
     quad_tables: Arc<dyn SwitchableQuadTables>,
@@ -270,6 +271,15 @@ impl QuadTableSwitch {
                 "The alternative scan has a different schema or more partitions"
             ));
         }
+        let Some(alternative) = alternative.apply_pushed_filters(
+            planned.pushed_filters(),
+            context.session_config().options(),
+        )?
+        else {
+            return Ok(SwitchDecision::kept(
+                "the alternative scan cannot push down the existing filters",
+            ));
+        };
 
         // Step 4: Compare.
         // Only natively sorted quad tables support lookups (see `lookup_table`).

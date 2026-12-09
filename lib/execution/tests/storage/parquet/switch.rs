@@ -232,6 +232,54 @@ async fn test_switch_multi_column_join_with_multiple_partitions() {
     ");
 }
 
+#[tokio::test]
+async fn test_switch_preserves_pushed_down_filters() {
+    let env = create_switch_test().await;
+
+    // Both queries have a FILTER that simplifies to a non-UDF expression, so DataFusion pushes it
+    // into the probe ParquetQuadScanExec and eliminates the FilterExec. Switching the probe scan
+    // to Native(GSPO) must preserve those pushed-down filters.
+    let run = env
+        .query(
+            "SELECT ?author ?name WHERE { \
+             ex:pub3 ex:authoredBy ?author . \
+             ?author ex:name ?name . \
+             FILTER(?name = ex:not-a-name) }",
+        )
+        .compare_with_baseline()
+        .run()
+        .await;
+    assert!(!run.result.plan_without_metrics.contains("FilterExec"));
+    assert_snapshot!(run.transcript(), @"
+    solutions: 0 (matches baseline)
+    joins:
+      HashJoinExec (CollectLeft, on=[author])
+    scans:
+      [ex:pub3 ex:authoredBy ?author] (no dynamic filter) -> none
+      [?author ex:name ?name] (filter: subject IN) -> [switched to Native(GSPO) for 3 values of subject, estimated_rows=324 instead of 20053]
+    ");
+
+    let run = env
+        .query(
+            "SELECT ?author ?name WHERE { \
+             ex:pub3 ex:authoredBy ?author . \
+             ?author ex:name ?name . \
+             FILTER(?author = ex:author05002 || ?name = ex:not-a-name) }",
+        )
+        .compare_with_baseline()
+        .run()
+        .await;
+    assert!(!run.result.plan_without_metrics.contains("FilterExec"));
+    assert_snapshot!(run.transcript(), @"
+    solutions: 1 (matches baseline)
+    joins:
+      HashJoinExec (CollectLeft, on=[author])
+    scans:
+      [ex:pub3 ex:authoredBy ?author] (no dynamic filter) -> none
+      [?author ex:name ?name] (filter: subject IN) -> [switched to Native(GSPO) for 3 values of subject, estimated_rows=324 instead of 20053]
+    ");
+}
+
 /// Creates a Parquet dataset with the quad tables GPOS, GSPO, and GOSP in an in-memory object
 /// store.
 async fn create_switch_test() -> SwitchTest {
