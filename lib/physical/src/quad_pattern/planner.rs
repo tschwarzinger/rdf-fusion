@@ -57,7 +57,7 @@ impl ExtensionPlanner for QuadPatternPlanner {
         let scan = self
             .snapshot
             .scan_quad_pattern(
-                node.quad_pattern()?,
+                node.quad_pattern(),
                 node.projection.clone(),
                 session_state,
             )
