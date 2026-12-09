@@ -136,7 +136,7 @@ jobs:
         name: Cache Main Baselines
         uses: actions/cache@v4
         with:
-          key: benchmark-main-${{ steps.base-commit.outputs.base_sha }}-${{ steps.parse.outputs.suites_clean }}-${{ steps.parse.outputs.env_hash }}
+          key: benchmark-main-v2-${{ steps.base-commit.outputs.base_sha }}-${{ steps.parse.outputs.suites_clean }}-${{ steps.parse.outputs.env_hash }}
           path: |
             target/criterion
             target/gungraun

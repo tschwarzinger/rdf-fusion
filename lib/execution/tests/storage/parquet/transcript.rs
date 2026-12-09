@@ -1136,7 +1136,7 @@ impl TranscriptEnv {
                                     .unwrap();
                                 }
                                 RowGroupAccess::Selection(sel) => {
-                                    let ranges = selection_ranges(&sel);
+                                    let ranges = selection_ranges(sel);
                                     let selected: usize =
                                         ranges.iter().map(|r| r.end - r.start).sum();
                                     let formatted = ranges

@@ -105,6 +105,7 @@ UNIQUE_BENCHES=($(echo "${BENCHES_TO_RUN[@]}" | tr ' ' '\n' | sort -u | tr '\n' 
 
 # TODO: Remove once crit benchmarks are independent of env variables
 export RDF_FUSION_STORAGE_DELTA_ASSUME_SINGLE_NODE=true
+export RDF_FUSION_BENCH_NUM_PRODUCTS="${RDF_FUSION_BENCH_NUM_PRODUCTS:-10000}"
 
 for bench in "${UNIQUE_BENCHES[@]}"; do
     # Gungraun baseline names only allow ASCII alphanumeric characters and '_'.

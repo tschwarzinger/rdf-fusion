@@ -104,6 +104,43 @@ async fn test_parquet_loader_writes_non_overlapping_files() {
     assert_eq!(count, 120);
 }
 
+#[tokio::test]
+async fn test_parquet_loader_writes_sort_order_metadata() {
+    let env = TestEnv::new(MAX_ROWS_PER_FILE).await;
+    env.put_ntriples("input.nt", NUM_TRIPLES).await;
+
+    let output_url = Url::parse("memory:///dataset/").unwrap();
+    env.load_with_sort_orders("memory:///input.nt", &output_url, &["Native(SPOG)"])
+        .await
+        .unwrap();
+
+    let storage = env.open_storage(output_url).await;
+    let files = storage.files();
+    assert!(!files.is_empty());
+    for file in files.iter() {
+        let bytes = env
+            .store
+            .get(&file.object_meta.location)
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+        let meta = datafusion::parquet::file::metadata::ParquetMetaDataReader::new()
+            .parse_and_finish(&bytes)
+            .unwrap();
+        let kv = meta
+            .file_metadata()
+            .key_value_metadata()
+            .expect("expected key_value_metadata");
+        let sort_entry = kv
+            .iter()
+            .find(|e| e.key == rdf_fusion_storage_parquet::PARQUET_FILE_SORT_ORDER_KEY);
+        assert!(sort_entry.is_some(), "missing PARQUET_FILE_SORT_ORDER_KEY");
+        assert_eq!(sort_entry.unwrap().value.as_deref(), Some("Native(SPOG)"));
+    }
+}
+
 /// A URL without a trailing `/` produces a single file, even if it has no `.parquet` extension
 /// (e.g., objects in IndexedDB).
 #[tokio::test]
@@ -119,6 +156,10 @@ async fn test_parquet_loader_writes_single_file_without_extension() {
 
     let storage = env.open_storage(output_url).await;
     assert_eq!(rows_per_file(&storage), vec![NUM_TRIPLES]);
+    assert_eq!(
+        storage.quad_tables()[0].sort_order(),
+        Some(&"SPOG".parse::<RdfSortOrder>().unwrap())
+    );
 }
 
 /// A dataset with multiple sort orders stores one quad table per sort order. The storage reads

@@ -56,6 +56,17 @@ impl QuadComponent {
         }
     }
 
+    /// Returns the component for the given column name (`graph`, `subject`, `predicate`, `object`).
+    pub fn from_column_name(name: &str) -> Option<Self> {
+        match name {
+            COL_GRAPH => Some(QuadComponent::GraphName),
+            COL_SUBJECT => Some(QuadComponent::Subject),
+            COL_PREDICATE => Some(QuadComponent::Predicate),
+            COL_OBJECT => Some(QuadComponent::Object),
+            _ => None,
+        }
+    }
+
     /// Returns the component for the given character (G, S, P, O).
     pub fn from_char(c: char) -> Option<Self> {
         match c.to_ascii_uppercase() {

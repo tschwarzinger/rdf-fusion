@@ -3,11 +3,11 @@ use datafusion::common::config::TableParquetOptions;
 use datafusion::common::{DataFusionError, Result as DFResult};
 use datafusion::parquet::arrow::ArrowSchemaConverter;
 use datafusion::parquet::basic::Type as PhysicalType;
-use datafusion::parquet::file::metadata::SortingColumn;
+use datafusion::parquet::file::metadata::{ParquetMetaData, SortingColumn};
 use datafusion::parquet::file::properties::{WriterProperties, WriterPropertiesBuilder};
 use datafusion::parquet::schema::types::SchemaDescriptor;
-use rdf_fusion_common::RdfSortOrder;
 use rdf_fusion_common::quads::{COL_GRAPH, COL_OBJECT, COL_PREDICATE, COL_SUBJECT};
+use rdf_fusion_common::{QuadComponent, RdfSortOrder};
 
 /// The size limit of the dictionary pages of object id columns (64 KiB, i.e., 8192 ids).
 ///
@@ -16,6 +16,23 @@ use rdf_fusion_common::quads::{COL_GRAPH, COL_OBJECT, COL_PREDICATE, COL_SUBJECT
 /// decoding its entire dictionary page. In BSBM Explore (local store, object ids), this limit reduced the CPU time by about 5%
 /// without increasing the size of the quad tables.
 pub const OBJECT_ID_DICTIONARY_PAGE_SIZE_LIMIT: usize = 64 * 1024;
+
+/// Metadata key in the Parquet file footer storing the serialized [`RdfSortOrder`] (e.g. `Native(GPOS)` or `GPOS`)
+/// indicating that the entire file is sorted according to this order.
+pub const PARQUET_FILE_SORT_ORDER_KEY: &str = "rdf_fusion.parquet.file_sort_order";
+
+/// Reads the [`RdfSortOrder`] recorded in the Parquet file footer under
+/// [`PARQUET_FILE_SORT_ORDER_KEY`], if present and valid.
+pub fn file_sort_order(meta: &ParquetMetaData) -> Option<RdfSortOrder> {
+    meta.file_metadata()
+        .key_value_metadata()?
+        .iter()
+        .find(|entry| entry.key == PARQUET_FILE_SORT_ORDER_KEY)?
+        .value
+        .as_deref()?
+        .parse()
+        .ok()
+}
 
 /// The columns that store RDF terms.
 const TERM_COLUMNS: [&str; 4] = [COL_GRAPH, COL_SUBJECT, COL_PREDICATE, COL_OBJECT];
@@ -60,14 +77,31 @@ impl RdfParquetWriterOptions {
         schema: &Schema,
         sort_columns: &[&str],
     ) -> DFResult<Self> {
-        Self::try_new_impl(base, schema, sort_columns, sort_columns, usize::MAX)
+        let sort_order = if sort_columns.is_empty() {
+            None
+        } else {
+            sort_columns
+                .iter()
+                .map(|c| QuadComponent::from_column_name(c))
+                .collect::<Option<Vec<_>>>()
+                .map(RdfSortOrder::NativeOrder)
+        };
+        Self::try_new_impl(
+            base,
+            schema,
+            sort_columns,
+            sort_columns,
+            sort_order.as_ref(),
+            usize::MAX,
+        )
     }
 
     /// Creates a new [`RdfParquetWriterOptions`] for writing quads in the given `sort_order`.
     ///
-    /// Only the native order corresponds to the order of the values in the Parquet file. Hence,
-    /// other sort orders are not stored in the Parquet metadata. However, the data is still
-    /// clustered by their columns.
+    /// Only the native order corresponds to the physical order of the values in the Parquet file.
+    /// Hence, other sort orders are not stored as sorting columns in the Parquet metadata. However,
+    /// the data is still clustered by their columns, and the `sort_order` is recorded in the key-value
+    /// metadata.
     ///
     /// Only `page_statistics_columns` leading clustering columns are written with page-level
     /// statistics, while the remaining clustering columns only have chunk-level statistics. Page-level statistics allow pruning pages if all previous
@@ -91,12 +125,14 @@ impl RdfParquetWriterOptions {
             schema,
             &columns,
             sort_columns,
+            sort_order,
             page_statistics_columns,
         )
     }
 
     /// - `clustering_columns` are the columns the data is clustered by, in order.
     /// - `sort_columns` are the columns that are stored as sorting columns in the metadata.
+    /// - `sort_order` is the full RDF sort order stored in the key-value metadata.
     /// - `page_statistics_columns` is the number of leading clustering columns with page-level
     ///   statistics.
     fn try_new_impl(
@@ -104,6 +140,7 @@ impl RdfParquetWriterOptions {
         schema: &Schema,
         clustering_columns: &[&str],
         sort_columns: &[&str],
+        sort_order: Option<&RdfSortOrder>,
         page_statistics_columns: usize,
     ) -> DFResult<Self> {
         let mut options = base.clone();
@@ -204,6 +241,12 @@ impl RdfParquetWriterOptions {
         }
 
         let sorting_columns = create_sorting_columns(&parquet_schema, sort_columns);
+        if let Some(sort_order) = sort_order {
+            options.key_value_metadata.insert(
+                PARQUET_FILE_SORT_ORDER_KEY.to_owned(),
+                Some(sort_order.to_string()),
+            );
+        }
         Ok(Self {
             options,
             sorting_columns,
@@ -412,6 +455,14 @@ mod tests {
             assert_eq!(has_bloom_filter(&props, column), column != COL_PREDICATE);
         }
         assert!(options.sorting_columns().is_none());
+        assert_eq!(
+            options
+                .table_parquet_options()
+                .key_value_metadata
+                .get(PARQUET_FILE_SORT_ORDER_KEY)
+                .map(|s| s.as_deref()),
+            Some(Some("PS"))
+        );
     }
 
     #[test]
@@ -588,6 +639,28 @@ mod tests {
 
         for column in TERM_COLUMNS {
             assert!(!has_bloom_filter(&props, column));
+        }
+    }
+
+    #[test]
+    fn writes_sort_order_metadata_when_sorted() {
+        let (_, props) = create(
+            &TableParquetOptions::default(),
+            &string_schema(),
+            &[COL_SUBJECT, COL_PREDICATE],
+        );
+        let kv = props
+            .key_value_metadata()
+            .expect("expected key_value_metadata");
+        let entry = kv.iter().find(|e| e.key == PARQUET_FILE_SORT_ORDER_KEY);
+        assert_eq!(entry.unwrap().value.as_deref(), Some("Native(SP)"));
+    }
+
+    #[test]
+    fn does_not_write_sort_order_metadata_when_unsorted() {
+        let (_, props) = create(&TableParquetOptions::default(), &string_schema(), &[]);
+        if let Some(kv) = props.key_value_metadata() {
+            assert!(kv.iter().all(|e| e.key != PARQUET_FILE_SORT_ORDER_KEY));
         }
     }
 }
