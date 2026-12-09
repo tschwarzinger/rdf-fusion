@@ -406,10 +406,7 @@ impl BgpPlanner {
                 return Ok(exec);
             }
         }
-        plan_err!(
-            "No planner for quad pattern {}",
-            node.quad_pattern().triple_pattern
-        )
+        plan_err!("No planner for quad pattern {node:?}")
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1492,7 +1489,7 @@ mod tests {
             self.planned
                 .lock()
                 .unwrap()
-                .push(node.quad_pattern().triple_pattern.to_string());
+                .push(node.quad_pattern()?.triple_pattern.to_string());
             Ok(Some(Arc::new(EmptyExec::new(Arc::new(
                 node.schema().as_arrow().clone(),
             )))))

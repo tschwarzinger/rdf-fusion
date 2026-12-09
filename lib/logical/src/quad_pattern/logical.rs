@@ -4,14 +4,113 @@ use datafusion::arrow::datatypes::Fields;
 use datafusion::common::{DFSchema, DFSchemaRef, plan_err};
 use datafusion::logical_expr::{Expr, LogicalPlan, UserDefinedLogicalNodeCore};
 use rdf_fusion_common::quads::{COL_GRAPH, COL_OBJECT, COL_PREDICATE, COL_SUBJECT};
-use rdf_fusion_common::{BlankNodeMatchingMode, DFResult};
-use rdf_fusion_common::{NamedNodePattern, Term, TermPattern, TriplePattern, Variable};
+use rdf_fusion_common::{
+    BlankNodeMatchingMode, DFResult, GraphName, MaybePlaceholder, NamedNodePattern, Term,
+    TermPattern, TriplePattern, Variable,
+};
 use rdf_fusion_encoding::QuadStorageEncoding;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::fmt;
 use std::fmt::Formatter;
 use std::sync::Arc;
+
+/// The active graph of a [`ParameterizedQuadPattern`], where named graphs in a union may be
+/// [`QueryParameter`](rdf_fusion_common::QueryParameter) placeholders.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ParameterizedActiveGraph {
+    DefaultGraph,
+    AllGraphs,
+    Union(Vec<MaybePlaceholder<GraphName>>),
+    AnyNamedGraph,
+}
+
+impl From<ActiveGraph> for ParameterizedActiveGraph {
+    fn from(active_graph: ActiveGraph) -> Self {
+        match active_graph {
+            ActiveGraph::DefaultGraph => Self::DefaultGraph,
+            ActiveGraph::AllGraphs => Self::AllGraphs,
+            ActiveGraph::Union(graphs) => {
+                Self::Union(graphs.into_iter().map(MaybePlaceholder::Value).collect())
+            }
+            ActiveGraph::AnyNamedGraph => Self::AnyNamedGraph,
+        }
+    }
+}
+
+impl fmt::Display for ParameterizedActiveGraph {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::DefaultGraph => write!(f, "Default Graph"),
+            Self::AllGraphs => write!(f, "All Graphs"),
+            Self::Union(graphs) => {
+                if graphs.len() == 1 {
+                    write!(f, "{}", graphs[0])
+                } else {
+                    write!(f, "Union of [")?;
+                    for (i, graph) in graphs.iter().enumerate() {
+                        if i > 0 {
+                            write!(f, ", ")?;
+                        }
+                        write!(f, "{graph}")?;
+                    }
+                    write!(f, "]")
+                }
+            }
+            Self::AnyNamedGraph => write!(f, "Any Named Graph"),
+        }
+    }
+}
+
+/// A triple pattern whose constant terms may be replaced by
+/// [`QueryParameter`](rdf_fusion_common::QueryParameter) placeholders.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ParameterizedTriplePattern {
+    pub subject: MaybePlaceholder<TermPattern>,
+    pub predicate: MaybePlaceholder<NamedNodePattern>,
+    pub object: MaybePlaceholder<TermPattern>,
+}
+
+impl fmt::Display for ParameterizedTriplePattern {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {} {}", self.subject, self.predicate, self.object)
+    }
+}
+
+/// A quad pattern whose constant terms or active graphs may be replaced by
+/// [`QueryParameter`](rdf_fusion_common::QueryParameter) placeholders.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ParameterizedQuadPattern {
+    pub active_graph: ParameterizedActiveGraph,
+    pub graph_variable: Option<Variable>,
+    pub triple_pattern: ParameterizedTriplePattern,
+    pub blank_node_mode: BlankNodeMatchingMode,
+}
+
+/// Either a concrete [`QuadPattern`] ready for physical planning, or a
+/// [`ParameterizedQuadPattern`] containing [`QueryParameter`](rdf_fusion_common::QueryParameter)
+/// placeholders for the logical plan cache.
+#[derive(PartialEq, Eq, Clone, Hash)]
+enum QuadPatternSpec {
+    Bound(QuadPattern),
+    Parameterized(ParameterizedQuadPattern),
+}
+
+impl QuadPatternSpec {
+    fn graph_variable(&self) -> Option<&Variable> {
+        match self {
+            Self::Bound(pattern) => pattern.graph_variable.as_ref(),
+            Self::Parameterized(pattern) => pattern.graph_variable.as_ref(),
+        }
+    }
+
+    fn blank_node_mode(&self) -> BlankNodeMatchingMode {
+        match self {
+            Self::Bound(pattern) => pattern.blank_node_mode,
+            Self::Parameterized(pattern) => pattern.blank_node_mode,
+        }
+    }
+}
 
 /// A logical node that represents a scan of quads matching a pattern.
 ///
@@ -34,8 +133,8 @@ use std::sync::Arc;
 pub struct QuadPatternNode {
     /// The encoding of the storage layer.
     storage_encoding: QuadStorageEncoding,
-    /// The pattern to match.
-    pattern: QuadPattern,
+    /// The pattern to match (concrete or parameterized).
+    pattern: QuadPatternSpec,
     /// The schema of the result.
     schema: DFSchemaRef,
     /// The projection to apply.
@@ -69,7 +168,7 @@ impl QuadPatternNode {
         let schema = compute_quad_pattern_schema(&pattern, &storage_encoding);
         Self {
             storage_encoding,
-            pattern,
+            pattern: QuadPatternSpec::Bound(pattern),
             schema,
             projection: None,
         }
@@ -94,7 +193,7 @@ impl QuadPatternNode {
         let schema = compute_quad_pattern_schema(&pattern, &storage_encoding);
         Self {
             storage_encoding,
-            pattern,
+            pattern: QuadPatternSpec::Bound(pattern),
             schema,
             projection: None,
         }
@@ -121,7 +220,7 @@ impl QuadPatternNode {
         let schema = storage_encoding.quad_schema();
         Self {
             storage_encoding,
-            pattern,
+            pattern: QuadPatternSpec::Bound(pattern),
             schema,
             projection: None,
         }
@@ -157,8 +256,9 @@ impl QuadPatternNode {
         &self,
         bindings: &HashMap<String, Term>,
     ) -> DFResult<Option<Self>> {
-        let triple = &self.pattern.triple_pattern;
-        let has_blank_node_variables = self.pattern.blank_node_mode
+        let quad_pattern = self.quad_pattern()?;
+        let triple = &quad_pattern.triple_pattern;
+        let has_blank_node_variables = quad_pattern.blank_node_mode
             == BlankNodeMatchingMode::Variable
             && [&triple.subject, &triple.object]
                 .iter()
@@ -205,12 +305,12 @@ impl QuadPatternNode {
                 true => BlankNodeMatchingMode::Variable,
                 false => BlankNodeMatchingMode::Filter,
             },
-            ..self.pattern.clone()
+            ..quad_pattern.clone()
         };
         let unprojected = Self {
             storage_encoding: self.storage_encoding.clone(),
             schema: compute_quad_pattern_schema(&pattern, &self.storage_encoding),
-            pattern,
+            pattern: QuadPatternSpec::Bound(pattern),
             projection: None,
         };
 
@@ -231,14 +331,70 @@ impl QuadPatternNode {
         unprojected.with_projection(projection).map(Some)
     }
 
+    /// Returns a new [QuadPatternNode] whose constants have been replaced by placeholders in
+    /// `active_graph` and `triple_pattern`. The schema and projection are kept.
+    pub fn with_parameterized_pattern(
+        &self,
+        active_graph: ParameterizedActiveGraph,
+        triple_pattern: ParameterizedTriplePattern,
+    ) -> Self {
+        let pattern = ParameterizedQuadPattern {
+            active_graph,
+            graph_variable: self.pattern.graph_variable().cloned(),
+            triple_pattern,
+            blank_node_mode: self.pattern.blank_node_mode(),
+        };
+        Self {
+            storage_encoding: self.storage_encoding.clone(),
+            pattern: QuadPatternSpec::Parameterized(pattern),
+            schema: Arc::clone(&self.schema),
+            projection: self.projection.clone(),
+        }
+    }
+
+    /// Returns a new bound [QuadPatternNode] with `active_graph` and `triple_pattern` (e.g., when
+    /// binding placeholders back to concrete terms). The schema and projection are kept.
+    pub fn with_bound_pattern(
+        &self,
+        active_graph: ActiveGraph,
+        triple_pattern: TriplePattern,
+    ) -> Self {
+        let pattern = QuadPattern::new(
+            active_graph,
+            self.pattern.graph_variable().cloned(),
+            triple_pattern,
+            self.pattern.blank_node_mode(),
+        );
+        Self {
+            storage_encoding: self.storage_encoding.clone(),
+            pattern: QuadPatternSpec::Bound(pattern),
+            schema: Arc::clone(&self.schema),
+            projection: self.projection.clone(),
+        }
+    }
+
     /// The storage encoding of the [QuadPatternNode].
     pub fn storage_encoding(&self) -> &QuadStorageEncoding {
         &self.storage_encoding
     }
 
-    /// The quad pattern.
-    pub fn quad_pattern(&self) -> &QuadPattern {
-        &self.pattern
+    /// Returns the concrete [`QuadPattern`], or an error if the node still contains unbound
+    /// [`QueryParameter`](rdf_fusion_common::QueryParameter) placeholders.
+    pub fn quad_pattern(&self) -> DFResult<&QuadPattern> {
+        match &self.pattern {
+            QuadPatternSpec::Bound(pattern) => Ok(pattern),
+            QuadPatternSpec::Parameterized(_) => {
+                plan_err!("Query parameters must be bound before physical planning")
+            }
+        }
+    }
+
+    /// Returns the [`ParameterizedQuadPattern`] if this node contains parameter placeholders.
+    pub fn parameterized_pattern(&self) -> Option<&ParameterizedQuadPattern> {
+        match &self.pattern {
+            QuadPatternSpec::Bound(_) => None,
+            QuadPatternSpec::Parameterized(pattern) => Some(pattern),
+        }
     }
 }
 
@@ -274,13 +430,22 @@ impl UserDefinedLogicalNodeCore for QuadPatternNode {
     fn fmt_for_explain(&self, f: &mut Formatter<'_>) -> fmt::Result {
         write!(f, "QuadPattern: ")?;
 
-        if let Some(graph_variable) = &self.pattern.graph_variable {
+        if let Some(graph_variable) = self.pattern.graph_variable() {
             write!(f, "graph_variable={graph_variable} ")?;
         }
-        write!(f, "triple_pattern=[{}]", self.pattern.triple_pattern)?;
-
-        if self.pattern.active_graph != ActiveGraph::DefaultGraph {
-            write!(f, ", active_graph: {} ", self.pattern.active_graph)?;
+        match &self.pattern {
+            QuadPatternSpec::Bound(pattern) => {
+                write!(f, "triple_pattern=[{}]", pattern.triple_pattern)?;
+                if pattern.active_graph != ActiveGraph::DefaultGraph {
+                    write!(f, ", active_graph: {} ", pattern.active_graph)?;
+                }
+            }
+            QuadPatternSpec::Parameterized(pattern) => {
+                write!(f, "triple_pattern=[{}]", pattern.triple_pattern)?;
+                if pattern.active_graph != ParameterizedActiveGraph::DefaultGraph {
+                    write!(f, ", active_graph: {} ", pattern.active_graph)?;
+                }
+            }
         }
 
         if let Some(projection) = &self.projection {
@@ -347,7 +512,7 @@ mod tests {
         let bound = node.bind_variables(&bindings).unwrap()?;
         let fields = bound.schema().fields().iter().map(|f| f.name().clone());
         Some((
-            bound.quad_pattern().triple_pattern.to_string(),
+            bound.quad_pattern().unwrap().triple_pattern.to_string(),
             fields.collect(),
         ))
     }
@@ -397,7 +562,7 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        let pattern = bound.quad_pattern();
+        let pattern = bound.quad_pattern().unwrap();
         assert_eq!(pattern.triple_pattern.to_string(), "_:b1 ?p ?o");
         assert_eq!(pattern.blank_node_mode, BlankNodeMatchingMode::Filter);
     }
@@ -417,6 +582,56 @@ mod tests {
         );
         let bound = bind(&node, [("o", BlankNode::new_unchecked("b1").into())]);
         assert_eq!(bound, None);
+    }
+
+    #[test]
+    fn test_parameterize_and_bind_quad_pattern_node() {
+        use rdf_fusion_common::QueryParameter;
+
+        let p = NamedNode::new_unchecked("http://example.com/p");
+        let o = Literal::new_simple_literal("Alice");
+        let g = NamedNode::new_unchecked("http://example.com/g");
+        let node = QuadPatternNode::new(
+            QuadStorageEncoding::String,
+            ActiveGraph::Union(vec![g.clone().into()]),
+            None,
+            TriplePattern {
+                subject: Variable::new_unchecked("s").into(),
+                predicate: p.clone().into(),
+                object: o.clone().into(),
+            },
+        )
+        .with_projection(vec![0])
+        .unwrap();
+
+        let parameterized = node.with_parameterized_pattern(
+            ParameterizedActiveGraph::Union(vec![MaybePlaceholder::Placeholder(
+                QueryParameter(2),
+            )]),
+            ParameterizedTriplePattern {
+                subject: MaybePlaceholder::Value(Variable::new_unchecked("s").into()),
+                predicate: MaybePlaceholder::Placeholder(QueryParameter(0)),
+                object: MaybePlaceholder::Placeholder(QueryParameter(1)),
+            },
+        );
+        assert!(parameterized.quad_pattern().is_err());
+        assert!(parameterized.parameterized_pattern().is_some());
+        assert_eq!(parameterized.schema(), node.schema());
+        assert_eq!(parameterized.projection, node.projection);
+        assert_eq!(
+            format!("{parameterized:?}"),
+            "QuadPattern: triple_pattern=[?s $param0 $param1], active_graph: $param2 , projection=[0]"
+        );
+
+        let rebound = parameterized.with_bound_pattern(
+            ActiveGraph::Union(vec![g.into()]),
+            TriplePattern {
+                subject: Variable::new_unchecked("s").into(),
+                predicate: p.into(),
+                object: o.into(),
+            },
+        );
+        assert_eq!(rebound, node);
     }
 
     fn to_strings(values: &[&str]) -> Vec<String> {
