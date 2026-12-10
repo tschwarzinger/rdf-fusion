@@ -5,7 +5,7 @@ use clap::Parser;
 use datafusion::datasource::object_store::ObjectStoreRegistry;
 use datafusion::execution::SessionStateBuilder;
 use datafusion::execution::cache::cache_manager::CacheManagerConfig;
-use datafusion::execution::disk_manager::DiskManagerBuilder;
+use datafusion::execution::disk_manager::{DiskManagerBuilder, DiskManagerMode};
 use datafusion::execution::memory_pool::{FairSpillPool, TrackConsumersPool};
 use datafusion::execution::runtime_env::{RuntimeEnv, RuntimeEnvBuilder};
 use datafusion::object_store::memory::InMemory;
@@ -377,26 +377,57 @@ fn default_memory_limit() -> Option<usize> {
     Some(limit)
 }
 
-/// Builds the runtime environment from the given arguments.
-fn build_runtime_env(args: &Args) -> anyhow::Result<Arc<RuntimeEnv>> {
-    let cache_config = CacheManagerConfig::default();
+/// Creates a [`RuntimeEnvBuilder`] configured from the `DATAFUSION_RUNTIME_*` environment
+/// variables.
+///
+/// Supported variables:
+/// - `DATAFUSION_RUNTIME_MEMORY_LIMIT` (defaults to a fraction of the system memory)
+/// - `DATAFUSION_RUNTIME_METADATA_CACHE_LIMIT`
+/// - `DATAFUSION_RUNTIME_TEMP_DIRECTORY`
+/// - `DATAFUSION_RUNTIME_MAX_TEMP_DIRECTORY_SIZE`
+fn runtime_env_builder_from_env() -> anyhow::Result<RuntimeEnvBuilder> {
+    let mut cache_config = CacheManagerConfig::default();
+    if let Some(limit) = read_capacity_env("DATAFUSION_RUNTIME_METADATA_CACHE_LIMIT")? {
+        cache_config = cache_config.with_metadata_cache_limit(limit);
+    }
+
+    let mut disk_manager = DiskManagerBuilder::default();
+    if let Ok(path) = env::var("DATAFUSION_RUNTIME_TEMP_DIRECTORY") {
+        disk_manager = disk_manager
+            .with_mode(DiskManagerMode::Directories(vec![PathBuf::from(path)]));
+    }
+    if let Some(size) = read_capacity_env("DATAFUSION_RUNTIME_MAX_TEMP_DIRECTORY_SIZE")? {
+        disk_manager = disk_manager.with_max_temp_directory_size(size as u64);
+    }
+
     let mut builder = RuntimeEnvBuilder::new()
-        .with_disk_manager_builder(DiskManagerBuilder::default())
+        .with_disk_manager_builder(disk_manager)
         .with_cache_manager(cache_config);
 
-    let memory_limit = match env::var("DATAFUSION_RUNTIME_MEMORY_LIMIT") {
-        Ok(limit_str) => Some(SessionContext::parse_capacity_limit(
-            "DATAFUSION_RUNTIME_MEMORY_LIMIT",
-            &limit_str,
-        )?),
-        Err(_) => default_memory_limit(),
-    };
+    let memory_limit = read_capacity_env("DATAFUSION_RUNTIME_MEMORY_LIMIT")?
+        .or_else(default_memory_limit);
     if let Some(memory_limit) = memory_limit {
         builder = builder.with_memory_pool(Arc::new(TrackConsumersPool::new(
             FairSpillPool::new(memory_limit),
             NonZeroUsize::new(5).unwrap(),
         )));
     }
+
+    Ok(builder)
+}
+
+/// Reads a capacity (e.g., `512M` or `2G`) from the environment variable `name`.
+fn read_capacity_env(name: &str) -> anyhow::Result<Option<usize>> {
+    env::var(name)
+        .ok()
+        .map(|value| SessionContext::parse_capacity_limit(name, &value))
+        .transpose()
+        .map_err(Into::into)
+}
+
+/// Builds the runtime environment from the given arguments.
+fn build_runtime_env(args: &Args) -> anyhow::Result<Arc<RuntimeEnv>> {
+    let mut builder = runtime_env_builder_from_env()?;
     let registry = Arc::clone(&builder.object_store_registry);
 
     // Register s3-compatible object store if its in the arguments
