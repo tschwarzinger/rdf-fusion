@@ -5,9 +5,10 @@ use crate::reader::{
     BlockCachedReaderFactory, ParquetMetadataFetcher, max_concurrent_files,
 };
 use crate::scan::{BYTES_SCANNED_PLANNING, ParquetQuadScanExec};
-use crate::sorted_pruning::SimpleFilter;
+use crate::sorted_pruning::{FilePruning, KeyRefinement, SimpleFilter};
 use crate::switch::QuadTableSwitch;
-use datafusion::arrow::array::{ArrayRef, BooleanArray, UInt64Array};
+use datafusion::arrow::array::{ArrayRef, BooleanArray, RecordBatch, UInt64Array};
+use datafusion::arrow::compute::concat;
 use datafusion::arrow::datatypes::Schema;
 use datafusion::common::ScalarValue;
 use datafusion::common::plan_datafusion_err;
@@ -36,10 +37,13 @@ use datafusion::logical_expr::expr::{BinaryExpr, InList};
 use datafusion::logical_expr::physical_planning_context::PhysicalPlanningContext;
 use datafusion::logical_expr::utils::{conjunction, split_conjunction_owned};
 use datafusion::logical_expr::{Expr, Operator, lit};
+use datafusion::parquet::arrow::arrow_reader::RowSelection;
 use datafusion::parquet::arrow::arrow_reader::statistics::StatisticsConverter;
 use datafusion::parquet::arrow::arrow_reader::{ArrowReaderMetadata, ArrowReaderOptions};
 use datafusion::parquet::arrow::async_reader::AsyncFileReader;
-use datafusion::parquet::arrow::{ParquetRecordBatchStreamBuilder, parquet_column};
+use datafusion::parquet::arrow::{
+    ParquetRecordBatchStreamBuilder, ProjectionMask, parquet_column,
+};
 use datafusion::parquet::basic::Type as PhysicalType;
 use datafusion::parquet::file::metadata::{
     PageIndexPolicy, ParquetMetaData, RowGroupMetaData,
@@ -227,12 +231,6 @@ impl<'a> ParquetQuadScanBuilder<'a> {
             None => true,
         };
 
-        let file_source = self.build_file_source(
-            pushed_filter.clone(),
-            &base_schema,
-            full_filter_is_pushable,
-        )?;
-
         // Bytes read while planning (e.g., for eager pruning) are not part of the inner scan's
         // `bytes_scanned`, so they are reported separately on the scan node.
         let planning_metrics = ExecutionPlanMetricsSet::new();
@@ -241,9 +239,27 @@ impl<'a> ParquetQuadScanBuilder<'a> {
             .with_category(MetricCategory::Bytes)
             .global_counter(BYTES_SCANNED_PLANNING);
 
-        let (file_groups, statistics) = self
+        let (file_groups, mut statistics, proven) = self
             .apply_eager_pruning(pushed_filter.clone(), &bytes_scanned_planning)
             .await?;
+
+        // Eager pruning selects exactly the rows that match the conjuncts on the `proven` columns.
+        // Hence, the source does not need to evaluate them.
+        let source_filter = match pushed_filter {
+            Some(filter) if !proven.is_empty() => {
+                SimpleFilter::remove_proven(filter, base_schema.inner(), &proven)
+            }
+            filter => filter,
+        };
+        if source_filter.is_none()
+            && let Some(statistics) = &mut statistics
+            && let Precision::Inexact(rows) = statistics.num_rows
+        {
+            statistics.num_rows = Precision::Exact(rows);
+        }
+
+        let file_source =
+            self.build_file_source(source_filter, &base_schema, full_filter_is_pushable)?;
 
         let mut file_scan_config =
             FileScanConfigBuilder::new(self.object_store_url.clone(), file_source)
@@ -435,9 +451,9 @@ impl<'a> ParquetQuadScanBuilder<'a> {
         &self,
         combined_logical_filter: Option<Expr>,
         bytes_scanned: &Count,
-    ) -> DFResult<(Vec<FileGroup>, Option<Statistics>)> {
+    ) -> DFResult<(Vec<FileGroup>, Option<Statistics>, HashSet<String>)> {
         if !self.eager_pruning {
-            return Ok((self.file_groups.clone(), None));
+            return Ok((self.file_groups.clone(), None, HashSet::new()));
         }
 
         let store: Arc<dyn ObjectStore> = Arc::new(ByteCountingObjectStore::new(
@@ -457,7 +473,7 @@ impl<'a> ParquetQuadScanBuilder<'a> {
             .enumerate()
             .flat_map(|(group, fg)| fg.iter().map(move |file| (group, file.clone())))
             .collect::<Vec<_>>();
-        let pruned: Vec<(usize, Option<PartitionedFile>)> = futures::stream::iter(files)
+        let pruned: Vec<(usize, Option<PrunedFile>)> = futures::stream::iter(files)
             .map(|(group, file)| async move {
                 let pruned = self
                     .prune_file(fetcher, reader_factory, filters, file)
@@ -470,9 +486,18 @@ impl<'a> ParquetQuadScanBuilder<'a> {
 
         let total_files = pruned.len();
         let mut groups = vec![Vec::new(); self.file_groups.len()];
+        // The columns that are proven for all remaining files.
+        let mut proven: Option<HashSet<String>> = None;
         for (group, file) in pruned {
-            groups[group].extend(file);
+            if let Some((file, file_proven)) = file {
+                proven = Some(match proven {
+                    None => file_proven,
+                    Some(proven) => proven.intersection(&file_proven).cloned().collect(),
+                });
+                groups[group].push(file);
+            }
         }
+        let proven = proven.unwrap_or_default();
         let mut all_file_groups = groups
             .into_iter()
             .filter(|files| !files.is_empty())
@@ -501,7 +526,7 @@ impl<'a> ParquetQuadScanBuilder<'a> {
                 ),
             };
             // Keep a single empty group, such that the scan still has one (empty) partition.
-            return Ok((vec![FileGroup::new(vec![])], Some(stats)));
+            return Ok((vec![FileGroup::new(vec![])], Some(stats), proven));
         }
 
         let (file_groups, stats) = compute_all_files_statistics(
@@ -510,18 +535,19 @@ impl<'a> ParquetQuadScanBuilder<'a> {
             true,
             false,
         )?;
-        Ok((without_file_statistics(file_groups), Some(stats)))
+        Ok((without_file_statistics(file_groups), Some(stats), proven))
     }
 
     /// Prunes a single file in three phases (see [`Self::apply_eager_pruning`]). Returns [`None`]
-    /// if no row group of the file remains.
+    /// if no row group of the file remains. Otherwise, also returns the columns whose conjuncts
+    /// are proven for all selected rows (see [`refine_key`]).
     async fn prune_file(
         &self,
         fetcher: &ParquetMetadataFetcher,
         reader_factory: &BlockCachedReaderFactory,
         filters: &PruningFilters,
         file: PartitionedFile,
-    ) -> DFResult<Option<PartitionedFile>> {
+    ) -> DFResult<Option<PrunedFile>> {
         let schema = self.encoding.quad_schema();
         let schema = schema.inner().as_ref();
         let metrics_set = ExecutionPlanMetricsSet::new();
@@ -576,8 +602,9 @@ impl<'a> ParquetQuadScanBuilder<'a> {
         }
 
         // Phase 3: Prune pages using the page index.
-        let Some((parquet_meta, access_plan)) = prune_pages_phase(
+        let Some((parquet_meta, access_plan, proven)) = prune_pages_phase(
             &ctx,
+            self.metadata_size_hint(),
             &file,
             Arc::clone(&footer),
             access_plan,
@@ -602,10 +629,11 @@ impl<'a> ParquetQuadScanBuilder<'a> {
                 column.max_value = file_column.max_value.clone().to_inexact();
             }
         }
-        Ok(Some(
+        Ok(Some((
             file.with_extension(access_plan)
                 .with_statistics(Arc::new(stats)),
-        ))
+            proven,
+        )))
     }
 
     /// Computes the physical expressions and names for renaming quad components to variables,
@@ -699,6 +727,9 @@ impl<'a> ParquetQuadScanBuilder<'a> {
     }
 }
 
+/// A file after eager pruning, with the columns whose conjuncts are proven for all selected rows.
+type PrunedFile = (PartitionedFile, HashSet<String>);
+
 /// Context bundled for pruning a single partitioned file across phases.
 struct FilePruningContext<'a> {
     fetcher: &'a ParquetMetadataFetcher,
@@ -737,7 +768,7 @@ fn file_may_match_statistics(
 
 /// The result of row group pruning in [`prune_row_groups_phase`].
 struct RowGroupPruningResult<'a> {
-    simple_pruning: Option<crate::sorted_pruning::FilePruning<'a>>,
+    simple_pruning: Option<FilePruning<'a>>,
     simple_fully_matched: Vec<usize>,
     use_datafusion: bool,
     access_plan: ParquetAccessPlan,
@@ -821,11 +852,12 @@ async fn prune_bloom_filters_phase(
 /// are skipped and the page index is not loaded at all if no other row group remains.
 async fn prune_pages_phase<'a>(
     ctx: &FilePruningContext<'_>,
+    metadata_size_hint: Option<usize>,
     file: &PartitionedFile,
     footer: Arc<ParquetMetaData>,
     mut access_plan: ParquetAccessPlan,
     row_groups: &RowGroupPruningResult<'a>,
-) -> DFResult<Option<(Arc<ParquetMetaData>, ParquetAccessPlan)>> {
+) -> DFResult<Option<(Arc<ParquetMetaData>, ParquetAccessPlan, HashSet<String>)>> {
     let remaining = access_plan.row_group_indexes();
     let simple_needs_pages = row_groups.simple_pruning.is_some()
         && ctx.filters.enable_page_index
@@ -849,7 +881,7 @@ async fn prune_pages_phase<'a>(
         (None, Vec::new())
     };
 
-    let (parquet_meta, access_plan) = if page_filter.is_some() || simple_needs_pages {
+    let (parquet_meta, mut access_plan) = if page_filter.is_some() || simple_needs_pages {
         let parquet_meta = ctx
             .fetcher
             .fetch(&file.object_meta, PageIndexPolicy::Optional)
@@ -886,10 +918,123 @@ async fn prune_pages_phase<'a>(
         (footer, access_plan)
     };
 
+    let proven = match &row_groups.simple_pruning {
+        Some(pruning) => {
+            refine_key(
+                ctx,
+                metadata_size_hint,
+                file,
+                &parquet_meta,
+                &mut access_plan,
+                pruning,
+                &row_groups.simple_fully_matched,
+            )
+            .await?
+        }
+        None => HashSet::new(),
+    };
+
     if access_plan.row_group_indexes().is_empty() {
         return Ok(None);
     }
-    Ok(Some((parquet_meta, access_plan)))
+    Ok(Some((parquet_meta, access_plan, proven)))
+}
+
+/// Restricts the `access_plan` to exactly the rows that match the key of the sort order, by
+/// decoding the key columns of the pages at the borders of the matching rows (see
+/// [`KeyRefinement`]). Returns the columns whose conjuncts all selected rows match. Returns an
+/// empty set (and leaves the access plan unchanged) if the rows cannot be selected exactly.
+async fn refine_key(
+    ctx: &FilePruningContext<'_>,
+    metadata_size_hint: Option<usize>,
+    file: &PartitionedFile,
+    meta: &Arc<ParquetMetaData>,
+    access_plan: &mut ParquetAccessPlan,
+    pruning: &FilePruning<'_>,
+    fully_matched: &[usize],
+) -> DFResult<HashSet<String>> {
+    let Some(refinements) = pruning.key_refinements(meta, access_plan, fully_matched)
+    else {
+        return Ok(HashSet::new());
+    };
+    let mut selections = Vec::with_capacity(refinements.len());
+    for refinement in &refinements {
+        let Some(columns) =
+            decode_rows(ctx, metadata_size_hint, file, meta, refinement).await?
+        else {
+            return Ok(HashSet::new());
+        };
+        let Some(rows) = refinement.exact_rows(&columns) else {
+            return Ok(HashSet::new());
+        };
+        selections.push((refinement.row_group(), refinement.num_rows(), rows));
+    }
+    for (rg, num_rows, rows) in selections {
+        if rows.len() == 1 && rows[0] == (0..num_rows) {
+            continue;
+        }
+        access_plan.scan_selection(
+            rg,
+            RowSelection::from_consecutive_ranges(rows.into_iter(), num_rows),
+        );
+        if matches!(&access_plan.inner()[rg], datafusion::datasource::physical_plan::parquet::RowGroupAccess::Selection(selection) if selection.row_count() == 0)
+        {
+            access_plan.skip(rg);
+        }
+    }
+    Ok(pruning.provable_columns())
+}
+
+/// Decodes the [`KeyRefinement::rows`] of the [`KeyRefinement::columns`]. Returns [`None`] if a
+/// column is nested.
+async fn decode_rows(
+    ctx: &FilePruningContext<'_>,
+    metadata_size_hint: Option<usize>,
+    file: &PartitionedFile,
+    meta: &Arc<ParquetMetaData>,
+    refinement: &KeyRefinement<'_, '_>,
+) -> DFResult<Option<Vec<ArrayRef>>> {
+    let schema_descr = meta.file_metadata().schema_descr();
+    let mut names = Vec::new();
+    for leaf in refinement.columns() {
+        let column = schema_descr.column(leaf);
+        let [name] = column.path().parts() else {
+            return Ok(None);
+        };
+        names.push(name.clone());
+    }
+    let reader: Box<dyn AsyncFileReader> = ctx.reader_factory.create_reader(
+        0,
+        file.clone(),
+        metadata_size_hint,
+        &ctx.metrics_set,
+    )?;
+    let reader_metadata =
+        ArrowReaderMetadata::try_new(Arc::clone(meta), ArrowReaderOptions::new())?;
+    let batches: Vec<RecordBatch> =
+        ParquetRecordBatchStreamBuilder::new_with_metadata(reader, reader_metadata)
+            .with_projection(ProjectionMask::leaves(schema_descr, refinement.columns()))
+            .with_row_groups(vec![refinement.row_group()])
+            .with_row_selection(RowSelection::from_consecutive_ranges(
+                refinement.rows().iter().cloned(),
+                refinement.num_rows(),
+            ))
+            .build()?
+            .try_collect()
+            .await?;
+    let mut columns = Vec::with_capacity(names.len());
+    for name in names {
+        let Some(arrays) = batches
+            .iter()
+            .map(|batch| batch.column_by_name(&name).map(Arc::clone))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return Ok(None);
+        };
+        let arrays = arrays.iter().map(AsRef::as_ref).collect::<Vec<_>>();
+        columns.push(concat(&arrays)?);
+    }
+    Ok(Some(columns))
 }
 
 /// The filters used for eager pruning.

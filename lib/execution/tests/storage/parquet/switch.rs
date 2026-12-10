@@ -30,14 +30,14 @@ async fn test_switch_selective_join_switches_probe_scan() {
       HashJoinExec (CollectLeft, on=[author])
     scans:
       [ex:pub3 ex:authoredBy ?author] (no dynamic filter) -> none
-      [?author ex:name ?name] (filter: subject IN) -> [switched to Native(GSPO) for 3 values of subject, estimated_rows=324 instead of 20053]
+      [?author ex:name ?name] (filter: subject IN) -> [switched to Native(GSPO) for 3 values of subject, estimated_rows=3 instead of 20000]
     ");
 
     // By default, only the quad table and the estimated rows are shown.
     assert!(
         run.result
             .plan_default
-            .contains("quad_table_switch=[Native(GSPO), estimated_rows=324]"),
+            .contains("quad_table_switch=[Native(GSPO), estimated_rows=3]"),
         "{}",
         run.result.plan_default
     );
@@ -55,8 +55,8 @@ async fn test_switch_selective_join_switches_probe_scan() {
         assert_snapshot!(run.result.plan_without_metrics, @"
         ProjectionExec: expr=[ENC_PT(author@0) as author, ENC_PT(name@1) as name]
           HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(author@0, author@0)], projection=[author@0, name@2]
-            ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[<http://example.org/pub3> <http://example.org/authoredBy> ?author], blank_node_mode=Variable, file_groups={1 group: [[dataset/gspo/[WRITE_ID]_3.parquet]]}, projection=[object@3 as author], file_type=parquet, predicate=subject@1 = <http://example.org/pub3> AND predicate@2 = <http://example.org/authoredBy>
-            ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[?author <http://example.org/name> ?name], blank_node_mode=Variable, file_groups={1 group: [[dataset/gpos/[WRITE_ID]_0.parquet, dataset/gpos/[WRITE_ID]_1.parquet, dataset/gpos/[WRITE_ID]_2.parquet, dataset/gpos/[WRITE_ID]_3.parquet]]}, projection=[subject@1 as author, object@3 as name], file_type=parquet, predicate=predicate@2 = <http://example.org/name> AND DynamicFilter [ subject@1 >= <http://example.org/author00003> AND subject@1 <= <http://example.org/author05002> AND subject@1 IN (SET) ([<http://example.org/author00003>, <http://example.org/author01003>, <http://example.org/author05002>]) ], dynamic_rg_pruning=eligible, pruning_predicate=subject_null_count@1 != row_count@2 AND subject_max@0 >= <http://example.org/author00003> AND subject_null_count@1 != row_count@2 AND subject_min@3 <= <http://example.org/author05002> AND (subject_null_count@1 != row_count@2 AND subject_min@3 <= <http://example.org/author00003> AND <http://example.org/author00003> <= subject_max@0 OR subject_null_count@1 != row_count@2 AND subject_min@3 <= <http://example.org/author01003> AND <http://example.org/author01003> <= subject_max@0 OR subject_null_count@1 != row_count@2 AND subject_min@3 <= <http://example.org/author05002> AND <http://example.org/author05002> <= subject_max@0), required_guarantees=[subject in (<http://example.org/author00003>, <http://example.org/author01003>, <http://example.org/author05002>)], quad_table_switch=[switched to Native(GSPO) for 3 values of subject, estimated_rows=324 instead of 20053]
+            ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[<http://example.org/pub3> <http://example.org/authoredBy> ?author], blank_node_mode=Variable, file_groups={1 group: [[dataset/gspo/[WRITE_ID]_3.parquet]]}, projection=[object@3 as author], file_type=parquet
+            ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[?author <http://example.org/name> ?name], blank_node_mode=Variable, file_groups={1 group: [[dataset/gpos/[WRITE_ID]_0.parquet, dataset/gpos/[WRITE_ID]_1.parquet, dataset/gpos/[WRITE_ID]_2.parquet, dataset/gpos/[WRITE_ID]_3.parquet]]}, projection=[subject@1 as author, object@3 as name], file_type=parquet, predicate=DynamicFilter [ subject@1 >= <http://example.org/author00003> AND subject@1 <= <http://example.org/author05002> AND subject@1 IN (SET) ([<http://example.org/author00003>, <http://example.org/author01003>, <http://example.org/author05002>]) ], dynamic_rg_pruning=eligible, pruning_predicate=subject_null_count@1 != row_count@2 AND subject_max@0 >= <http://example.org/author00003> AND subject_null_count@1 != row_count@2 AND subject_min@3 <= <http://example.org/author05002> AND (subject_null_count@1 != row_count@2 AND subject_min@3 <= <http://example.org/author00003> AND <http://example.org/author00003> <= subject_max@0 OR subject_null_count@1 != row_count@2 AND subject_min@3 <= <http://example.org/author01003> AND <http://example.org/author01003> <= subject_max@0 OR subject_null_count@1 != row_count@2 AND subject_min@3 <= <http://example.org/author05002> AND <http://example.org/author05002> <= subject_max@0), required_guarantees=[subject in (<http://example.org/author00003>, <http://example.org/author01003>, <http://example.org/author05002>)], quad_table_switch=[switched to Native(GSPO) for 3 values of subject, estimated_rows=3 instead of 20000]
         ");
     });
 }
@@ -78,7 +78,7 @@ async fn test_switch_keeps_planned_scan_for_non_selective_join() {
       HashJoinExec (CollectLeft, on=[author])
     scans:
       [ex:pub100 ex:authoredBy ?author] (no dynamic filter) -> none
-      [?author ex:name ?name] (filter: subject IN) -> [kept: 100 values x 336 rows per page are not clearly fewer than 20053 rows]
+      [?author ex:name ?name] (filter: subject IN) -> [kept: 100 values x 336 rows per page are not clearly fewer than 20000 rows]
     ");
     // By default, a kept quad table is not shown.
     assert!(
@@ -163,7 +163,7 @@ async fn test_switch_with_multiple_partitions() {
       HashJoinExec (Partitioned, on=[author])
     scans:
       [ex:pub10 ex:authoredBy ?author] (no dynamic filter) -> none
-      [?author ex:name ?name] (filter: partitioned subject IN) -> [switched to Native(GSPO) for 10 values of subject, estimated_rows=824 instead of 20053]
+      [?author ex:name ?name] (filter: partitioned subject IN) -> [switched to Native(GSPO) for 10 values of subject, estimated_rows=10 instead of 20000]
     ");
     // The ten authors are spread across all four GSPO files.
     run.assert_scanned_less_by(2);
@@ -191,8 +191,8 @@ async fn test_switch_multi_column_join_switches_probe_scan() {
       HashJoinExec (CollectLeft, on=[author])
     scans:
       [ex:pub3 ex:authoredBy ?author] (no dynamic filter) -> none
-      [?author ex:name ?name] (filter: subject IN) -> [switched to Native(GSPO) for 3 values of subject, estimated_rows=324 instead of 20053]
-      [?author ex:name ?name] (filter: struct(subject, object) IN) -> [switched to Native(GSPO) for 3 values of subject, estimated_rows=324 instead of 20053]
+      [?author ex:name ?name] (filter: subject IN) -> [switched to Native(GSPO) for 3 values of subject, estimated_rows=3 instead of 20000]
+      [?author ex:name ?name] (filter: struct(subject, object) IN) -> [switched to Native(GSPO) for 3 values of subject, estimated_rows=3 instead of 20000]
     ");
     run.assert_scanned_less_by(4);
 }
@@ -227,8 +227,8 @@ async fn test_switch_multi_column_join_with_multiple_partitions() {
       HashJoinExec (Partitioned, on=[author])
     scans:
       [ex:pub10 ex:authoredBy ?author] (no dynamic filter) -> none
-      [?author ex:name ?name] (filter: partitioned subject IN) -> [switched to Native(GSPO) for 10 values of subject, estimated_rows=824 instead of 20053]
-      [?author ex:name ?name] (filter: partitioned struct(subject, object) IN) -> [switched to Native(GSPO) for 10 values of subject, estimated_rows=824 instead of 20053]
+      [?author ex:name ?name] (filter: partitioned subject IN) -> [switched to Native(GSPO) for 10 values of subject, estimated_rows=10 instead of 20000]
+      [?author ex:name ?name] (filter: partitioned struct(subject, object) IN) -> [switched to Native(GSPO) for 10 values of subject, estimated_rows=10 instead of 20000]
     ");
 }
 
@@ -256,7 +256,7 @@ async fn test_switch_preserves_pushed_down_filters() {
       HashJoinExec (CollectLeft, on=[author])
     scans:
       [ex:pub3 ex:authoredBy ?author] (no dynamic filter) -> none
-      [?author ex:name ?name] (filter: subject IN) -> [switched to Native(GSPO) for 3 values of subject, estimated_rows=324 instead of 20053]
+      [?author ex:name ?name] (filter: subject IN) -> [switched to Native(GSPO) for 3 values of subject, estimated_rows=3 instead of 20000]
     ");
 
     let run = env
@@ -276,7 +276,7 @@ async fn test_switch_preserves_pushed_down_filters() {
       HashJoinExec (CollectLeft, on=[author])
     scans:
       [ex:pub3 ex:authoredBy ?author] (no dynamic filter) -> none
-      [?author ex:name ?name] (filter: subject IN) -> [switched to Native(GSPO) for 3 values of subject, estimated_rows=324 instead of 20053]
+      [?author ex:name ?name] (filter: subject IN) -> [switched to Native(GSPO) for 3 values of subject, estimated_rows=3 instead of 20000]
     ");
 }
 

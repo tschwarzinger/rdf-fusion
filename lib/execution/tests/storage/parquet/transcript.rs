@@ -53,24 +53,23 @@ async fn transcript_prefix_single_page() {
     === Query ===
     SELECT ?s ?o WHERE { ?s <http://example.org/p1> ?o }
 
-    === Planning I/O (3 requests) ===
+    === Planning I/O (4 requests) ===
       GET_RANGES gpos/part_0.parquet  footer
       GET_RANGES gpos/part_0.parquet  footer
       GET_RANGE  gpos/part_0.parquet  page_index
+      GET_RANGES gpos/part_0.parquet  data(rg=0: predicate[dict+p0])
 
     === Scan Plan ===
-      predicate: graph@0 IS NULL AND predicate@2 = <http://example.org/p1>
-      estimated_rows: Inexact(4)
+      predicate: none
+      estimated_rows: Exact(3)
       file: gpos/part_0.parquet
-        RG 0: Selection([0..4]) (4/8 rows)
+        RG 0: Selection([0..3]) (3/8 rows)
         RG 1: Skip
         RG 2: Skip
         RG 3: Skip
         RG 4: Skip
 
-    === Execution I/O (3 requests) ===
-      GET_RANGES gpos/part_0.parquet  data(rg=0: graph[dict+p0])
-      GET_RANGES gpos/part_0.parquet  data(rg=0: predicate[dict+p0])
+    === Execution I/O (1 requests) ===
       GET_RANGES gpos/part_0.parquet  data(rg=0: object[p0], subject[p0])
 
     result_rows: 3
@@ -87,31 +86,27 @@ async fn transcript_prefix_spanning_middle_row_groups() {
     === Query ===
     SELECT ?s ?o WHERE { ?s <http://example.org/p2> ?o }
 
-    === Planning I/O (4 requests) ===
+    === Planning I/O (6 requests) ===
       GET_RANGES gpos/part_0.parquet  footer
       GET_RANGES gpos/part_0.parquet  footer
       GET_RANGE  gpos/part_0.parquet  bloom(rg=3: predicate)
       GET_RANGE  gpos/part_0.parquet  page_index
+      GET_RANGES gpos/part_0.parquet  data(rg=0: predicate[dict+p0..=p1])
+      GET_RANGES gpos/part_0.parquet  data(rg=2: predicate[dict+p0..=p1])
 
     === Scan Plan ===
-      predicate: graph@0 IS NULL AND predicate@2 = <http://example.org/p2>
-      estimated_rows: Inexact(24)
+      predicate: none
+      estimated_rows: Exact(20)
       file: gpos/part_0.parquet
-        RG 0: Scan (8/8 rows)
+        RG 0: Selection([3..8]) (5/8 rows)
         RG 1: Scan (8/8 rows)
-        RG 2: Scan (8/8 rows)
+        RG 2: Selection([0..7]) (7/8 rows)
         RG 3: Skip
         RG 4: Skip
 
-    === Execution I/O (9 requests) ===
-      GET_RANGES gpos/part_0.parquet  data(rg=0: graph[dict+p0..=p1])
-      GET_RANGES gpos/part_0.parquet  data(rg=0: predicate[dict+p0..=p1])
+    === Execution I/O (3 requests) ===
       GET_RANGES gpos/part_0.parquet  data(rg=0: object[p0..=p1], subject[p0..=p1])
-      GET_RANGES gpos/part_0.parquet  data(rg=1: graph[dict+p0..=p1])
-      GET_RANGES gpos/part_0.parquet  data(rg=1: predicate[dict+p0..=p1])
       GET_RANGES gpos/part_0.parquet  data(rg=1: object[p0..=p1], subject[p0..=p1])
-      GET_RANGES gpos/part_0.parquet  data(rg=2: graph[dict+p0..=p1])
-      GET_RANGES gpos/part_0.parquet  data(rg=2: predicate[dict+p0..=p1])
       GET_RANGES gpos/part_0.parquet  data(rg=2: object[p0..=p1], subject[p0..=p1])
 
     result_rows: 20
@@ -128,25 +123,19 @@ async fn transcript_prefix_empty_gap() {
     === Query ===
     SELECT ?s ?o WHERE { ?s <http://example.org/p3> ?o }
 
-    === Planning I/O (4 requests) ===
+    === Planning I/O (5 requests) ===
       GET_RANGES gpos/part_0.parquet  footer
       GET_RANGES gpos/part_0.parquet  footer
       GET_RANGE  gpos/part_0.parquet  bloom(rg=3: predicate)
       GET_RANGE  gpos/part_0.parquet  page_index
+      GET_RANGES gpos/part_0.parquet  data(rg=2: predicate[dict+p1])
 
     === Scan Plan ===
       predicate: graph@0 IS NULL AND predicate@2 = <http://example.org/p3>
-      estimated_rows: Inexact(4)
-      file: gpos/part_0.parquet
-        RG 0: Skip
-        RG 1: Skip
-        RG 2: Selection([4..8]) (4/8 rows)
-        RG 3: Skip
-        RG 4: Skip
+      estimated_rows: Exact(0)
+      files: (all pruned)
 
-    === Execution I/O (2 requests) ===
-      GET_RANGES gpos/part_0.parquet  data(rg=2: graph[dict+p1])
-      GET_RANGES gpos/part_0.parquet  data(rg=2: predicate[dict+p1])
+    === Execution I/O (0 requests) ===
 
     result_rows: 0
     ");
@@ -172,7 +161,7 @@ async fn transcript_prefix_with_residual_subject_filter() {
       GET_RANGE  gpos/part_0.parquet  page_index
 
     === Scan Plan ===
-      predicate: graph@0 IS NULL AND subject@1 = <http://example.org/s05> AND predicate@2 = <http://example.org/p2>
+      predicate: subject@1 = <http://example.org/s05>
       estimated_rows: Inexact(4)
       file: gpos/part_0.parquet
         RG 0: Skip
@@ -181,10 +170,8 @@ async fn transcript_prefix_with_residual_subject_filter() {
         RG 3: Skip
         RG 4: Skip
 
-    === Execution I/O (4 requests) ===
-      GET_RANGES gpos/part_0.parquet  data(rg=1: graph[dict+p0])
+    === Execution I/O (2 requests) ===
       GET_RANGES gpos/part_0.parquet  data(rg=1: subject[p0])
-      GET_RANGES gpos/part_0.parquet  data(rg=1: predicate[dict+p0])
       GET_RANGES gpos/part_0.parquet  data(rg=1: object[p0])
 
     result_rows: 1
@@ -200,25 +187,24 @@ async fn transcript_truncated_long_iri() {
     === Query ===
     SELECT ?s ?o WHERE { ?s <http://example.org/very/long/predicate/iri/that/exceeds/parquet/sixty/four/byte/truncation/limit/v1> ?o }
 
-    === Planning I/O (4 requests) ===
+    === Planning I/O (5 requests) ===
       GET_RANGES gpos/part_0.parquet  footer
       GET_RANGES gpos/part_0.parquet  footer
       GET_RANGE  gpos/part_0.parquet  bloom(rg=3: predicate)
       GET_RANGE  gpos/part_0.parquet  page_index
+      GET_RANGES gpos/part_0.parquet  data(rg=3: graph[dict+p0..=p1], predicate[dict+p0..=p1])
 
     === Scan Plan ===
-      predicate: graph@0 IS NULL AND predicate@2 = <http://example.org/very/long/predicate/iri/that/exceeds/parquet/sixty/four/byte/truncation/limit/v1>
-      estimated_rows: Inexact(8)
+      predicate: none
+      estimated_rows: Exact(4)
       file: gpos/part_0.parquet
         RG 0: Skip
         RG 1: Skip
         RG 2: Skip
-        RG 3: Scan (8/8 rows)
+        RG 3: Selection([3..7]) (4/8 rows)
         RG 4: Skip
 
-    === Execution I/O (3 requests) ===
-      GET_RANGES gpos/part_0.parquet  data(rg=3: graph[dict+p0..=p1])
-      GET_RANGES gpos/part_0.parquet  data(rg=3: predicate[dict+p0..=p1])
+    === Execution I/O (1 requests) ===
       GET_RANGES gpos/part_0.parquet  data(rg=3: object[p0..=p1], subject[p0..=p1])
 
     result_rows: 4
@@ -237,29 +223,29 @@ async fn transcript_in_list_named_graphs() {
     === Query ===
     SELECT ?g ?s ?o FROM NAMED <http://example.org/g1> FROM NAMED <http://example.org/g2> WHERE { GRAPH ?g { ?s <http://example.org/p1> ?o } }
 
-    === Planning I/O (5 requests) ===
+    === Planning I/O (7 requests) ===
       GET_RANGES gpos/part_0.parquet  footer
       GET_RANGES gpos/part_0.parquet  footer
       GET_RANGE  gpos/part_0.parquet  bloom(rg=3: predicate)
       GET_RANGE  gpos/part_0.parquet  bloom(rg=4: predicate)
       GET_RANGE  gpos/part_0.parquet  page_index
+      GET_RANGES gpos/part_0.parquet  data(rg=3: graph[dict+p1], predicate[dict+p1])
+      GET_RANGES gpos/part_0.parquet  data(rg=4: graph[dict+p0], predicate[dict+p0])
 
     === Scan Plan ===
-      predicate: graph@0 IN (SET) ([<http://example.org/g1>, <http://example.org/g2>]) AND predicate@2 = <http://example.org/p1> AND (graph@0 = <http://example.org/g1> OR graph@0 = <http://example.org/g2>)
-      estimated_rows: Inexact(8)
+      predicate: graph@0 = <http://example.org/g1> OR graph@0 = <http://example.org/g2>
+      estimated_rows: Inexact(4)
       file: gpos/part_0.parquet
         RG 0: Skip
         RG 1: Skip
         RG 2: Skip
-        RG 3: Selection([4..8]) (4/8 rows)
-        RG 4: Selection([0..4]) (4/7 rows)
+        RG 3: Selection([7..8]) (1/8 rows)
+        RG 4: Selection([0..3]) (3/7 rows)
 
-    === Execution I/O (6 requests) ===
+    === Execution I/O (4 requests) ===
       GET_RANGES gpos/part_0.parquet  data(rg=3: graph[dict+p0..=p1])
-      GET_RANGES gpos/part_0.parquet  data(rg=3: predicate[dict+p1])
       GET_RANGES gpos/part_0.parquet  data(rg=3: object[p1], subject[p1])
       GET_RANGES gpos/part_0.parquet  data(rg=4: graph[dict+p0..=p1])
-      GET_RANGES gpos/part_0.parquet  data(rg=4: predicate[dict+p0])
       GET_RANGES gpos/part_0.parquet  data(rg=4: object[p0], subject[p0])
 
     result_rows: 4
@@ -278,31 +264,27 @@ async fn transcript_range_filter_on_object() {
     === Query ===
     SELECT ?s ?o WHERE { ?s <http://example.org/p2> ?o . FILTER(STR(?o) >= "http://example.org/o05" && STR(?o) <= "http://example.org/o08") }
 
-    === Planning I/O (4 requests) ===
+    === Planning I/O (6 requests) ===
       GET_RANGES gpos/part_0.parquet  footer
       GET_RANGES gpos/part_0.parquet  footer
       GET_RANGE  gpos/part_0.parquet  bloom(rg=3: predicate)
       GET_RANGE  gpos/part_0.parquet  page_index
+      GET_RANGES gpos/part_0.parquet  data(rg=0: predicate[dict+p0..=p1])
+      GET_RANGES gpos/part_0.parquet  data(rg=2: predicate[dict+p0..=p1])
 
     === Scan Plan ===
-      predicate: graph@0 IS NULL AND predicate@2 = <http://example.org/p2>
-      estimated_rows: Inexact(24)
+      predicate: none
+      estimated_rows: Exact(20)
       file: gpos/part_0.parquet
-        RG 0: Scan (8/8 rows)
+        RG 0: Selection([3..8]) (5/8 rows)
         RG 1: Scan (8/8 rows)
-        RG 2: Scan (8/8 rows)
+        RG 2: Selection([0..7]) (7/8 rows)
         RG 3: Skip
         RG 4: Skip
 
-    === Execution I/O (9 requests) ===
-      GET_RANGES gpos/part_0.parquet  data(rg=0: graph[dict+p0..=p1])
-      GET_RANGES gpos/part_0.parquet  data(rg=0: predicate[dict+p0..=p1])
+    === Execution I/O (3 requests) ===
       GET_RANGES gpos/part_0.parquet  data(rg=0: object[p0..=p1], subject[p0..=p1])
-      GET_RANGES gpos/part_0.parquet  data(rg=1: graph[dict+p0..=p1])
-      GET_RANGES gpos/part_0.parquet  data(rg=1: predicate[dict+p0..=p1])
       GET_RANGES gpos/part_0.parquet  data(rg=1: object[p0..=p1], subject[p0..=p1])
-      GET_RANGES gpos/part_0.parquet  data(rg=2: graph[dict+p0..=p1])
-      GET_RANGES gpos/part_0.parquet  data(rg=2: predicate[dict+p0..=p1])
       GET_RANGES gpos/part_0.parquet  data(rg=2: object[p0..=p1], subject[p0..=p1])
 
     result_rows: 4
@@ -363,31 +345,29 @@ async fn transcript_multi_file_dataset() {
     === Query ===
     SELECT ?s ?o WHERE { ?s <http://example.org/p4> ?o }
 
-    === Planning I/O (7 requests) ===
+    === Planning I/O (9 requests) ===
       GET_RANGES gpos/part_1.parquet  footer
       GET_RANGES gpos/part_1.parquet  footer
       GET_RANGE  gpos/part_1.parquet  page_index
+      GET_RANGES gpos/part_1.parquet  data(rg=1: predicate[dict+p0])
       GET_RANGES gpos/part_2.parquet  footer
       GET_RANGES gpos/part_2.parquet  footer
       GET_RANGE  gpos/part_2.parquet  bloom(rg=0: predicate)
       GET_RANGE  gpos/part_2.parquet  page_index
+      GET_RANGES gpos/part_2.parquet  data(rg=0: graph[dict+p0..=p1], predicate[dict+p0..=p1])
 
     === Scan Plan ===
-      predicate: graph@0 IS NULL AND predicate@2 = <http://example.org/p4>
-      estimated_rows: Inexact(12)
+      predicate: none
+      estimated_rows: Exact(4)
       file: gpos/part_1.parquet
         RG 0: Skip
-        RG 1: Scan (4/4 rows)
+        RG 1: Selection([3..4]) (1/4 rows)
       file: gpos/part_2.parquet
-        RG 0: Scan (8/8 rows)
+        RG 0: Selection([0..3]) (3/8 rows)
         RG 1: Skip
 
-    === Execution I/O (6 requests) ===
-      GET_RANGES gpos/part_1.parquet  data(rg=1: graph[dict+p0])
-      GET_RANGES gpos/part_1.parquet  data(rg=1: predicate[dict+p0])
+    === Execution I/O (2 requests) ===
       GET_RANGES gpos/part_1.parquet  data(rg=1: object[p0], subject[p0])
-      GET_RANGES gpos/part_2.parquet  data(rg=0: graph[dict+p0..=p1])
-      GET_RANGES gpos/part_2.parquet  data(rg=0: predicate[dict+p0..=p1])
       GET_RANGES gpos/part_2.parquet  data(rg=0: object[p0], subject[p0])
 
     result_rows: 4

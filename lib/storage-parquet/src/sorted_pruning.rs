@@ -39,12 +39,17 @@
 //! every row of the file is treated as if it was constrained to that value.
 
 use crate::writer_properties::file_sort_order;
+use datafusion::arrow::array::{ArrayRef, AsArray};
 use datafusion::arrow::compute::{CastOptions, cast_with_options};
-use datafusion::arrow::datatypes::Schema;
+use datafusion::arrow::datatypes::{
+    DataType, Int32Type, Int64Type, Schema, UInt32Type, UInt64Type,
+};
 use datafusion::common::stats::Precision;
 use datafusion::common::{ScalarValue, Statistics};
 use datafusion::datasource::physical_plan::parquet::ParquetAccessPlan;
-use datafusion::logical_expr::utils::{split_binary, split_conjunction};
+use datafusion::logical_expr::utils::{
+    conjunction, split_binary, split_conjunction, split_conjunction_owned,
+};
 use datafusion::logical_expr::{BinaryExpr, Expr, Operator, expr::InList};
 use datafusion::parquet::arrow::arrow_reader::RowSelection;
 use datafusion::parquet::arrow::parquet_column;
@@ -160,6 +165,10 @@ struct ColumnConstraint {
     /// The index of the column in the (Arrow) schema of the scan.
     index: usize,
     constraint: Constraint,
+    /// Whether `constraint` represents all conjuncts on the column. Only then, the conjuncts can
+    /// be removed from the filter if pruning proves the constraint (see
+    /// [`SimpleFilter::remove_proven`]).
+    complete: bool,
 }
 
 /// The conjuncts of a filter that are simple constraints on a column (see the module
@@ -187,7 +196,10 @@ impl SimpleFilter {
                 // E.g., `a >= 1 AND a <= 2`.
                 match existing.constraint.and(&constraint) {
                     Some(combined) => existing.constraint = combined,
-                    None => has_residual = true,
+                    None => {
+                        existing.complete = false;
+                        has_residual = true;
+                    }
                 }
                 continue;
             }
@@ -199,12 +211,30 @@ impl SimpleFilter {
                 column,
                 index,
                 constraint,
+                complete: true,
             });
         }
         (!constraints.is_empty()).then_some(Self {
             constraints,
             has_residual,
         })
+    }
+
+    /// Removes the conjuncts on the `proven` columns from `filter` (from which this filter was
+    /// created). Returns [`None`] if no conjunct remains.
+    pub(crate) fn remove_proven(
+        filter: Expr,
+        schema: &Schema,
+        proven: &HashSet<String>,
+    ) -> Option<Expr> {
+        conjunction(
+            split_conjunction_owned(filter)
+                .into_iter()
+                .filter(|conjunct| {
+                    simple_constraint(conjunct, schema)
+                        .is_none_or(|(column, _)| !proven.contains(&column))
+                }),
+        )
     }
 
     /// Returns true if the filter has conjuncts that are not handled by this filter.
@@ -300,6 +330,7 @@ impl SimpleFilter {
                 parquet_idx,
                 kind,
                 target,
+                provable: c.complete.then_some(c.column.as_str()),
             });
         }
         if constraints.is_empty() {
@@ -804,6 +835,10 @@ struct ResolvedConstraint<'a> {
     parquet_idx: usize,
     kind: ValueKind,
     target: Target<'a>,
+    /// The column whose conjuncts are removed from the filter if all matching rows are selected
+    /// exactly. [`None`] for constraints that are not conjuncts of the filter (constant columns)
+    /// and for incomplete ones (see [`ColumnConstraint::complete`]).
+    provable: Option<&'a str>,
 }
 
 /// Computes the key for the binary search: the constraints on the longest prefix of the sort
@@ -865,6 +900,7 @@ fn search_key<'a>(
                 parquet_idx,
                 kind,
                 target,
+                provable: None,
             });
         } else {
             break;
@@ -953,10 +989,10 @@ fn search(mut lo: usize, n: usize, mut before: impl FnMut(usize) -> bool) -> usi
     lo
 }
 
-/// Returns the (sorted, disjoint) ranges of the `positions` (row groups, pages, or rows in sort
-/// order) that may contain rows matching the `key`. `bounds` returns the bounds of a key column at
-/// a position.
-fn search_ranges<'a>(
+/// Returns, for each interval of the `key`, the range of the `positions` (row groups, pages, or
+/// rows in sort order) that may contain rows matching the interval. The ranges are sorted by their
+/// start but may overlap or be empty. `bounds` returns the bounds of a key column at a position.
+fn search_intervals<'a>(
     key: &[ResolvedConstraint<'_>],
     positions: Range<usize>,
     bounds: impl Fn(usize, &ResolvedConstraint<'_>) -> ColumnBounds<'a>,
@@ -966,7 +1002,7 @@ fn search_ranges<'a>(
         .map(|part| part.target.num_intervals())
         .max()
         .unwrap_or(1);
-    let mut ranges: Vec<Range<usize>> = Vec::new();
+    let mut intervals = Vec::with_capacity(num_intervals);
     let mut start = positions.start;
     // The intervals are sorted. Hence, the positions of an interval do not start before those of
     // the previous one.
@@ -975,21 +1011,28 @@ fn search_ranges<'a>(
             compare_key(key, interval, Side::Lower, |part| bounds(i, part).upper())
                 == Ordering::Less
         });
-        if start == positions.end {
-            break;
-        }
         let end = search(start, positions.end, |i| {
             compare_key(key, interval, Side::Upper, |part| bounds(i, part).lower())
                 != Ordering::Greater
         });
-        if start < end {
-            match ranges.last_mut() {
-                Some(last) if last.end >= start => last.end = last.end.max(end),
-                _ => ranges.push(start..end),
-            }
+        intervals.push(start..end);
+    }
+    intervals
+}
+
+/// Merges ranges that are sorted by their start into sorted, disjoint, non-empty ranges.
+fn merge_ranges(ranges: impl IntoIterator<Item = Range<usize>>) -> Vec<Range<usize>> {
+    let mut merged: Vec<Range<usize>> = Vec::new();
+    for range in ranges {
+        if range.is_empty() {
+            continue;
+        }
+        match merged.last_mut() {
+            Some(last) if last.end >= range.start => last.end = last.end.max(range.end),
+            _ => merged.push(range),
         }
     }
-    ranges
+    merged
 }
 
 /// The pruning of a single file.
@@ -1001,11 +1044,31 @@ pub(crate) struct FilePruning<'a> {
     is_complete: bool,
 }
 
-impl FilePruning<'_> {
+/// The rows of a row group that may match each interval of the key, according to the page index.
+struct KeyIntervals<'k, 'a> {
+    /// The key columns that are not constant (matching their target) in the row group.
+    active: &'k [ResolvedConstraint<'a>],
+    /// Whether all `active` columns have a page index, such that `intervals` has one range per
+    /// interval of `active`.
+    complete: bool,
+    /// See [`search_intervals`].
+    intervals: Vec<Range<usize>>,
+}
+
+impl<'a> FilePruning<'a> {
     /// Returns true if the pruning handles the entire filter. Otherwise, the result must be
     /// refined with DataFusion's pruning.
     pub(crate) fn is_complete(&self) -> bool {
         self.is_complete
+    }
+
+    /// Returns the columns whose conjuncts can be removed from the filter if the rows matching the
+    /// key are selected exactly (see [`Self::key_refinements`]).
+    pub(crate) fn provable_columns(&self) -> HashSet<String> {
+        self.key
+            .iter()
+            .filter_map(|part| part.provable.map(str::to_owned))
+            .collect()
     }
 
     /// Skips the row groups that cannot contain matching rows. Returns the (sorted) row groups in
@@ -1020,9 +1083,9 @@ impl FilePruning<'_> {
         let ranges = if self.key.is_empty() {
             vec![0..n]
         } else {
-            search_ranges(&self.key, 0..n, |rg, part| {
+            merge_ranges(search_intervals(&self.key, 0..n, |rg, part| {
                 ColumnBounds::of_chunk(&row_groups[rg], part.parquet_idx, part.kind)
-            })
+            }))
         };
 
         let mut fully_matched = Vec::new();
@@ -1055,10 +1118,63 @@ impl FilePruning<'_> {
         fully_matched
     }
 
+    /// Returns the rows of the `row_group` that may match each interval of the key.
+    #[expect(clippy::single_range_in_vec_init)]
+    fn key_intervals<'k>(
+        &'k self,
+        row_group: &RowGroupMetaData,
+        pages: &PageLookup<'_>,
+        num_rows: usize,
+    ) -> KeyIntervals<'k, 'a> {
+        // Skip leading key columns that are already constant (matching their target) in this
+        // row group, and stop at the first column without a page index.
+        let active_key_start = self
+            .key
+            .iter()
+            .take_while(|part| {
+                ColumnBounds::of_chunk(row_group, part.parquet_idx, part.kind)
+                    .all_match(&part.target)
+            })
+            .count();
+        let active_key_end = active_key_start
+            + self.key[active_key_start..]
+                .iter()
+                .take_while(|part| pages.has_page_index(part.parquet_idx))
+                .count();
+        let page_key = &self.key[active_key_start..active_key_end];
+
+        // The leading key column is searched directly on its pages in O(log(num_pages)).
+        let intervals = match page_key {
+            [] => vec![0..num_rows],
+            [part] => pages.search_page_intervals(part, num_rows),
+            [first, ..] => {
+                let first_intervals = pages.search_page_intervals(first, num_rows);
+                let non_empty = first_intervals.iter().filter(|range| !range.is_empty());
+                let hull = non_empty
+                    .clone()
+                    .map(|range| range.start)
+                    .min()
+                    .zip(non_empty.map(|range| range.end).max());
+                match hull {
+                    Some((start, end)) => {
+                        search_intervals(page_key, start..end, |row, part| {
+                            pages.bounds(part, row)
+                        })
+                    }
+                    None => Vec::new(),
+                }
+            }
+        };
+        KeyIntervals {
+            active: &self.key[active_key_start..],
+            complete: active_key_end == self.key.len(),
+            intervals,
+        }
+    }
+
     /// Restricts the row groups in `access_plan`, except `fully_matched` (sorted), to the rows that
     /// may match according to the page index of `meta` (which must be the metadata of this file
     /// with the page index loaded).
-    #[expect(clippy::single_range_in_vec_init)]
     pub(crate) fn prune_pages(
         &self,
         meta: &ParquetMetaData,
@@ -1086,40 +1202,9 @@ impl FilePruning<'_> {
                 offset_index,
             };
 
-            // Skip leading key columns that are already constant (matching their target) in this
-            // row group, and stop at the first column without a page index.
-            let active_key_start = self
-                .key
-                .iter()
-                .take_while(|part| {
-                    ColumnBounds::of_chunk(row_group, part.parquet_idx, part.kind)
-                        .all_match(&part.target)
-                })
-                .count();
-            let active_key_end = active_key_start
-                + self.key[active_key_start..]
-                    .iter()
-                    .take_while(|part| pages.has_page_index(part.parquet_idx))
-                    .count();
-            let page_key = &self.key[active_key_start..active_key_end];
-
-            // The rows of the sort order prefix. The leading key column is searched directly on
-            // its pages in O(log(num_pages)).
-            let mut ranges = match page_key {
-                [] => vec![0..num_rows],
-                [part] => pages.search_pages(part, num_rows),
-                [first, ..] => {
-                    let ranges = pages.search_pages(first, num_rows);
-                    match (ranges.first(), ranges.last()) {
-                        (Some(first), Some(last)) => {
-                            search_ranges(page_key, first.start..last.end, |row, part| {
-                                pages.bounds(part, row)
-                            })
-                        }
-                        _ => Vec::new(),
-                    }
-                }
-            };
+            // The rows of the sort order prefix.
+            let mut ranges =
+                merge_ranges(self.key_intervals(row_group, &pages, num_rows).intervals);
 
             // The pages of each constrained column that may match (skipping columns already
             // guaranteed to match every row in this row group).
@@ -1148,6 +1233,265 @@ impl FilePruning<'_> {
             }
         }
     }
+
+    /// Returns the rows that must be decoded to select exactly the rows that match the key in the
+    /// row groups of `access_plan` (see [`KeyRefinement`]). Row groups in `fully_matched` (sorted)
+    /// and row groups in which the key is constant need no refinement.
+    ///
+    /// Returns [`None`] if the matching rows cannot be selected exactly, for example, if the file is
+    /// not natively sorted or a key column has no page index. `meta` must be the metadata of this
+    /// file, with the page index loaded if the access plan has row groups that need refinement.
+    pub(crate) fn key_refinements(
+        &self,
+        meta: &ParquetMetaData,
+        access_plan: &ParquetAccessPlan,
+        fully_matched: &[usize],
+    ) -> Option<Vec<KeyRefinement<'_, 'a>>> {
+        if self.key.is_empty() {
+            return None;
+        }
+        let mut refinements = Vec::new();
+        for rg in access_plan.row_group_indexes() {
+            if fully_matched.binary_search(&rg).is_ok() {
+                continue;
+            }
+            let row_group = meta.row_group(rg);
+            if self.key.iter().all(|part| {
+                ColumnBounds::of_chunk(row_group, part.parquet_idx, part.kind)
+                    .all_match(&part.target)
+            }) {
+                continue;
+            }
+            let column_index = meta.column_index()?.get(rg)?;
+            let offset_index = meta.offset_index()?.get(rg)?;
+            let num_rows = usize::try_from(row_group.num_rows()).ok()?;
+            let pages = PageLookup {
+                column_index,
+                offset_index,
+            };
+            let intervals = self.key_intervals(row_group, &pages, num_rows);
+            if !intervals.complete || intervals.active.is_empty() {
+                return None;
+            }
+
+            // The windows are the pages of the leading active key column that contain the first
+            // and the last row of an interval.
+            let locations = offset_index
+                .get(intervals.active[0].parquet_idx)?
+                .page_locations();
+            let page_start = |page: usize| {
+                locations.get(page).map_or(num_rows, |location| {
+                    usize::try_from(location.first_row_index).unwrap_or(num_rows)
+                })
+            };
+            let page_of = |row: usize| {
+                locations
+                    .partition_point(|l| {
+                        usize::try_from(l.first_row_index).unwrap_or(0) <= row
+                    })
+                    .saturating_sub(1)
+            };
+            let windows = intervals
+                .intervals
+                .into_iter()
+                .map(|range| {
+                    if range.is_empty() {
+                        return (range.clone(), range.clone(), range);
+                    }
+                    let start_window =
+                        range.start..page_start(page_of(range.start) + 1).min(range.end);
+                    let end_window =
+                        page_start(page_of(range.end - 1)).max(range.start)..range.end;
+                    (range, start_window, end_window)
+                })
+                .collect::<Vec<_>>();
+            let mut rows = windows
+                .iter()
+                .flat_map(|(_, start, end)| [start.clone(), end.clone()])
+                .collect::<Vec<_>>();
+            rows.sort_unstable_by_key(|range| range.start);
+            refinements.push(KeyRefinement {
+                row_group: rg,
+                num_rows,
+                active: intervals.active,
+                intervals: windows,
+                rows: merge_ranges(rows),
+            });
+        }
+        Some(refinements)
+    }
+}
+
+/// The rows of a row group that must be decoded to select exactly the rows that match the key.
+///
+/// The rows that match an interval of the key are consecutive, as the file is sorted by the key.
+/// The page index yields a range of pages that contains them. Hence, it suffices to decode the key
+/// columns of the first and the last page (the windows) of this range: the matching rows start at
+/// the first matching row of the first window and end after the last matching row of the last
+/// window.
+pub(crate) struct KeyRefinement<'k, 'a> {
+    row_group: usize,
+    num_rows: usize,
+    /// The key columns that are not constant in the row group.
+    active: &'k [ResolvedConstraint<'a>],
+    /// The rows of each interval and the windows at its start and end.
+    intervals: Vec<(Range<usize>, Range<usize>, Range<usize>)>,
+    /// The rows to decode (sorted, disjoint).
+    rows: Vec<Range<usize>>,
+}
+
+impl KeyRefinement<'_, '_> {
+    pub(crate) fn row_group(&self) -> usize {
+        self.row_group
+    }
+
+    pub(crate) fn num_rows(&self) -> usize {
+        self.num_rows
+    }
+
+    /// The Parquet leaf columns to decode.
+    pub(crate) fn columns(&self) -> Vec<usize> {
+        self.active.iter().map(|part| part.parquet_idx).collect()
+    }
+
+    /// The rows to decode (sorted, disjoint).
+    pub(crate) fn rows(&self) -> &[Range<usize>] {
+        &self.rows
+    }
+
+    /// Returns the rows that match the key (sorted, disjoint), given the decoded [`Self::rows`] of
+    /// the [`Self::columns`]. Returns [`None`] if they cannot be determined from the windows (e.g.,
+    /// the page index is not tight), or if a column has an unsupported type.
+    pub(crate) fn exact_rows(&self, columns: &[ArrayRef]) -> Option<Vec<Range<usize>>> {
+        if columns.len() != self.active.len() {
+            return None;
+        }
+        let mut offsets = Vec::with_capacity(self.rows.len());
+        let mut offset = 0;
+        for range in &self.rows {
+            offsets.push(offset);
+            offset += range.len();
+        }
+        if columns.iter().any(|column| column.len() != offset) {
+            return None;
+        }
+        let position = |row: usize| {
+            let i = self.rows.partition_point(|range| range.end <= row);
+            offsets[i] + (row - self.rows[i].start)
+        };
+        let matches = |interval: usize, row: usize| -> Option<bool> {
+            let position = position(row);
+            for (part, column) in self.active.iter().zip(columns) {
+                let bound = value_at(column, part.kind, position)?
+                    .map_or(Bound::Null, Bound::Value);
+                let (lower, upper) = part.target.interval(interval);
+                if !(lower.admits_above(bound) && upper.admits_below(bound)) {
+                    return Some(false);
+                }
+            }
+            Some(true)
+        };
+        // The first (or last) row in `rows` that matches the interval. `Some(None)` if none.
+        let first_match =
+            |interval: usize, rows: Range<usize>| -> Option<Option<usize>> {
+                for row in rows {
+                    if matches(interval, row)? {
+                        return Some(Some(row));
+                    }
+                }
+                Some(None)
+            };
+        let last_match = |interval: usize, rows: Range<usize>| -> Option<Option<usize>> {
+            for row in rows.rev() {
+                if matches(interval, row)? {
+                    return Some(Some(row));
+                }
+            }
+            Some(None)
+        };
+
+        let mut exact = Vec::new();
+        for (interval, (range, start_window, end_window)) in
+            self.intervals.iter().enumerate()
+        {
+            if range.is_empty() {
+                continue;
+            }
+            if start_window.end >= end_window.start {
+                // All rows of the interval are decoded.
+                let first = first_match(interval, range.clone())?;
+                let last = last_match(interval, range.clone())?;
+                if let (Some(first), Some(last)) = (first, last) {
+                    exact.push(first..last + 1);
+                }
+                continue;
+            }
+            // If no row of the first window matches, the matching rows start in the last window
+            // if its first row does not match. Likewise for their end.
+            let start = match first_match(interval, start_window.clone())? {
+                Some(row) => row,
+                None => match first_match(interval, end_window.clone())? {
+                    Some(row) if row > end_window.start => row,
+                    _ => return None,
+                },
+            };
+            let end = match last_match(interval, end_window.clone())? {
+                Some(row) => row + 1,
+                None => match last_match(interval, start_window.clone())? {
+                    Some(row) if row + 1 < start_window.end => row + 1,
+                    _ => return None,
+                },
+            };
+            exact.push(start..end);
+        }
+        exact.sort_unstable_by_key(|range| range.start);
+        Some(merge_ranges(exact))
+    }
+}
+
+/// Returns the value of a decoded column in the representation of the statistics (`Some(None)` for
+/// null). Returns [`None`] for unsupported types.
+fn value_at(array: &ArrayRef, kind: ValueKind, row: usize) -> Option<Option<Value<'_>>> {
+    if array.is_null(row) {
+        return Some(None);
+    }
+    let value = match (kind, array.data_type()) {
+        (ValueKind::Bytes, DataType::Utf8) => {
+            Value::Bytes(array.as_string::<i32>().value(row).as_bytes())
+        }
+        (ValueKind::Bytes, DataType::LargeUtf8) => {
+            Value::Bytes(array.as_string::<i64>().value(row).as_bytes())
+        }
+        (ValueKind::Bytes, DataType::Utf8View) => {
+            Value::Bytes(array.as_string_view().value(row).as_bytes())
+        }
+        (ValueKind::Bytes, DataType::Binary) => {
+            Value::Bytes(array.as_binary::<i32>().value(row))
+        }
+        (ValueKind::Bytes, DataType::LargeBinary) => {
+            Value::Bytes(array.as_binary::<i64>().value(row))
+        }
+        (ValueKind::Bytes, DataType::BinaryView) => {
+            Value::Bytes(array.as_binary_view().value(row))
+        }
+        (ValueKind::Bytes, DataType::FixedSizeBinary(_)) => {
+            Value::Bytes(array.as_fixed_size_binary().value(row))
+        }
+        (ValueKind::Int, DataType::Int32) => {
+            Value::Int(i64::from(array.as_primitive::<Int32Type>().value(row)))
+        }
+        (ValueKind::Int, DataType::Int64) => {
+            Value::Int(array.as_primitive::<Int64Type>().value(row))
+        }
+        (ValueKind::UInt, DataType::UInt32) => {
+            Value::UInt(u64::from(array.as_primitive::<UInt32Type>().value(row)))
+        }
+        (ValueKind::UInt, DataType::UInt64) => {
+            Value::UInt(array.as_primitive::<UInt64Type>().value(row))
+        }
+        _ => return None,
+    };
+    Some(Some(value))
 }
 
 /// The page index of a row group.
@@ -1171,10 +1515,9 @@ impl<'a> PageLookup<'a> {
             .is_some_and(|o| !o.page_locations().is_empty())
     }
 
-    /// Binary searches the pages of a single sorted column `c` and returns the row ranges of the
-    /// pages that may match.
-    #[expect(clippy::single_range_in_vec_init)]
-    fn search_pages(
+    /// Binary searches the pages of a single sorted column `c` and returns the rows of the pages
+    /// that may match each interval of `c` (see [`search_intervals`]).
+    fn search_page_intervals(
         &self,
         c: &ResolvedConstraint<'_>,
         num_rows: usize,
@@ -1183,12 +1526,12 @@ impl<'a> PageLookup<'a> {
             self.column_index.get(c.parquet_idx),
             self.offset_index.get(c.parquet_idx),
         ) else {
-            return vec![0..num_rows];
+            return vec![0..num_rows; c.target.num_intervals()];
         };
         let locations = offsets.page_locations();
         let num_pages = locations.len();
         if num_pages == 0 {
-            return vec![0..num_rows];
+            return vec![0..num_rows; c.target.num_intervals()];
         }
         let page_start = |page: usize| {
             if page < num_pages {
@@ -1197,7 +1540,7 @@ impl<'a> PageLookup<'a> {
                 num_rows
             }
         };
-        search_ranges(std::slice::from_ref(c), 0..num_pages, |page, part| {
+        search_intervals(std::slice::from_ref(c), 0..num_pages, |page, part| {
             ColumnBounds::of_page(index, page, part.kind)
         })
         .into_iter()
@@ -1293,10 +1636,12 @@ mod tests {
     use super::*;
     use crate::writer_properties::PARQUET_FILE_SORT_ORDER_KEY;
     use datafusion::arrow::array::{ArrayRef, Int64Array, RecordBatch, StringArray};
+    use datafusion::arrow::compute::concat_batches;
     use datafusion::arrow::datatypes::{DataType, Field};
     use datafusion::datasource::physical_plan::parquet::RowGroupAccess;
     use datafusion::logical_expr::{Expr, col, lit};
-    use datafusion::parquet::arrow::ArrowWriter;
+    use datafusion::parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+    use datafusion::parquet::arrow::{ArrowWriter, ProjectionMask};
     use datafusion::parquet::file::metadata::{
         KeyValue, PageIndexPolicy, ParquetMetaDataReader, SortingColumn,
     };
@@ -1372,6 +1717,13 @@ mod tests {
      *  +-----------------------------------------------------------------------------------------------+
      */
     fn create_test_file(with_metadata: bool) -> (Arc<Schema>, Arc<ParquetMetaData>) {
+        let (schema, meta, _) = create_test_file_with_bytes(with_metadata);
+        (schema, meta)
+    }
+
+    fn create_test_file_with_bytes(
+        with_metadata: bool,
+    ) -> (Arc<Schema>, Arc<ParquetMetaData>, bytes::Bytes) {
         let schema = Arc::new(Schema::new(vec![
             Field::new("graph", DataType::Utf8, true),
             Field::new("subject", DataType::Utf8, false),
@@ -1466,13 +1818,81 @@ mod tests {
         }
         writer.close().unwrap();
 
+        let buffer = bytes::Bytes::from(buffer);
         let meta = ParquetMetaDataReader::new()
             .with_page_index_policy(PageIndexPolicy::Required)
-            .parse_and_finish(&bytes::Bytes::from(buffer))
+            .parse_and_finish(&buffer)
             .unwrap();
 
         assert_eq!(meta.num_row_groups(), 3);
-        (schema, Arc::new(meta))
+        (schema, Arc::new(meta), buffer)
+    }
+
+    /// Prunes like [`prune`] and refines the key. Returns the exact rows per refined row group.
+    fn refine(filter: &Expr) -> Option<Vec<(usize, Vec<Range<usize>>)>> {
+        let (schema, meta, buffer) = create_test_file_with_bytes(true);
+        let simple = SimpleFilter::try_new(filter, &schema).unwrap();
+        let pruning = simple.for_file(&schema, &meta).unwrap();
+        let mut plan = ParquetAccessPlan::new_all(meta.num_row_groups());
+        let fully_matched = pruning.prune_row_groups(&mut plan);
+        pruning.prune_pages(&meta, &mut plan, &fully_matched);
+        let refinements = pruning.key_refinements(&meta, &plan, &fully_matched)?;
+        let mut result = Vec::new();
+        for refinement in &refinements {
+            let mask = ProjectionMask::leaves(
+                meta.file_metadata().schema_descr(),
+                refinement.columns(),
+            );
+            let batches = ParquetRecordBatchReaderBuilder::try_new(buffer.clone())
+                .unwrap()
+                .with_projection(mask)
+                .with_row_groups(vec![refinement.row_group()])
+                .with_row_selection(RowSelection::from_consecutive_ranges(
+                    refinement.rows().iter().cloned(),
+                    refinement.num_rows(),
+                ))
+                .build()
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            let batch = concat_batches(&batches[0].schema(), &batches).unwrap();
+            result.push((
+                refinement.row_group(),
+                refinement.exact_rows(batch.columns())?,
+            ));
+        }
+        Some(result)
+    }
+
+    #[test]
+    fn refines_key_with_boundary_pages() {
+        let default_graph = || col("graph").is_null();
+
+        // s3 is in RG 0 Page 1 (rows 2..4, only row 3 matches) and all of RG 1 (fully matched).
+        let filter = default_graph().and(col("subject").eq(lit("s3")));
+        assert_eq!(refine(&filter), Some(vec![(0, vec![3..4])]));
+
+        // One interval per value. In RG 2, graph is not constant and part of the refined key.
+        let filter = default_graph()
+            .and(col("subject").in_list(vec![lit("s1"), lit("s5")], false));
+        assert_eq!(
+            refine(&filter),
+            Some(vec![(0, vec![0..2]), (2, vec![0..2])])
+        );
+
+        // The composite key (s1, p2) only matches row 1.
+        let filter = default_graph()
+            .and(col("subject").eq(lit("s1")))
+            .and(col("predicate").eq(lit("p2")));
+        assert_eq!(refine(&filter), Some(vec![(0, vec![1..2])]));
+
+        // A key value between the rows of a page: no row matches.
+        let filter = default_graph().and(col("subject").eq(lit("s25")));
+        assert_eq!(refine(&filter), Some(vec![(0, vec![])]));
+
+        // Without a key, nothing can be refined.
+        let filter = col("object").eq(lit(10i64));
+        assert_eq!(refine(&filter), None);
     }
 
     fn prune(
