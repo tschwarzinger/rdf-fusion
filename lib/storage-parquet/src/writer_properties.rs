@@ -45,15 +45,22 @@ const TERM_COLUMNS: [&str; 4] = [COL_GRAPH, COL_SUBJECT, COL_PREDICATE, COL_OBJE
 /// - String columns use [`DELTA_BYTE_ARRAY`](datafusion::parquet::basic::Encoding::DELTA_BYTE_ARRAY)
 ///   as encoding. This encoding shares common prefixes between consecutive values (e.g., IRIs
 ///   with the same namespace). If dictionary encoding is enabled, this is the fallback encoding.
-/// - Term columns that store object ids are written without compression. They are dictionary
-///   encoded (RLE_DICTIONARY), which compresses runs of the same id in sorted data cheaply.
+/// - Term columns that store object ids are written without compression. Graph and predicate ids
+///   are dictionary encoded (RLE_DICTIONARY), which compresses their long runs in sorted data
+///   cheaply.
+/// - Subject and object ids use [`DELTA_BINARY_PACKED`](datafusion::parquet::basic::Encoding::DELTA_BINARY_PACKED)
+///   without dictionary. They have many distinct values, but are sorted within the runs of the
+///   preceding sort columns, such that the deltas are small. In contrast to a dictionary, no
+///   dictionary page must be decoded for reading a few rows of a column chunk. In BSBM (10k
+///   products), this reduced the size of the quad tables from 95 MB to 27 MB and the
+///   instructions of BSBM Explore by about 15%.
 /// - String columns from the third sort column on are written without dictionary. Within the
 ///   runs of the first two sort columns, their values are mostly distinct (e.g., the subjects in
 ///   GPOS order), such that the dictionary only adds overhead before falling back.
 /// - If all columns store object ids, the dictionary pages are limited to
-///   [`OBJECT_ID_DICTIONARY_PAGE_SIZE_LIMIT`]. Column chunks with more distinct ids (e.g., the
-///   subjects in GPOS order) fall back to plain encoding, as decoding a large dictionary page for
-///   reading a few rows is more expensive than reading plain values.
+///   [`OBJECT_ID_DICTIONARY_PAGE_SIZE_LIMIT`]. Column chunks with more distinct ids fall back to
+///   plain encoding, as decoding a large dictionary page for reading a few rows is more expensive
+///   than reading plain values.
 /// - Bloom filters are disabled for the leading sort column, as the page index already allows
 ///   pruning on this column.
 /// - Optionally, only the leading clustering columns have page-level statistics (see
@@ -216,6 +223,14 @@ impl RdfParquetWriterOptions {
                     column_options
                         .compression
                         .get_or_insert_with(|| "uncompressed".to_owned());
+                    if !global_encoding_set
+                        && (top_level == COL_SUBJECT || top_level == COL_OBJECT)
+                    {
+                        column_options
+                            .encoding
+                            .get_or_insert_with(|| "delta_binary_packed".to_owned());
+                        column_options.dictionary_enabled.get_or_insert(false);
+                    }
                 }
                 _ => {}
             }
@@ -412,7 +427,7 @@ mod tests {
     }
 
     #[test]
-    fn object_id_columns_use_dictionary_without_compression() {
+    fn object_id_columns_are_written_without_compression() {
         let schema = Schema::new(
             TERM_COLUMNS
                 .map(|c| Field::new(c, DataType::Int64, true))
@@ -426,7 +441,12 @@ mod tests {
 
         for column in TERM_COLUMNS {
             let path = column.into();
-            assert!(props.dictionary_enabled(&path));
+            let is_subject_or_object = column == COL_SUBJECT || column == COL_OBJECT;
+            assert_eq!(props.dictionary_enabled(&path), !is_subject_or_object);
+            assert_eq!(
+                props.encoding(&path),
+                is_subject_or_object.then_some(Encoding::DELTA_BINARY_PACKED)
+            );
             assert_eq!(props.compression(&path), Compression::UNCOMPRESSED);
             assert_eq!(has_bloom_filter(&props, column), column != COL_PREDICATE);
         }
