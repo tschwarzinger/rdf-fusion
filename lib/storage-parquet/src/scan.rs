@@ -36,6 +36,8 @@ use std::sync::Arc;
 pub(crate) const BYTES_SCANNED_PLANNING: &str = "bytes_scanned_planning";
 /// The bytes read while planning the alternative scan of a quad table switch.
 const SWITCH_BYTES_SCANNED_PLANNING: &str = "switch_bytes_scanned_planning";
+/// The time spent deciding whether to switch the quad table (see `QuadTableSwitch`).
+const SWITCH_DECISION_TIME: &str = "switch_decision_time";
 
 /// A filter pushed down into a [`ParquetQuadScanExec`] from a parent operator.
 #[derive(Debug, Clone)]
@@ -66,7 +68,8 @@ impl PushedFilter {
 /// time, once the dynamic filter of a hash join restricts a column to a few values (see
 /// `QuadTableSwitch`). Then, the execution metrics of the alternative scan are reported instead
 /// of the ones of the planned scan. In addition, `switch_bytes_scanned_planning` reports the bytes
-/// read while planning the alternative scan.
+/// read while planning the alternative scan, and `switch_decision_time` reports the time spent
+/// deciding whether to switch (including planning the alternative scan).
 #[derive(Debug, Clone)]
 pub struct ParquetQuadScanExec {
     quad_pattern: QuadPattern,
@@ -332,6 +335,17 @@ impl ExecutionPlan for ParquetQuadScanExec {
                 .sum_by_name(BYTES_SCANNED_PLANNING)
                 .map_or(0, |value| value.as_usize());
             metrics.push(count_metric(SWITCH_BYTES_SCANNED_PLANNING, bytes));
+        }
+        if let Some(switch) = &self.quad_table_switch
+            && decision.is_some()
+        {
+            metrics.push(Arc::new(Metric::new(
+                MetricValue::Time {
+                    name: SWITCH_DECISION_TIME.into(),
+                    time: switch.decision_time().clone(),
+                },
+                None,
+            )));
         }
         Some(metrics)
     }

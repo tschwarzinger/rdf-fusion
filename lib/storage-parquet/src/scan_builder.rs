@@ -151,8 +151,8 @@ impl<'a> ParquetQuadScanBuilder<'a> {
 
     /// Defines whether eager pruning selects exactly the rows that match the sort order prefix of
     /// natively sorted files (enabled by default). This decodes the key columns of the pages at
-    /// the borders of the matching rows (see [`refine_key`]). Without it, eager pruning only uses
-    /// the metadata of the files (e.g., the page index) and reads no pages.
+    /// the borders of the matching rows. Without it, eager pruning only uses the metadata of the
+    /// files (e.g., the page index) and reads no pages.
     pub fn with_key_refinement(mut self, key_refinement: bool) -> Self {
         self.key_refinement = key_refinement;
         self

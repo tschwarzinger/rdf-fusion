@@ -16,6 +16,7 @@ use datafusion::physical_expr::ScalarFunctionExpr;
 use datafusion::physical_expr::expressions::{
     BinaryExpr, CaseExpr, Column, DynamicFilterPhysicalExpr, InListExpr, Literal,
 };
+use datafusion::physical_plan::metrics::Time;
 use datafusion::physical_plan::{
     ExecutionPlan, PhysicalExpr, StatisticsArgs, StatisticsContext,
 };
@@ -104,6 +105,8 @@ pub struct QuadTableSwitch {
     planned_table: usize,
     projection: PushdownProjection,
     decision: Arc<OnceCell<Arc<SwitchDecision>>>,
+    /// The time spent making the decision.
+    decision_time: Time,
 }
 
 /// A quad table that can look up the values of an IN list of a dynamic filter.
@@ -125,6 +128,7 @@ impl QuadTableSwitch {
             planned_table,
             projection,
             decision: Arc::new(OnceCell::new()),
+            decision_time: Time::new(),
         }
     }
 
@@ -132,6 +136,7 @@ impl QuadTableSwitch {
     pub(crate) fn reset(&self) -> Self {
         Self {
             decision: Arc::new(OnceCell::new()),
+            decision_time: Time::new(),
             ..self.clone()
         }
     }
@@ -139,6 +144,11 @@ impl QuadTableSwitch {
     /// Returns the decision, if it has already been made.
     pub(crate) fn current_decision(&self) -> Option<&Arc<SwitchDecision>> {
         self.decision.get()
+    }
+
+    /// Returns the time spent making the decision.
+    pub(crate) fn decision_time(&self) -> &Time {
+        &self.decision_time
     }
 
     /// Returns the decision for the `planned` scan, making it if necessary.
@@ -151,7 +161,9 @@ impl QuadTableSwitch {
             .decision
             .get_or_init(|| {
                 Box::pin(async {
+                    let timer = self.decision_time.timer();
                     let decision = self.decide(planned, context).await;
+                    timer.done();
                     debug!(
                         "Quad table switch for [{}]: {decision}",
                         planned.quad_pattern().triple_pattern
