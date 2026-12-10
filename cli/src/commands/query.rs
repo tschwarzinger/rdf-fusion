@@ -13,6 +13,16 @@ pub async fn query(
     analyze: bool,
 ) -> anyhow::Result<()> {
     if explain {
+        // Set from `DATAFUSION_EXPLAIN_SHOW_STATISTICS`, as the session config is read from the
+        // environment.
+        let show_statistics = store
+            .context()
+            .session_context()
+            .copied_config()
+            .options()
+            .explain
+            .show_statistics;
+
         let (results, explanation) = store
             .explain_query_opt(&query_str, QueryOptions::default())
             .await?;
@@ -40,6 +50,7 @@ pub async fn query(
                 DisplayableExecutionPlan::with_metrics(
                     explanation.execution_plan.as_ref()
                 )
+                .set_show_statistics(show_statistics)
                 .indent(true)
             );
 
@@ -51,7 +62,9 @@ pub async fn query(
             println!("\n\nExecution Plan:");
             println!(
                 "{}",
-                displayable(explanation.execution_plan.as_ref()).indent(false)
+                displayable(explanation.execution_plan.as_ref())
+                    .set_show_statistics(show_statistics)
+                    .indent(false)
             );
         }
     } else {
