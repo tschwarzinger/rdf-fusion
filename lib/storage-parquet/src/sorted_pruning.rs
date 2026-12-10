@@ -1,5 +1,8 @@
-//! Pruning for conjunctions of `column = literal` and `column IS NULL`, which are the filters of
-//! most quad patterns.
+//! Pruning for conjunctions of simple constraints on columns, which are the filters of most quad
+//! patterns and of the lookups of `QuadTableSwitch`:
+//! - `column = literal` and `column IS NULL`,
+//! - `column IN (literals)` and disjunctions of equalities on the same column, and
+//! - comparisons with literals (`<`, `<=`, `>`, `>=`).
 //!
 //! DataFusion's pruning evaluates a [`PruningPredicate`](datafusion::physical_optimizer::pruning::PruningPredicate)
 //! against Arrow arrays built from the statistics of *every* row group and page. For the
@@ -12,6 +15,10 @@
 //! 2. checks the bounds of each constrained column directly (without building Arrow arrays) for
 //!    the remaining row groups and pages, which also covers constrained columns outside the sort
 //!    order prefix.
+//!
+//! An `IN` list in the prefix splits the search into one search per value. As the values are
+//! sorted, each search starts where the previous one started. A range ends the prefix, as the
+//! columns after it are not sorted across the range.
 //!
 //! # Sort order
 //!
@@ -37,8 +44,8 @@ use datafusion::arrow::datatypes::Schema;
 use datafusion::common::stats::Precision;
 use datafusion::common::{ScalarValue, Statistics};
 use datafusion::datasource::physical_plan::parquet::ParquetAccessPlan;
-use datafusion::logical_expr::utils::split_conjunction;
-use datafusion::logical_expr::{BinaryExpr, Expr, Operator};
+use datafusion::logical_expr::utils::{split_binary, split_conjunction};
+use datafusion::logical_expr::{BinaryExpr, Expr, Operator, expr::InList};
 use datafusion::parquet::arrow::arrow_reader::RowSelection;
 use datafusion::parquet::arrow::parquet_column;
 use datafusion::parquet::basic::{ColumnOrder, SortOrder, Type as PhysicalType};
@@ -50,13 +57,100 @@ use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::ops::Range;
 
-/// The constraint of a column.
+/// The constraint of a column. The literals are not null and have the type of the column.
 #[derive(Debug, Clone, PartialEq)]
 enum Constraint {
     /// `column IS NULL`
     IsNull,
-    /// `column = value`, where `value` is not null and has the type of the column.
-    Eq(ScalarValue),
+    /// `column IN (values)` or `column = value`. The values are not empty.
+    In(Vec<ScalarValue>),
+    /// `lower <(=) column <(=) upper`, where the flag marks an inclusive bound. At least one bound
+    /// is set.
+    Range {
+        lower: Option<(ScalarValue, bool)>,
+        upper: Option<(ScalarValue, bool)>,
+    },
+}
+
+impl Constraint {
+    /// Combines two constraints on the same column. Returns [`None`] if the result cannot be
+    /// represented.
+    fn and(&self, other: &Self) -> Option<Self> {
+        match (self, other) {
+            (Self::In(values), Self::In(other)) => {
+                let other = other.iter().collect::<HashSet<_>>();
+                let values = values
+                    .iter()
+                    .filter(|value| other.contains(value))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                (!values.is_empty()).then_some(Self::In(values))
+            }
+            (
+                Self::Range {
+                    lower: Some(lower),
+                    upper: None,
+                },
+                Self::Range {
+                    lower: None,
+                    upper: Some(upper),
+                },
+            )
+            | (
+                Self::Range {
+                    lower: None,
+                    upper: Some(upper),
+                },
+                Self::Range {
+                    lower: Some(lower),
+                    upper: None,
+                },
+            ) => Some(Self::Range {
+                lower: Some(lower.clone()),
+                upper: Some(upper.clone()),
+            }),
+            _ => None,
+        }
+    }
+
+    /// Converts the constraint into a [`Target`] for a column of the given `kind`.
+    fn resolve(&self, kind: ValueKind) -> Option<Target<'_>> {
+        fn endpoint(
+            kind: ValueKind,
+            (value, inclusive): &(ScalarValue, bool),
+        ) -> Option<Endpoint<'_>> {
+            Some(Endpoint {
+                bound: Bound::Value(kind.value_of(value)?),
+                inclusive: *inclusive,
+            })
+        }
+        Some(match self {
+            Self::IsNull => Target::Null,
+            Self::In(values) => {
+                let mut values = values
+                    .iter()
+                    .map(|value| kind.value_of(value))
+                    .collect::<Option<Vec<_>>>()?;
+                values.sort_unstable_by(Value::cmp);
+                values.dedup();
+                Target::In(values)
+            }
+            Self::Range { lower, upper } => Target::Range {
+                lower: match lower {
+                    Some(lower) => endpoint(kind, lower)?,
+                    // Larger than `NULL`, i.e., any value.
+                    None => Endpoint {
+                        bound: Bound::Null,
+                        inclusive: false,
+                    },
+                },
+                upper: match upper {
+                    Some(upper) => endpoint(kind, upper)?,
+                    None => Endpoint::at(Bound::Max),
+                },
+            },
+        })
+    }
 }
 
 /// A constraint on a column of the quad table.
@@ -68,7 +162,8 @@ struct ColumnConstraint {
     constraint: Constraint,
 }
 
-/// The conjuncts of a filter that are of the form `column = literal` or `column IS NULL`.
+/// The conjuncts of a filter that are simple constraints on a column (see the module
+/// documentation).
 #[derive(Debug, Clone)]
 pub(crate) struct SimpleFilter {
     /// At most one constraint per column.
@@ -88,9 +183,12 @@ impl SimpleFilter {
                 has_residual = true;
                 continue;
             };
-            if constraints.iter().any(|c| c.column == column) {
-                // E.g., `a = 1 AND a = 2`. Rare, leave it to DataFusion.
-                has_residual = true;
+            if let Some(existing) = constraints.iter_mut().find(|c| c.column == column) {
+                // E.g., `a >= 1 AND a <= 2`.
+                match existing.constraint.and(&constraint) {
+                    Some(combined) => existing.constraint = combined,
+                    None => has_residual = true,
+                }
                 continue;
             }
             let Ok(index) = schema.index_of(&column) else {
@@ -120,10 +218,10 @@ impl SimpleFilter {
         self.constraints
             .iter()
             .filter_map(|c| match &c.constraint {
-                Constraint::Eq(value) => {
-                    Some((c.column.clone(), HashSet::from([value.clone()])))
+                Constraint::In(values) => {
+                    Some((c.column.clone(), values.iter().cloned().collect()))
                 }
-                Constraint::IsNull => None,
+                Constraint::IsNull | Constraint::Range { .. } => None,
             })
             .collect()
     }
@@ -141,17 +239,34 @@ impl SimpleFilter {
                 (Precision::Exact(rows), Precision::Exact(nulls)) => nulls == rows,
                 _ => false,
             };
+            // Whether the maximum is at least `value` (or larger if not `inclusive`).
+            let max_reaches = |value: &ScalarValue, inclusive: bool| {
+                column.max_value.get_value().is_none_or(|max| {
+                    max.partial_cmp(value).is_none_or(|o| {
+                        o == Ordering::Greater || (inclusive && o == Ordering::Equal)
+                    })
+                })
+            };
+            // Whether the minimum is at most `value` (or smaller if not `inclusive`).
+            let min_reaches = |value: &ScalarValue, inclusive: bool| {
+                column.min_value.get_value().is_none_or(|min| {
+                    min.partial_cmp(value).is_none_or(|o| {
+                        o == Ordering::Less || (inclusive && o == Ordering::Equal)
+                    })
+                })
+            };
             match &c.constraint {
                 Constraint::IsNull => column.null_count != Precision::Exact(0),
-                Constraint::Eq(value) => {
+                Constraint::In(values) => {
                     !all_null
-                        && column.min_value.get_value().is_none_or(|min| {
-                            min.partial_cmp(value)
-                                .is_none_or(|o| o != Ordering::Greater)
-                        })
-                        && column.max_value.get_value().is_none_or(|max| {
-                            max.partial_cmp(value).is_none_or(|o| o != Ordering::Less)
-                        })
+                        && values
+                            .iter()
+                            .any(|v| max_reaches(v, true) && min_reaches(v, true))
+                }
+                Constraint::Range { lower, upper } => {
+                    !all_null
+                        && lower.as_ref().is_none_or(|(v, i)| max_reaches(v, *i))
+                        && upper.as_ref().is_none_or(|(v, i)| min_reaches(v, *i))
                 }
             }
         })
@@ -178,12 +293,8 @@ impl SimpleFilter {
             let Some(kind) = ValueKind::try_new(meta, parquet_idx) else {
                 continue;
             };
-            let target = match &c.constraint {
-                Constraint::IsNull => Target::Null,
-                Constraint::Eq(value) => match kind.value_of(value) {
-                    Some(value) => Target::Value(value),
-                    None => continue,
-                },
+            let Some(target) = c.constraint.resolve(kind) else {
+                continue;
             };
             constraints.push(ResolvedConstraint {
                 parquet_idx,
@@ -210,8 +321,8 @@ impl SimpleFilter {
     }
 }
 
-/// Returns the column and its constraint if `expr` is `column = literal`, `literal = column`, or
-/// `column IS NULL`. The literal is cast to the type of the column.
+/// Returns the column and its constraint if `expr` is a simple constraint (see the module
+/// documentation). The literals are cast to the type of the column.
 fn simple_constraint(expr: &Expr, schema: &Schema) -> Option<(String, Constraint)> {
     match expr {
         Expr::IsNull(inner) => match inner.as_ref() {
@@ -219,35 +330,103 @@ fn simple_constraint(expr: &Expr, schema: &Schema) -> Option<(String, Constraint
             _ => None,
         },
         Expr::BinaryExpr(BinaryExpr {
-            left,
-            op: Operator::Eq,
-            right,
+            op: Operator::Or, ..
         }) => {
-            let (column, value) = match (left.as_ref(), right.as_ref()) {
-                (Expr::Column(column), Expr::Literal(value, _))
-                | (Expr::Literal(value, _), Expr::Column(column)) => (column, value),
+            // A disjunction of equalities (or `IN` lists) on the same column.
+            let mut column = None;
+            let mut values = Vec::new();
+            for disjunct in split_binary(expr, Operator::Or) {
+                let (name, Constraint::In(disjunct_values)) =
+                    simple_constraint(disjunct, schema)?
+                else {
+                    return None;
+                };
+                if column.get_or_insert_with(|| name.clone()) != &name {
+                    return None;
+                }
+                values.extend(disjunct_values);
+            }
+            Some((column?, Constraint::In(values)))
+        }
+        Expr::BinaryExpr(BinaryExpr { left, op, right }) => {
+            let (column, value, op) = match (left.as_ref(), right.as_ref()) {
+                (Expr::Column(column), Expr::Literal(value, _)) => (column, value, *op),
+                (Expr::Literal(value, _), Expr::Column(column)) => {
+                    (column, value, op.swap()?)
+                }
                 _ => return None,
             };
-            if value.is_null() {
-                return None;
-            }
-            let data_type = schema.field_with_name(&column.name).ok()?.data_type();
-            let value = if value.data_type() == *data_type {
-                value.clone()
-            } else {
-                // Only lossless casts (e.g., Utf8 to Utf8View) are allowed.
-                let array = value.to_array().ok()?;
-                let options = CastOptions {
-                    safe: false,
-                    ..Default::default()
-                };
-                let cast = cast_with_options(&array, data_type, &options).ok()?;
-                ScalarValue::try_from_array(&cast, 0).ok()?
+            let value = cast_literal(value, schema, &column.name)?;
+            let constraint = match op {
+                Operator::Eq => Constraint::In(vec![value]),
+                Operator::Lt => Constraint::Range {
+                    lower: None,
+                    upper: Some((value, false)),
+                },
+                Operator::LtEq => Constraint::Range {
+                    lower: None,
+                    upper: Some((value, true)),
+                },
+                Operator::Gt => Constraint::Range {
+                    lower: Some((value, false)),
+                    upper: None,
+                },
+                Operator::GtEq => Constraint::Range {
+                    lower: Some((value, true)),
+                    upper: None,
+                },
+                _ => return None,
             };
-            Some((column.name.clone(), Constraint::Eq(value)))
+            Some((column.name.clone(), constraint))
+        }
+        Expr::InList(InList {
+            expr,
+            list,
+            negated: false,
+        }) => {
+            let Expr::Column(column) = expr.as_ref() else {
+                return None;
+            };
+            let mut values = Vec::with_capacity(list.len());
+            for item in list {
+                let Expr::Literal(value, _) = item else {
+                    return None;
+                };
+                // A null never matches.
+                if !value.is_null() {
+                    values.push(cast_literal(value, schema, &column.name)?);
+                }
+            }
+            (!values.is_empty()).then(|| (column.name.clone(), Constraint::In(values)))
         }
         _ => None,
     }
+}
+
+/// Casts a non-null literal to the type of the column. Only lossless casts (e.g., Utf8 to
+/// Utf8View) are allowed.
+fn cast_literal(
+    value: &ScalarValue,
+    schema: &Schema,
+    column: &str,
+) -> Option<ScalarValue> {
+    if value.is_null() {
+        return None;
+    }
+    let data_type = schema.field_with_name(column).ok()?.data_type();
+    if value.data_type() == *data_type {
+        return Some(value.clone());
+    }
+    let options = CastOptions {
+        safe: false,
+        ..Default::default()
+    };
+    let array = value.to_array().ok()?;
+    let cast = cast_with_options(&array, data_type, &options).ok()?;
+    let back = cast_with_options(&cast, &value.data_type(), &options).ok()?;
+    (ScalarValue::try_from_array(&back, 0).ok()? == *value)
+        .then(|| ScalarValue::try_from_array(&cast, 0).ok())
+        .flatten()
 }
 
 /// How the values of a Parquet column are compared.
@@ -355,30 +534,97 @@ impl Value<'_> {
     }
 }
 
-/// The value that a constraint requires.
+/// A position in the sort order (nulls first, ascending).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Target<'a> {
-    Null,
-    Value(Value<'a>),
-}
-
-/// A bound in the sort order (nulls first, ascending).
-#[derive(Debug, Clone, Copy)]
 enum Bound<'a> {
     Null,
     Value(Value<'a>),
-    /// Larger than all values (unknown upper bound).
+    /// Larger than all values (e.g., an unknown upper bound).
     Max,
 }
 
 impl Bound<'_> {
-    fn cmp(&self, target: &Target<'_>) -> Ordering {
-        match (self, target) {
-            (Bound::Null, Target::Null) => Ordering::Equal,
-            (Bound::Null, Target::Value(_)) => Ordering::Less,
-            (Bound::Value(_) | Bound::Max, Target::Null) => Ordering::Greater,
-            (Bound::Max, Target::Value(_)) => Ordering::Greater,
-            (Bound::Value(a), Target::Value(b)) => a.cmp(b),
+    fn cmp(&self, other: &Bound<'_>) -> Ordering {
+        let rank = |bound: &Bound<'_>| match bound {
+            Bound::Null => 0,
+            Bound::Value(_) => 1,
+            Bound::Max => 2,
+        };
+        match (self, other) {
+            (Bound::Value(a), Bound::Value(b)) => a.cmp(b),
+            _ => rank(self).cmp(&rank(other)),
+        }
+    }
+}
+
+/// An endpoint of an interval in the sort order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Endpoint<'a> {
+    bound: Bound<'a>,
+    inclusive: bool,
+}
+
+impl<'a> Endpoint<'a> {
+    const fn at(bound: Bound<'a>) -> Self {
+        Self {
+            bound,
+            inclusive: true,
+        }
+    }
+
+    /// Whether `bound` is not below this endpoint (as a lower endpoint).
+    fn admits_above(&self, bound: Bound<'_>) -> bool {
+        match bound.cmp(&self.bound) {
+            Ordering::Greater => true,
+            Ordering::Equal => self.inclusive,
+            Ordering::Less => false,
+        }
+    }
+
+    /// Whether `bound` is not above this endpoint (as an upper endpoint).
+    fn admits_below(&self, bound: Bound<'_>) -> bool {
+        match bound.cmp(&self.bound) {
+            Ordering::Less => true,
+            Ordering::Equal => self.inclusive,
+            Ordering::Greater => false,
+        }
+    }
+}
+
+/// The values that a constraint requires.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Target<'a> {
+    Null,
+    /// One of the values (sorted, without duplicates, not empty).
+    In(Vec<Value<'a>>),
+    /// The non-null values between the endpoints.
+    Range {
+        lower: Endpoint<'a>,
+        upper: Endpoint<'a>,
+    },
+}
+
+impl<'a> Target<'a> {
+    /// The number of intervals of the target (one per value of an `IN` list).
+    fn num_intervals(&self) -> usize {
+        match self {
+            Target::In(values) => values.len(),
+            Target::Null | Target::Range { .. } => 1,
+        }
+    }
+
+    /// The endpoints of an interval of the target. The last interval is used for larger indexes,
+    /// as the key of a search has at most one target with multiple intervals.
+    fn interval(&self, index: usize) -> (Endpoint<'a>, Endpoint<'a>) {
+        match self {
+            Target::Null => (Endpoint::at(Bound::Null), Endpoint::at(Bound::Null)),
+            Target::In(values) => {
+                let value = Endpoint::at(Bound::Value(
+                    values[index.min(values.len().saturating_sub(1))],
+                ));
+                (value, value)
+            }
+            Target::Range { lower, upper } => (*lower, *upper),
         }
     }
 }
@@ -487,29 +733,41 @@ impl<'a> ColumnBounds<'a> {
     fn may_contain(&self, target: &Target<'_>) -> bool {
         match target {
             Target::Null => self.has_nulls != Some(false),
-            Target::Value(value) => {
-                self.all_null != Some(true)
-                    && self
-                        .min
-                        .is_none_or(|min| min.cmp(value) != Ordering::Greater)
-                    && self.max.is_none_or(|max| max.cmp(value) != Ordering::Less)
+            _ if self.all_null == Some(true) => false,
+            Target::In(values) => {
+                let first = self.min.map_or(0, |min| {
+                    values.partition_point(|v| v.cmp(&min) == Ordering::Less)
+                });
+                values.get(first).is_some_and(|value| {
+                    self.max.is_none_or(|max| max.cmp(value) != Ordering::Less)
+                })
+            }
+            Target::Range { lower, upper } => {
+                lower.admits_above(self.max.map_or(Bound::Max, Bound::Value))
+                    && upper.admits_below(self.min.map_or(Bound::Null, Bound::Value))
             }
         }
     }
 
     /// Returns whether all values of the container match the target.
     fn all_match(&self, target: &Target<'_>) -> bool {
+        if *target == Target::Null {
+            return self.all_null == Some(true);
+        }
+        let (true, Some(false), Some(min), Some(max)) =
+            (self.exact, self.has_nulls, self.min, self.max)
+        else {
+            return false;
+        };
         match target {
-            Target::Null => self.all_null == Some(true),
-            Target::Value(value) => {
-                self.exact
-                    && self.has_nulls == Some(false)
-                    && self
-                        .min
-                        .is_some_and(|min| min.cmp(value) == Ordering::Equal)
-                    && self
-                        .max
-                        .is_some_and(|max| max.cmp(value) == Ordering::Equal)
+            Target::Null => false,
+            Target::In(values) => {
+                min.cmp(&max) == Ordering::Equal
+                    && values.binary_search_by(|v| v.cmp(&min)).is_ok()
+            }
+            Target::Range { lower, upper } => {
+                lower.admits_above(Bound::Value(min))
+                    && upper.admits_below(Bound::Value(max))
             }
         }
     }
@@ -541,7 +799,7 @@ fn chunk_min_max<'a>(
 }
 
 /// A constraint resolved against the Parquet schema of a file.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct ResolvedConstraint<'a> {
     parquet_idx: usize,
     kind: ValueKind,
@@ -555,6 +813,9 @@ struct ResolvedConstraint<'a> {
 /// Unconstrained leading sort columns that are constant across the entire file (e.g., `graph` is
 /// all `NULL` or a single named graph, or a single predicate spans the entire file) are included
 /// in the prefix so that binary search can reach the next constrained sort column.
+///
+/// The key contains at most one `IN` list with multiple values (one search per value), and a
+/// range ends it.
 fn search_key<'a>(
     meta: &'a ParquetMetaData,
     constraints: &[ResolvedConstraint<'a>],
@@ -568,6 +829,7 @@ fn search_key<'a>(
     };
     let mut key = Vec::new();
     let mut has_explicit = false;
+    let mut has_in_list = false;
     let mut all_preceding_constant = true;
     for sorting_column in sorting_columns {
         if sorting_column.descending || !sorting_column.nulls_first {
@@ -586,8 +848,17 @@ fn search_key<'a>(
         if let Some(constraint) =
             constraints.iter().find(|c| c.parquet_idx == parquet_idx)
         {
-            key.push(*constraint);
+            if constraint.target.num_intervals() > 1 {
+                if has_in_list {
+                    break;
+                }
+                has_in_list = true;
+            }
+            key.push(constraint.clone());
             has_explicit = true;
+            if matches!(constraint.target, Target::Range { .. }) {
+                break;
+            }
             all_preceding_constant &= constant_target.is_some();
         } else if let Some((kind, target)) = constant_target {
             key.push(ResolvedConstraint {
@@ -626,19 +897,42 @@ fn constant_column_target(
         && let (Some(min), Some(max)) = (first_bounds.min, last_bounds.max)
         && min.cmp(&max) == Ordering::Equal
     {
-        return Some(Target::Value(min));
+        return Some(Target::In(vec![min]));
     }
     None
 }
 
-/// Compares the bounds of the key columns with the key, lexicographically.
+/// The endpoint of the key's intervals that a bound is compared with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Lower,
+    Upper,
+}
+
+/// Compares the bounds of the key columns with an endpoint of the `interval`'th interval of the
+/// key, lexicographically.
 fn compare_key<'a>(
     key: &[ResolvedConstraint<'_>],
+    interval: usize,
+    side: Side,
     bound: impl Fn(&ResolvedConstraint<'_>) -> Bound<'a>,
 ) -> Ordering {
     for part in key {
-        match bound(part).cmp(&part.target) {
-            Ordering::Equal => continue,
+        let (lower, upper) = part.target.interval(interval);
+        let endpoint = match side {
+            Side::Lower => lower,
+            Side::Upper => upper,
+        };
+        match bound(part).cmp(&endpoint.bound) {
+            Ordering::Equal if endpoint.inclusive => {}
+            // The endpoint is excluded: a container that ends at the lower endpoint is before the
+            // interval, and one that starts at the upper endpoint is after it.
+            Ordering::Equal => {
+                return match side {
+                    Side::Lower => Ordering::Less,
+                    Side::Upper => Ordering::Greater,
+                };
+            }
             ordering => return ordering,
         }
     }
@@ -659,6 +953,45 @@ fn search(mut lo: usize, n: usize, mut before: impl FnMut(usize) -> bool) -> usi
     lo
 }
 
+/// Returns the (sorted, disjoint) ranges of the `positions` (row groups, pages, or rows in sort
+/// order) that may contain rows matching the `key`. `bounds` returns the bounds of a key column at
+/// a position.
+fn search_ranges<'a>(
+    key: &[ResolvedConstraint<'_>],
+    positions: Range<usize>,
+    bounds: impl Fn(usize, &ResolvedConstraint<'_>) -> ColumnBounds<'a>,
+) -> Vec<Range<usize>> {
+    let num_intervals = key
+        .iter()
+        .map(|part| part.target.num_intervals())
+        .max()
+        .unwrap_or(1);
+    let mut ranges: Vec<Range<usize>> = Vec::new();
+    let mut start = positions.start;
+    // The intervals are sorted. Hence, the positions of an interval do not start before those of
+    // the previous one.
+    for interval in 0..num_intervals {
+        start = search(start, positions.end, |i| {
+            compare_key(key, interval, Side::Lower, |part| bounds(i, part).upper())
+                == Ordering::Less
+        });
+        if start == positions.end {
+            break;
+        }
+        let end = search(start, positions.end, |i| {
+            compare_key(key, interval, Side::Upper, |part| bounds(i, part).lower())
+                != Ordering::Greater
+        });
+        if start < end {
+            match ranges.last_mut() {
+                Some(last) if last.end >= start => last.end = last.end.max(end),
+                _ => ranges.push(start..end),
+            }
+        }
+    }
+    ranges
+}
+
 /// The pruning of a single file.
 pub(crate) struct FilePruning<'a> {
     meta: &'a ParquetMetaData,
@@ -677,46 +1010,47 @@ impl FilePruning<'_> {
 
     /// Skips the row groups that cannot contain matching rows. Returns the (sorted) row groups in
     /// which all rows match the constraints.
+    #[expect(clippy::single_range_in_vec_init)]
     pub(crate) fn prune_row_groups(
         &self,
         access_plan: &mut ParquetAccessPlan,
     ) -> Vec<usize> {
         let row_groups = self.meta.row_groups();
         let n = row_groups.len();
-        let (first, end) = if self.key.is_empty() {
-            (0, n)
+        let ranges = if self.key.is_empty() {
+            vec![0..n]
         } else {
-            let bounds = |rg: usize, part: &ResolvedConstraint<'_>| {
+            search_ranges(&self.key, 0..n, |rg, part| {
                 ColumnBounds::of_chunk(&row_groups[rg], part.parquet_idx, part.kind)
-            };
-            let first = search(0, n, |rg| {
-                compare_key(&self.key, |part| bounds(rg, part).upper()) == Ordering::Less
-            });
-            let end = search(first, n, |rg| {
-                compare_key(&self.key, |part| bounds(rg, part).lower())
-                    != Ordering::Greater
-            });
-            (first, end)
+            })
         };
-        for rg in (0..first).chain(end..n) {
-            access_plan.skip(rg);
-        }
 
         let mut fully_matched = Vec::new();
-        for (rg, row_group) in row_groups.iter().enumerate().take(end).skip(first) {
-            let mut all_match = true;
-            for c in &self.constraints {
-                let bounds = ColumnBounds::of_chunk(row_group, c.parquet_idx, c.kind);
-                if !bounds.may_contain(&c.target) {
-                    access_plan.skip(rg);
-                    all_match = false;
-                    break;
+        let mut next = 0;
+        for range in ranges {
+            for rg in next..range.start {
+                access_plan.skip(rg);
+            }
+            next = range.end;
+            for rg in range {
+                let row_group = &row_groups[rg];
+                let mut all_match = true;
+                for c in &self.constraints {
+                    let bounds = ColumnBounds::of_chunk(row_group, c.parquet_idx, c.kind);
+                    if !bounds.may_contain(&c.target) {
+                        access_plan.skip(rg);
+                        all_match = false;
+                        break;
+                    }
+                    all_match &= bounds.all_match(&c.target);
                 }
-                all_match &= bounds.all_match(&c.target);
+                if all_match {
+                    fully_matched.push(rg);
+                }
             }
-            if all_match {
-                fully_matched.push(rg);
-            }
+        }
+        for rg in next..n {
+            access_plan.skip(rg);
         }
         fully_matched
     }
@@ -769,32 +1103,23 @@ impl FilePruning<'_> {
                     .count();
             let page_key = &self.key[active_key_start..active_key_end];
 
-            // The rows of the sort order prefix.
-            let (start, end) = if page_key.is_empty() {
-                (0, num_rows)
-            } else {
-                // Narrow directly on the leading active key column's pages in O(log(num_pages)).
-                let (row_lo, row_hi) = pages.page_binary_search(&page_key[0], num_rows);
-                if page_key.len() == 1 || row_lo >= row_hi {
-                    (row_lo, row_hi)
-                } else {
-                    let start = search(row_lo, row_hi, |row| {
-                        compare_key(page_key, |part| pages.bounds(part, row).upper())
-                            == Ordering::Less
-                    });
-                    let end = search(start, row_hi, |row| {
-                        compare_key(page_key, |part| pages.bounds(part, row).lower())
-                            != Ordering::Greater
-                    });
-                    (start, end)
+            // The rows of the sort order prefix. The leading key column is searched directly on
+            // its pages in O(log(num_pages)).
+            let mut ranges = match page_key {
+                [] => vec![0..num_rows],
+                [part] => pages.search_pages(part, num_rows),
+                [first, ..] => {
+                    let ranges = pages.search_pages(first, num_rows);
+                    match (ranges.first(), ranges.last()) {
+                        (Some(first), Some(last)) => {
+                            search_ranges(page_key, first.start..last.end, |row, part| {
+                                pages.bounds(part, row)
+                            })
+                        }
+                        _ => Vec::new(),
+                    }
                 }
             };
-            if start >= end {
-                access_plan.skip(rg);
-                continue;
-            }
-
-            let mut ranges = vec![start..end];
 
             // The pages of each constrained column that may match (skipping columns already
             // guaranteed to match every row in this row group).
@@ -846,46 +1171,38 @@ impl<'a> PageLookup<'a> {
             .is_some_and(|o| !o.page_locations().is_empty())
     }
 
-    /// Binary searches the pages of a single sorted column `c` directly in `O(log(num_pages))`
-    /// and returns the resulting `[row_start, row_end)` row range.
-    fn page_binary_search(
+    /// Binary searches the pages of a single sorted column `c` and returns the row ranges of the
+    /// pages that may match.
+    #[expect(clippy::single_range_in_vec_init)]
+    fn search_pages(
         &self,
         c: &ResolvedConstraint<'_>,
         num_rows: usize,
-    ) -> (usize, usize) {
+    ) -> Vec<Range<usize>> {
         let (Some(index), Some(offsets)) = (
             self.column_index.get(c.parquet_idx),
             self.offset_index.get(c.parquet_idx),
         ) else {
-            return (0, num_rows);
+            return vec![0..num_rows];
         };
         let locations = offsets.page_locations();
         let num_pages = locations.len();
         if num_pages == 0 {
-            return (0, num_rows);
+            return vec![0..num_rows];
         }
-        let first_page = search(0, num_pages, |page| {
-            ColumnBounds::of_page(index, page, c.kind)
-                .upper()
-                .cmp(&c.target)
-                == Ordering::Less
-        });
-        let end_page = search(first_page, num_pages, |page| {
-            ColumnBounds::of_page(index, page, c.kind)
-                .lower()
-                .cmp(&c.target)
-                != Ordering::Greater
-        });
-        if first_page >= end_page {
-            return (0, 0);
-        }
-        let row_lo = usize::try_from(locations[first_page].first_row_index).unwrap_or(0);
-        let row_hi = if end_page < num_pages {
-            usize::try_from(locations[end_page].first_row_index).unwrap_or(num_rows)
-        } else {
-            num_rows
+        let page_start = |page: usize| {
+            if page < num_pages {
+                usize::try_from(locations[page].first_row_index).unwrap_or(num_rows)
+            } else {
+                num_rows
+            }
         };
-        (row_lo, row_hi)
+        search_ranges(std::slice::from_ref(c), 0..num_pages, |page, part| {
+            ColumnBounds::of_page(index, page, part.kind)
+        })
+        .into_iter()
+        .map(|pages| page_start(pages.start)..page_start(pages.end))
+        .collect()
     }
 
     /// The bounds of the page of the constrained column that contains `row`.
@@ -1012,8 +1329,8 @@ mod tests {
         };
         assert!(matches!(with_nulls.lower(), Bound::Null));
         assert!(with_nulls.may_contain(&Target::Null));
-        assert!(with_nulls.may_contain(&Target::Value(Value::Bytes(b"c"))));
-        assert!(!with_nulls.may_contain(&Target::Value(Value::Bytes(b"e"))));
+        assert!(with_nulls.may_contain(&Target::In(vec![Value::Bytes(b"c")])));
+        assert!(!with_nulls.may_contain(&Target::In(vec![Value::Bytes(b"e")])));
         assert!(!with_nulls.all_match(&Target::Null));
 
         let all_null = ColumnBounds {
@@ -1025,13 +1342,13 @@ mod tests {
         };
         assert!(matches!(all_null.upper(), Bound::Null));
         assert!(all_null.all_match(&Target::Null));
-        assert!(!all_null.may_contain(&Target::Value(Value::Bytes(b"a"))));
+        assert!(!all_null.may_contain(&Target::In(vec![Value::Bytes(b"a")])));
 
         let unknown = ColumnBounds::UNKNOWN;
         assert!(matches!(unknown.lower(), Bound::Null));
         assert!(matches!(unknown.upper(), Bound::Max));
         assert!(unknown.may_contain(&Target::Null));
-        assert!(unknown.may_contain(&Target::Value(Value::Int(1))));
+        assert!(unknown.may_contain(&Target::In(vec![Value::Int(1)])));
     }
 
     /*
@@ -1276,6 +1593,127 @@ mod tests {
     }
 
     #[test]
+    fn in_lists_search_each_value() {
+        let (schema, meta) = create_test_file(true);
+        let default_graph = || col("graph").is_null();
+
+        // s1 is in RG 0 Page 0 (rows 0..2), s5 in RG 2 Page 0 (rows 8..10). RG 1 is skipped.
+        let filter = default_graph()
+            .and(col("subject").in_list(vec![lit("s5"), lit("s1")], false));
+        let (plan, _) = prune(&filter, &schema, &meta);
+        assert_eq!(selected_rows(&meta, &plan), vec![0, 1, 8, 9]);
+        assert!(matches!(plan.inner()[1], RowGroupAccess::Skip));
+
+        // A disjunction of equalities is an IN list. s4 does not exist.
+        let filter = default_graph().and(
+            col("subject")
+                .eq(lit("s4"))
+                .or(col("subject").eq(lit("s2")))
+                .or(col("subject").eq(lit("s1"))),
+        );
+        let (plan, _) = prune(&filter, &schema, &meta);
+        assert_eq!(selected_rows(&meta, &plan), vec![0, 1, 2, 3]);
+
+        // The IN list is part of the prefix: subject IN (s1, s3) AND predicate = p1 binary
+        // searches (s1, p1) and (s3, p1). The latter only matches row 3 (RG 0 Page 1).
+        let filter = default_graph()
+            .and(col("subject").in_list(vec![lit("s1"), lit("s3")], false))
+            .and(col("predicate").eq(lit("p1")));
+        let simple = SimpleFilter::try_new(&filter, &schema).unwrap();
+        assert_eq!(simple.for_file(&schema, &meta).unwrap().key.len(), 3);
+        let (plan, _) = prune(&filter, &schema, &meta);
+        assert_eq!(selected_rows(&meta, &plan), vec![0, 1, 2, 3]);
+
+        // IN lists on named graphs.
+        let filter = col("graph").in_list(vec![lit("g1"), lit("g2")], false);
+        let (plan, fully_matched) = prune(&filter, &schema, &meta);
+        assert_eq!(selected_rows(&meta, &plan), vec![10, 11]);
+        assert!(fully_matched.is_empty());
+    }
+
+    #[test]
+    fn ranges_end_the_prefix() {
+        let (schema, meta) = create_test_file(true);
+        let default_graph = || col("graph").is_null();
+
+        // s3 is excluded: RG 0 Page 1 ends with s3 and RG 1 only contains s3.
+        let filter = default_graph()
+            .and(col("subject").gt(lit("s3")))
+            .and(col("subject").lt_eq(lit("s5")));
+        let simple = SimpleFilter::try_new(&filter, &schema).unwrap();
+        assert!(!simple.has_residual());
+        let (plan, _) = prune(&filter, &schema, &meta);
+        assert_eq!(selected_rows(&meta, &plan), vec![8, 9]);
+
+        // Without an upper bound, the named graph rows are excluded by `graph IS NULL`.
+        let filter = default_graph().and(lit("s3").lt(col("subject")));
+        let (plan, _) = prune(&filter, &schema, &meta);
+        assert_eq!(selected_rows(&meta, &plan), vec![8, 9]);
+
+        // A range after the prefix: s3 with object >= 40 is in RG 1 Page 1 only.
+        let filter = default_graph()
+            .and(col("subject").eq(lit("s3")))
+            .and(col("object").gt_eq(lit(40i64)));
+        let (plan, _) = prune(&filter, &schema, &meta);
+        assert_eq!(selected_rows(&meta, &plan), vec![6, 7]);
+
+        // A range never matches null.
+        let filter = col("graph").gt_eq(lit("a"));
+        let (plan, _) = prune(&filter, &schema, &meta);
+        assert_eq!(selected_rows(&meta, &plan), vec![10, 11]);
+
+        // An empty range.
+        let filter = default_graph()
+            .and(col("subject").gt(lit("s1")))
+            .and(col("subject").lt(lit("s2")));
+        let (plan, _) = prune(&filter, &schema, &meta);
+        assert_eq!(selected_rows(&meta, &plan), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn combines_constraints_on_the_same_column() {
+        let schema = Schema::new(vec![
+            Field::new("subject", DataType::Utf8, false),
+            Field::new("object", DataType::Utf8, false),
+        ]);
+        let filter = col("subject")
+            .in_list(vec![lit("a"), lit("b"), lit("c")], false)
+            .and(col("subject").eq(lit("b")).or(col("subject").eq(lit("d"))));
+        let simple = SimpleFilter::try_new(&filter, &schema).unwrap();
+        assert!(!simple.has_residual());
+        assert_eq!(
+            simple.constraints[0].constraint,
+            Constraint::In(vec![ScalarValue::from("b")])
+        );
+
+        // Two lower bounds are not combined.
+        let filter = col("subject").gt(lit("a")).and(col("subject").gt(lit("b")));
+        assert!(
+            SimpleFilter::try_new(&filter, &schema)
+                .unwrap()
+                .has_residual()
+        );
+
+        // Disjunctions over different columns, negated IN lists, and IN lists of only nulls are
+        // not simple.
+        let filter = col("subject").eq(lit("a")).or(col("object").eq(lit("b")));
+        assert!(SimpleFilter::try_new(&filter, &schema).is_none());
+        let filter = col("subject").in_list(vec![lit("a")], true);
+        assert!(SimpleFilter::try_new(&filter, &schema).is_none());
+        let filter = col("subject").in_list(vec![lit(ScalarValue::Utf8(None))], false);
+        assert!(SimpleFilter::try_new(&filter, &schema).is_none());
+    }
+
+    #[test]
+    fn casts_only_lossless_literals() {
+        let schema = Schema::new(vec![Field::new("object", DataType::Int32, false)]);
+        let filter = col("object").eq(lit(1i64));
+        assert!(SimpleFilter::try_new(&filter, &schema).is_some());
+        let filter = col("object").eq(lit(1.5f64));
+        assert!(SimpleFilter::try_new(&filter, &schema).is_none());
+    }
+
+    #[test]
     fn file_constant_null_graph_is_part_of_prefix() {
         // When graph is constant NULL across the entire file,
         // a query on subject automatically includes graph = NULL in prefix.
@@ -1452,8 +1890,8 @@ mod tests {
         let simple = SimpleFilter::try_new(&filter, &schema).unwrap();
         let pruning = simple.for_file(&schema, &meta).unwrap();
         assert_eq!(pruning.key.len(), 3);
-        assert_eq!(pruning.key[0].target, Target::Value(Value::Bytes(b"g1")));
-        assert_eq!(pruning.key[1].target, Target::Value(Value::Bytes(b"p1")));
-        assert_eq!(pruning.key[2].target, Target::Value(Value::Bytes(b"o2")));
+        assert_eq!(pruning.key[0].target, Target::In(vec![Value::Bytes(b"g1")]));
+        assert_eq!(pruning.key[1].target, Target::In(vec![Value::Bytes(b"p1")]));
+        assert_eq!(pruning.key[2].target, Target::In(vec![Value::Bytes(b"o2")]));
     }
 }

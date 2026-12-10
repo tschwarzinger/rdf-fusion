@@ -494,16 +494,13 @@ fn dynamic_filters(scan: &DataSourceExec) -> Vec<Arc<dyn PhysicalExpr>> {
 
 /// Returns the filter that restricts `column` to the `values` of a lookup.
 ///
-/// The filter is a disjunction of equalities instead of an IN list, as DataFusion only prunes row
-/// groups and pages with IN lists of up to 20 values (see `MAX_IN_LIST_SIZE`). Without pruning,
-/// the alternative scan's estimate would cover the whole range of the values. The cheap bound
-/// (step 2) keeps the number of values small.
+/// The eager pruning of the alternative scan supports `IN` lists of any size (see
+/// `sorted_pruning`), unlike DataFusion's pruning (see `MAX_IN_LIST_SIZE`).
 fn lookup_filter(column: &str, values: Vec<ScalarValue>) -> Expr {
-    values
-        .into_iter()
-        .map(|value| col(column).eq(lit(value)))
-        .reduce(Expr::or)
-        .unwrap_or_else(|| lit(false))
+    if values.is_empty() {
+        return lit(false);
+    }
+    col(column).in_list(values.into_iter().map(lit).collect(), false)
 }
 
 /// Returns the estimated number of rows of the `plan`, if known.
@@ -735,15 +732,11 @@ fn count_rows_and_pages(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sorted_pruning::SimpleFilter;
     use datafusion::arrow::array::{ArrayRef, StringArray, StructArray};
     use datafusion::arrow::datatypes::{DataType, Field, Fields, Schema};
-    use datafusion::common::DFSchema;
     use datafusion::config::ConfigOptions;
-    use datafusion::datasource::physical_plan::parquet::PagePruningAccessPlanFilter;
     use datafusion::functions::core::r#struct as struct_func;
-    use datafusion::logical_expr::execution_props::ExecutionProps;
-    use datafusion::logical_expr::physical_planning_context::PhysicalPlanningContext;
-    use datafusion::physical_expr::create_physical_expr;
     use datafusion::physical_expr::expressions::{col, lit};
 
     fn schema() -> Schema {
@@ -773,39 +766,15 @@ mod tests {
         }
     }
 
-    /// Returns the number of predicates that DataFusion's page pruning uses from `filter`.
-    fn page_pruning_predicates(filter: &Expr) -> usize {
-        let schema = Arc::new(schema());
-        let df_schema = DFSchema::try_from(schema.as_ref().clone()).unwrap();
-        let expr = create_physical_expr(
-            filter,
-            &df_schema,
-            &ExecutionProps::new(),
-            &PhysicalPlanningContext::default(),
-        )
-        .unwrap();
-        PagePruningAccessPlanFilter::new(&expr, schema).filter_number()
-    }
-
     #[test]
-    fn lookup_filter_prunes_pages_for_many_values() {
+    fn lookup_filter_is_a_simple_filter_for_many_values() {
         let values = (0..40)
             .map(|i| ScalarValue::from(format!("v{i:02}")))
             .collect::<Vec<_>>();
-        // An IN list with more than 20 values is not used for pruning.
-        let in_list = datafusion::logical_expr::col("subject").in_list(
-            values
-                .iter()
-                .cloned()
-                .map(datafusion::logical_expr::lit)
-                .collect(),
-            false,
-        );
-        assert_eq!(page_pruning_predicates(&in_list), 0);
-        assert_eq!(
-            page_pruning_predicates(&lookup_filter("subject", values)),
-            1
-        );
+        let filter = SimpleFilter::try_new(&lookup_filter("subject", values), &schema())
+            .expect("simple filter");
+        assert!(!filter.has_residual());
+        assert_eq!(filter.literal_guarantees()[0].1.len(), 40);
     }
 
     #[test]
