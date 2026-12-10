@@ -98,6 +98,7 @@ pub struct ParquetQuadScanBuilder<'a> {
     block_cache: Option<Arc<BlockCache>>,
     pushdown_projection: PushdownProjection,
     eager_pruning: bool,
+    key_refinement: bool,
     split_file_groups: Option<usize>,
     additional_filter: Option<Expr>,
     quad_table_switch: Option<QuadTableSwitch>,
@@ -119,6 +120,7 @@ impl<'a> ParquetQuadScanBuilder<'a> {
             block_cache: None,
             pushdown_projection: PushdownProjection::No,
             eager_pruning: false,
+            key_refinement: true,
             split_file_groups: None,
             additional_filter: None,
             quad_table_switch: None,
@@ -144,6 +146,15 @@ impl<'a> ParquetQuadScanBuilder<'a> {
     /// query planner.
     pub fn with_eager_pruning(mut self, eager_pruning: bool) -> Self {
         self.eager_pruning = eager_pruning;
+        self
+    }
+
+    /// Defines whether eager pruning selects exactly the rows that match the sort order prefix of
+    /// natively sorted files (enabled by default). This decodes the key columns of the pages at
+    /// the borders of the matching rows (see [`refine_key`]). Without it, eager pruning only uses
+    /// the metadata of the files (e.g., the page index) and reads no pages.
+    pub fn with_key_refinement(mut self, key_refinement: bool) -> Self {
+        self.key_refinement = key_refinement;
         self
     }
 
@@ -558,6 +569,7 @@ impl<'a> ParquetQuadScanBuilder<'a> {
             reader_factory,
             filters,
             schema,
+            key_refinement: self.key_refinement,
             metrics_set,
             metrics,
         };
@@ -736,6 +748,8 @@ struct FilePruningContext<'a> {
     reader_factory: &'a BlockCachedReaderFactory,
     filters: &'a PruningFilters,
     schema: &'a Schema,
+    /// See [`ParquetQuadScanBuilder::with_key_refinement`].
+    key_refinement: bool,
     metrics_set: ExecutionPlanMetricsSet,
     metrics: ParquetFileMetrics,
 }
@@ -919,7 +933,7 @@ async fn prune_pages_phase<'a>(
     };
 
     let proven = match &row_groups.simple_pruning {
-        Some(pruning) => {
+        Some(pruning) if ctx.key_refinement => {
             refine_key(
                 ctx,
                 metadata_size_hint,
@@ -931,7 +945,7 @@ async fn prune_pages_phase<'a>(
             )
             .await?
         }
-        None => HashSet::new(),
+        _ => HashSet::new(),
     };
 
     if access_plan.row_group_indexes().is_empty() {

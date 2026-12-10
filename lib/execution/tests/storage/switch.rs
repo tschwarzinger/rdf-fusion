@@ -337,7 +337,7 @@ pub(super) fn test_quads() -> Vec<Quad> {
             GraphName::DefaultGraph,
         ));
     }
-    for num_authors in [3, 10, 40, 100] {
+    for num_authors in [3, 10, 40] {
         for i in 0..num_authors {
             // Spread the authors across the subjects. Two consecutive authors share a name.
             let author =
@@ -348,6 +348,16 @@ pub(super) fn test_quads() -> Vec<Quad> {
                 &format!("http://example.org/author{author:05}"),
             ));
         }
+    }
+    // The authors of `pub100` are spread evenly across all authors. Hence, looking them up reads
+    // a different page for each author.
+    for i in 0..100 {
+        let author = i * (NUM_AUTHORS / 100);
+        quads.push(quad(
+            "http://example.org/pub100",
+            "http://example.org/authoredBy",
+            &format!("http://example.org/author{author:05}"),
+        ));
     }
     quads
 }

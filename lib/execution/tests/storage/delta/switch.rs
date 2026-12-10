@@ -26,7 +26,7 @@ async fn test_switch_selective_join_switches_probe_scan() {
       HashJoinExec (CollectLeft, on=[author])
     scans:
       [ex:pub3 ex:authoredBy ?author] (no dynamic filter) -> none
-      [?author ex:name ?name] (filter: subject IN) -> [switched to Native(GSPO) for 3 values of subject, estimated_rows=3 instead of 20000]
+      [?author ex:name ?name] (filter: subject IN) -> [switched to Native(GSPO) for 3 values of subject, reading 3 instead of 197 pages, estimated_rows=3]
     ");
     // The scanned bytes are not compared, as the Delta storage caches the data across queries.
     run.assert_decoded_fewer_rows_by(4);

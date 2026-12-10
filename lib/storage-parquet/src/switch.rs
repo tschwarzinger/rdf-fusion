@@ -5,9 +5,11 @@ use async_trait::async_trait;
 use datafusion::common::tree_node::{TreeNode, TreeNodeRecursion};
 use datafusion::common::{ScalarValue, internal_datafusion_err};
 use datafusion::datasource::physical_plan::FileScanConfig;
+use datafusion::datasource::physical_plan::parquet::{ParquetAccessPlan, RowGroupAccess};
 use datafusion::datasource::source::DataSourceExec;
 use datafusion::execution::{SessionState, SessionStateBuilder, TaskContext};
 use datafusion::logical_expr::{Expr, Operator, col, lit};
+use datafusion::parquet::arrow::arrow_reader::RowSelection;
 use datafusion::parquet::arrow::parquet_column;
 use datafusion::parquet::file::metadata::{PageIndexPolicy, ParquetMetaData};
 use datafusion::physical_expr::ScalarFunctionExpr;
@@ -24,11 +26,12 @@ use rdf_fusion_storage::quad_tables::is_component_bound;
 use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::fmt::{Debug, Display, Formatter};
+use std::ops::Range;
 use std::sync::Arc;
 use tokio::sync::OnceCell;
 use tracing::debug;
 
-/// The factor by which the alternative scan must read fewer rows than the planned scan.
+/// The factor by which the alternative scan must read fewer pages than the planned scan.
 ///
 /// The factor accounts for the inaccuracy of the estimates and for the cost of planning the
 /// alternative scan at execution time.
@@ -45,6 +48,10 @@ pub trait SwitchableQuadTables: Debug + Send + Sync {
     /// Builds the scan of the `pattern` from the quad table at `idx`, applying the `filter` in
     /// addition to the filters of the pattern. The files are split into (at most)
     /// `num_partitions` groups. The scan must not switch itself.
+    ///
+    /// The scan must be pruned eagerly. If `key_refinement` is false, the pruning must not read
+    /// any pages (see `ParquetQuadScanBuilder::with_key_refinement`).
+    #[expect(clippy::too_many_arguments)]
     async fn build_scan(
         &self,
         idx: usize,
@@ -53,6 +60,7 @@ pub trait SwitchableQuadTables: Debug + Send + Sync {
         state: &SessionState,
         filter: Expr,
         num_partitions: usize,
+        key_refinement: bool,
     ) -> DFResult<Arc<dyn ExecutionPlan>>;
 }
 
@@ -68,15 +76,20 @@ pub trait SwitchableQuadTables: Debug + Send + Sync {
 ///    `column IN (v1, ..., vk)` for a column that is not bound in the pattern, and another quad
 ///    table sorts this column right after the bound columns, this quad table can look up the `k`
 ///    values (see `Self::lookup_table`).
-/// 2. **Check a cheap bound.** A lookup reads about `k` times the rows per page of the planned
-///    files. If this is not `SWITCH_FACTOR` times fewer than the planned scan's estimated rows,
-///    the scan keeps the planned quad table without loading any metadata of the other quad table.
-/// 3. **Plan the alternative scan.** The alternative scan is planned with eager pruning, using the
-///    IN list as an additional filter. This loads the metadata of the other quad table and yields
-///    an accurate estimate. The bound of step 2 may be too low, for example, if a value has more
-///    rows than fit into a page.
-/// 4. **Compare.** The scan switches if the alternative scan's estimated rows are `SWITCH_FACTOR`
-///    times fewer than the planned scan's.
+/// 2. **Count the planned pages.** The planned scan reads the pages of the lookup column that
+///    overlap the rows selected by its eager pruning. If these are fewer than `SWITCH_FACTOR`,
+///    no lookup can read clearly fewer pages, and the scan keeps the planned quad table without
+///    loading any metadata of the other quad table.
+/// 3. **Count the alternative pages.** The alternative scan is planned with eager pruning, using
+///    the IN list as an additional filter, but without decoding any pages (see
+///    `ParquetQuadScanBuilder::with_key_refinement`). Its pruning binary searches the values in
+///    the page index of the other quad table. Values that share a page count the page only once.
+/// 4. **Compare.** The scan switches if the alternative scan reads `SWITCH_FACTOR` times fewer
+///    pages than the planned scan. Only then is the alternative scan planned again, selecting
+///    exactly the matching rows.
+///
+/// Pages are compared instead of rows, as both scans decode entire pages. A lookup that selects a
+/// single row of a page still decodes the page.
 ///
 /// # Equivalence
 ///
@@ -218,59 +231,53 @@ impl QuadTableSwitch {
         context: &TaskContext,
         lookup: Lookup,
     ) -> DFResult<SwitchDecision> {
-        let inner = planned.inner_scan();
         let num_values = lookup.values.len();
         let column = lookup.component.column_name();
-        let Some(planned_rows) = estimated_rows(inner.as_ref())? else {
-            return Ok(SwitchDecision::kept("the planned scan has no row estimate"));
-        };
-
-        // Step 2: Check a cheap bound.
         let state = session_state(context);
-        let rows_per_page = rows_per_page(&state, inner, column).await?;
-        if num_values
-            .saturating_mul(rows_per_page)
-            .saturating_mul(SWITCH_FACTOR)
-            > planned_rows
-        {
+
+        // Step 2: Count the planned pages.
+        let planned_pages = count_pages(&state, planned.inner_scan(), column).await?;
+        if planned_pages < SWITCH_FACTOR {
             return Ok(SwitchDecision::kept(format!(
-                "{num_values} values x {rows_per_page} rows per page are not clearly fewer \
-                 than {planned_rows} rows"
+                "the planned scan reads only {planned_pages} pages"
             )));
         }
 
-        // Step 3: Plan the alternative scan.
-        let num_partitions = planned.properties().output_partitioning().partition_count();
+        // Step 3: Count the alternative pages.
         let filter = lookup_filter(column, lookup.values);
-        let alternative = self
-            .quad_tables
-            .build_scan(
-                lookup.table,
-                planned.quad_pattern(),
-                self.projection.clone(),
-                &state,
-                filter,
-                num_partitions,
-            )
-            .await?;
-        // If the filter cannot be pushed into the scan, the scan is wrapped (e.g., in a FilterExec).
-        let Some(alternative) = alternative.downcast_ref::<ParquetQuadScanExec>() else {
+        let Some(estimate) = self
+            .plan_alternative(planned, &state, lookup.table, filter.clone(), false)
+            .await?
+        else {
             return Ok(SwitchDecision::kept(
                 "the alternative scan cannot push down the pattern",
             ));
         };
-        let alternative = Arc::new(alternative.clone());
-        if alternative.schema() != planned.schema()
-            || alternative
-                .properties()
-                .output_partitioning()
-                .partition_count()
-                > num_partitions
-        {
-            return Err(internal_datafusion_err!(
-                "The alternative scan has a different schema or more partitions"
-            ));
+        let pages = count_pages(&state, estimate.inner_scan(), column).await?;
+
+        // Step 4: Compare.
+        // Only natively sorted quad tables support lookups (see `lookup_table`).
+        let table = self.quad_tables.native_sort_orders()[lookup.table]
+            .clone()
+            .map(|components| RdfSortOrder::NativeOrder(components).to_string())
+            .unwrap_or_default();
+        if pages.saturating_mul(SWITCH_FACTOR) > planned_pages {
+            return Ok(SwitchDecision::Kept {
+                reason: format!(
+                    "{table} reads {pages} pages for {num_values} values, which are not \
+                     clearly fewer than {planned_pages} pages"
+                ),
+                alternative: Some(estimate),
+            });
         }
+        let Some(alternative) = self
+            .plan_alternative(planned, &state, lookup.table, filter, true)
+            .await?
+        else {
+            return Ok(SwitchDecision::kept(
+                "the alternative scan cannot push down the pattern",
+            ));
+        };
         // Dynamic filters (e.g., from the hash join that provided the lookup) are not re-applied.
         // They never change the result of their parent operator, and the alternative scan already
         // uses the values of the lookup for eager pruning and as its row filter. Re-applying them
@@ -289,31 +296,57 @@ impl QuadTableSwitch {
                 "the alternative scan cannot push down the existing filters",
             ));
         };
-
-        // Step 4: Compare.
-        // Only natively sorted quad tables support lookups (see `lookup_table`).
-        let table = self.quad_tables.native_sort_orders()[lookup.table]
-            .clone()
-            .map(|components| RdfSortOrder::NativeOrder(components).to_string())
-            .unwrap_or_default();
         let estimated_rows = estimated_rows(alternative.as_ref())?.unwrap_or(usize::MAX);
-        if estimated_rows.saturating_mul(SWITCH_FACTOR) > planned_rows {
-            return Ok(SwitchDecision::Kept {
-                reason: format!(
-                    "{table} estimates {estimated_rows} rows for {num_values} values, \
-                     which are not clearly fewer than {planned_rows} rows"
-                ),
-                alternative: Some(alternative),
-            });
-        }
         Ok(SwitchDecision::Switched(SwitchedScan {
             table,
             column,
             num_values,
-            planned_rows,
+            planned_pages,
+            pages,
             estimated_rows,
             scan: alternative,
         }))
+    }
+
+    /// Plans the scan of the planned scan's pattern from the quad table at `table`, with the
+    /// `filter` of the lookup. Returns [`None`] if the filter cannot be pushed into the scan.
+    async fn plan_alternative(
+        &self,
+        planned: &ParquetQuadScanExec,
+        state: &SessionState,
+        table: usize,
+        filter: Expr,
+        key_refinement: bool,
+    ) -> DFResult<Option<Arc<ParquetQuadScanExec>>> {
+        let num_partitions = planned.properties().output_partitioning().partition_count();
+        let alternative = self
+            .quad_tables
+            .build_scan(
+                table,
+                planned.quad_pattern(),
+                self.projection.clone(),
+                state,
+                filter,
+                num_partitions,
+                key_refinement,
+            )
+            .await?;
+        // If the filter cannot be pushed into the scan, the scan is wrapped (e.g., in a FilterExec).
+        let Some(alternative) = alternative.downcast_ref::<ParquetQuadScanExec>() else {
+            return Ok(None);
+        };
+        if alternative.schema() != planned.schema()
+            || alternative
+                .properties()
+                .output_partitioning()
+                .partition_count()
+                > num_partitions
+        {
+            return Err(internal_datafusion_err!(
+                "The alternative scan has a different schema or more partitions"
+            ));
+        }
+        Ok(Some(Arc::new(alternative.clone())))
     }
 
     /// Returns the quad table that can look up values of the `component`, in addition to the bound
@@ -420,12 +453,14 @@ impl Display for SwitchDecision {
             SwitchDecision::Switched(switched) => {
                 write!(
                     f,
-                    "[switched to {} for {} values of {}, estimated_rows={} instead of {}]",
+                    "[switched to {} for {} values of {}, reading {} instead of {} pages, \
+                     estimated_rows={}]",
                     switched.table,
                     switched.num_values,
                     switched.column,
+                    switched.pages,
+                    switched.planned_pages,
                     switched.estimated_rows,
-                    switched.planned_rows,
                 )
             }
         }
@@ -443,7 +478,10 @@ pub struct SwitchedScan {
     /// The column that is looked up.
     column: &'static str,
     num_values: usize,
-    planned_rows: usize,
+    /// The pages of the lookup column that the planned scan reads.
+    planned_pages: usize,
+    /// The pages of the lookup column that the alternative scan reads.
+    pages: usize,
     estimated_rows: usize,
     /// The alternative scan.
     scan: Arc<ParquetQuadScanExec>,
@@ -677,12 +715,12 @@ fn component_of_column(column: &str) -> Option<QuadComponent> {
         .find(|component| component.column_name() == column)
 }
 
-/// Returns the average number of rows per page of the `column` in the files of the `scan`.
+/// Returns the number of pages of the `column` that the `scan` reads.
 ///
 /// The metadata of the files has been loaded while planning the scan, so it is usually served
-/// from the metadata cache. The pages are taken from the offset index. If a file has no (loaded)
-/// offset index, its row groups are used instead, which overestimates the rows per page.
-async fn rows_per_page(
+/// from the metadata cache. The rows of each file are restricted by the access plan of its eager
+/// pruning, if any.
+async fn count_pages(
     state: &SessionState,
     scan: &DataSourceExec,
     column: &str,
@@ -695,38 +733,94 @@ async fn rows_per_page(
     let fetcher = ParquetMetadataFetcher::new(state, store);
     let schema = Arc::clone(config.file_schema());
 
-    let (mut rows, mut pages) = (0usize, 0usize);
+    let mut pages = 0;
     for file in planned_files(scan) {
         let metadata = fetcher
-            .fetch(&file.object_meta, PageIndexPolicy::Skip)
+            .fetch(&file.object_meta, PageIndexPolicy::Optional)
             .await?;
-        let (file_rows, file_pages) = count_rows_and_pages(&metadata, &schema, column);
-        rows += file_rows;
-        pages += file_pages;
+        pages += count_file_pages(
+            &metadata,
+            &schema,
+            column,
+            file.extension::<ParquetAccessPlan>(),
+        );
     }
-    Ok(rows.div_ceil(pages.max(1)).max(1))
+    Ok(pages)
 }
 
-/// Returns the number of rows and pages of the `column` in a file. Without an offset index for the
-/// column, each row group counts as a single page.
-fn count_rows_and_pages(
+/// Returns the number of pages of the `column` in a file that contain rows selected by the
+/// `access_plan` (all rows if [`None`]). Without an offset index for the column, each row group
+/// with selected rows counts as a single page.
+#[expect(clippy::single_range_in_vec_init)]
+fn count_file_pages(
     metadata: &ParquetMetaData,
     schema: &datafusion::arrow::datatypes::Schema,
     column: &str,
-) -> (usize, usize) {
+    access_plan: Option<&ParquetAccessPlan>,
+) -> usize {
     let leaf = parquet_column(metadata.file_metadata().schema_descr(), schema, column)
         .map(|(idx, _)| idx);
-    let mut rows = 0;
     let mut pages = 0;
     for (rg_idx, row_group) in metadata.row_groups().iter().enumerate() {
-        rows += usize::try_from(row_group.num_rows()).unwrap_or(0);
-        let num_pages = leaf
+        let num_rows = usize::try_from(row_group.num_rows()).unwrap_or(0);
+        let selected = match access_plan.and_then(|plan| plan.inner().get(rg_idx)) {
+            None | Some(RowGroupAccess::Scan) => vec![0..num_rows],
+            Some(RowGroupAccess::Skip) => Vec::new(),
+            Some(RowGroupAccess::Selection(selection)) => selected_ranges(selection),
+        };
+        if selected.is_empty() {
+            continue;
+        }
+        let locations = leaf
             .and_then(|leaf| metadata.offset_index()?.get(rg_idx)?.get(leaf))
-            .map(|offset_index| offset_index.page_locations().len())
-            .filter(|num_pages| *num_pages > 0);
-        pages += num_pages.unwrap_or(1);
+            .map(|offset_index| offset_index.page_locations().as_slice())
+            .filter(|locations| !locations.is_empty());
+        pages += match locations {
+            Some(locations) => {
+                let first_rows = locations
+                    .iter()
+                    .map(|l| usize::try_from(l.first_row_index).unwrap_or(0))
+                    .collect::<Vec<_>>();
+                count_overlapping_pages(&first_rows, num_rows, &selected)
+            }
+            None => 1,
+        };
     }
-    (rows, pages)
+    pages
+}
+
+/// Returns the (sorted, non-empty) row ranges selected by the `selection`.
+fn selected_ranges(selection: &RowSelection) -> Vec<Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut row = 0;
+    for selector in selection.iter() {
+        if !selector.skip && selector.row_count > 0 {
+            ranges.push(row..row + selector.row_count);
+        }
+        row += selector.row_count;
+    }
+    ranges
+}
+
+/// Returns the number of pages that overlap with the (sorted, non-empty) `ranges`. The pages start
+/// at the rows `first_rows` (sorted), and the last page ends at `num_rows`.
+fn count_overlapping_pages(
+    first_rows: &[usize],
+    num_rows: usize,
+    ranges: &[Range<usize>],
+) -> usize {
+    let mut count = 0;
+    let mut range = 0;
+    for (page, &start) in first_rows.iter().enumerate() {
+        let end = first_rows.get(page + 1).copied().unwrap_or(num_rows);
+        while range < ranges.len() && ranges[range].end <= start {
+            range += 1;
+        }
+        if range < ranges.len() && ranges[range].start < end {
+            count += 1;
+        }
+    }
+    count
 }
 
 #[cfg(test)]
@@ -737,6 +831,7 @@ mod tests {
     use datafusion::arrow::datatypes::{DataType, Field, Fields, Schema};
     use datafusion::config::ConfigOptions;
     use datafusion::functions::core::r#struct as struct_func;
+    use datafusion::parquet::arrow::arrow_reader::RowSelector;
     use datafusion::physical_expr::expressions::{col, lit};
 
     fn schema() -> Schema {
@@ -764,6 +859,36 @@ mod tests {
             column: column.to_owned(),
             values: values.iter().map(|v| ScalarValue::from(*v)).collect(),
         }
+    }
+
+    #[test]
+    fn selected_ranges_skips_unselected_rows() {
+        let selection = RowSelection::from(vec![
+            RowSelector::skip(2),
+            RowSelector::select(3),
+            RowSelector::skip(1),
+            RowSelector::select(0),
+            RowSelector::select(4),
+        ]);
+        assert_eq!(selected_ranges(&selection), vec![2..5, 6..10]);
+    }
+
+    #[test]
+    #[expect(clippy::single_range_in_vec_init)]
+    fn counts_each_overlapping_page_once() {
+        // Pages: 0..10, 10..20, 20..30, 30..35.
+        let first_rows = [0, 10, 20, 30];
+        assert_eq!(count_overlapping_pages(&first_rows, 35, &[0..35]), 4);
+        // Two ranges in the same page.
+        assert_eq!(count_overlapping_pages(&first_rows, 35, &[1..2, 5..6]), 1);
+        // A range spanning two pages, and a range in the last page.
+        assert_eq!(
+            count_overlapping_pages(&first_rows, 35, &[9..11, 34..35]),
+            3
+        );
+        // Ranges at the page boundaries.
+        assert_eq!(count_overlapping_pages(&first_rows, 35, &[10..20]), 1);
+        assert_eq!(count_overlapping_pages(&first_rows, 35, &[]), 0);
     }
 
     #[test]
