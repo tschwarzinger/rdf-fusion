@@ -17,7 +17,7 @@ pub fn with_plain_term_encoding_from_string(
             builder.append_null();
         } else {
             let s = array.value(i);
-            let term = crate::string::parse_turtle_term(s)?;
+            let term = crate::string::parse_turtle_term_unchecked(s)?;
             builder.append_term(term.as_ref());
         }
     }
