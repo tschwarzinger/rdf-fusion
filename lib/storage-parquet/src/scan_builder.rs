@@ -8,7 +8,7 @@ use crate::scan::{BYTES_SCANNED_PLANNING, ParquetQuadScanExec};
 use crate::sorted_pruning::{FilePruning, KeyRefinement, SimpleFilter};
 use crate::switch::QuadTableSwitch;
 use datafusion::arrow::array::{ArrayRef, BooleanArray, RecordBatch, UInt64Array};
-use datafusion::arrow::compute::concat;
+use datafusion::arrow::compute::concat_batches;
 use datafusion::arrow::datatypes::Schema;
 use datafusion::common::ScalarValue;
 use datafusion::common::plan_datafusion_err;
@@ -21,7 +21,7 @@ use datafusion::datasource::listing::PartitionedFile;
 use datafusion::datasource::object_store::ObjectStoreUrl;
 use datafusion::datasource::physical_plan::parquet::{
     BloomFilterStatistics, PagePruningAccessPlanFilter, ParquetAccessPlan,
-    can_expr_be_pushed_down_with_schemas,
+    RowGroupAccess, can_expr_be_pushed_down_with_schemas,
 };
 use datafusion::datasource::physical_plan::{
     FileGroup, FileScanConfigBuilder, FileSource, ParquetFileMetrics,
@@ -37,9 +37,9 @@ use datafusion::logical_expr::expr::{BinaryExpr, InList};
 use datafusion::logical_expr::physical_planning_context::PhysicalPlanningContext;
 use datafusion::logical_expr::utils::{conjunction, split_conjunction_owned};
 use datafusion::logical_expr::{Expr, Operator, lit};
-use datafusion::parquet::arrow::arrow_reader::RowSelection;
 use datafusion::parquet::arrow::arrow_reader::statistics::StatisticsConverter;
 use datafusion::parquet::arrow::arrow_reader::{ArrowReaderMetadata, ArrowReaderOptions};
+use datafusion::parquet::arrow::arrow_reader::{RowSelection, RowSelector};
 use datafusion::parquet::arrow::async_reader::AsyncFileReader;
 use datafusion::parquet::arrow::{
     ParquetRecordBatchStreamBuilder, ProjectionMask, parquet_column,
@@ -98,7 +98,6 @@ pub struct ParquetQuadScanBuilder<'a> {
     block_cache: Option<Arc<BlockCache>>,
     pushdown_projection: PushdownProjection,
     eager_pruning: bool,
-    key_refinement: bool,
     split_file_groups: Option<usize>,
     additional_filter: Option<Expr>,
     quad_table_switch: Option<QuadTableSwitch>,
@@ -120,7 +119,6 @@ impl<'a> ParquetQuadScanBuilder<'a> {
             block_cache: None,
             pushdown_projection: PushdownProjection::No,
             eager_pruning: false,
-            key_refinement: true,
             split_file_groups: None,
             additional_filter: None,
             quad_table_switch: None,
@@ -146,15 +144,6 @@ impl<'a> ParquetQuadScanBuilder<'a> {
     /// query planner.
     pub fn with_eager_pruning(mut self, eager_pruning: bool) -> Self {
         self.eager_pruning = eager_pruning;
-        self
-    }
-
-    /// Defines whether eager pruning selects exactly the rows that match the sort order prefix of
-    /// natively sorted files (enabled by default). This decodes the key columns of the pages at
-    /// the borders of the matching rows. Without it, eager pruning only uses the metadata of the
-    /// files (e.g., the page index) and reads no pages.
-    pub fn with_key_refinement(mut self, key_refinement: bool) -> Self {
-        self.key_refinement = key_refinement;
         self
     }
 
@@ -569,7 +558,6 @@ impl<'a> ParquetQuadScanBuilder<'a> {
             reader_factory,
             filters,
             schema,
-            key_refinement: self.key_refinement,
             metrics_set,
             metrics,
         };
@@ -748,8 +736,6 @@ struct FilePruningContext<'a> {
     reader_factory: &'a BlockCachedReaderFactory,
     filters: &'a PruningFilters,
     schema: &'a Schema,
-    /// See [`ParquetQuadScanBuilder::with_key_refinement`].
-    key_refinement: bool,
     metrics_set: ExecutionPlanMetricsSet,
     metrics: ParquetFileMetrics,
 }
@@ -933,7 +919,7 @@ async fn prune_pages_phase<'a>(
     };
 
     let proven = match &row_groups.simple_pruning {
-        Some(pruning) if ctx.key_refinement => {
+        Some(pruning) => {
             refine_key(
                 ctx,
                 metadata_size_hint,
@@ -971,13 +957,13 @@ async fn refine_key(
     else {
         return Ok(HashSet::new());
     };
+    let Some(decoded) =
+        decode_rows(ctx, metadata_size_hint, file, meta, &refinements).await?
+    else {
+        return Ok(HashSet::new());
+    };
     let mut selections = Vec::with_capacity(refinements.len());
-    for refinement in &refinements {
-        let Some(columns) =
-            decode_rows(ctx, metadata_size_hint, file, meta, refinement).await?
-        else {
-            return Ok(HashSet::new());
-        };
+    for (refinement, columns) in refinements.iter().zip(decoded) {
         let Some(rows) = refinement.exact_rows(&columns) else {
             return Ok(HashSet::new());
         };
@@ -991,7 +977,7 @@ async fn refine_key(
             rg,
             RowSelection::from_consecutive_ranges(rows.into_iter(), num_rows),
         );
-        if matches!(&access_plan.inner()[rg], datafusion::datasource::physical_plan::parquet::RowGroupAccess::Selection(selection) if selection.row_count() == 0)
+        if matches!(&access_plan.inner()[rg], RowGroupAccess::Selection(selection) if selection.row_count() == 0)
         {
             access_plan.skip(rg);
         }
@@ -999,24 +985,53 @@ async fn refine_key(
     Ok(pruning.provable_columns())
 }
 
-/// Decodes the [`KeyRefinement::rows`] of the [`KeyRefinement::columns`]. Returns [`None`] if a
-/// column is nested.
+/// Decodes the [`KeyRefinement::rows`] of the [`KeyRefinement::columns`] of all `refinements`
+/// (sorted by row group) of a file with a single reader. Returns the decoded columns of each
+/// refinement, or [`None`] if a column is nested.
 async fn decode_rows(
     ctx: &FilePruningContext<'_>,
     metadata_size_hint: Option<usize>,
     file: &PartitionedFile,
     meta: &Arc<ParquetMetaData>,
-    refinement: &KeyRefinement<'_, '_>,
-) -> DFResult<Option<Vec<ArrayRef>>> {
-    let schema_descr = meta.file_metadata().schema_descr();
-    let mut names = Vec::new();
-    for leaf in refinement.columns() {
-        let column = schema_descr.column(leaf);
-        let [name] = column.path().parts() else {
-            return Ok(None);
-        };
-        names.push(name.clone());
+    refinements: &[KeyRefinement<'_, '_>],
+) -> DFResult<Option<Vec<Vec<ArrayRef>>>> {
+    if refinements.is_empty() {
+        return Ok(Some(Vec::new()));
     }
+    let schema_descr = meta.file_metadata().schema_descr();
+    // The columns of all refinements. The decoded batches contain them in this (leaf) order.
+    let mut leaves = refinements
+        .iter()
+        .flat_map(KeyRefinement::columns)
+        .collect::<Vec<_>>();
+    leaves.sort_unstable();
+    leaves.dedup();
+    if leaves
+        .iter()
+        .any(|leaf| schema_descr.column(*leaf).path().parts().len() != 1)
+    {
+        return Ok(None);
+    }
+
+    // The rows of each refinement, in the order of the row groups. The selection of each row
+    // group covers all of its rows, such that the selection of the next row group starts at its
+    // first row.
+    let mut selectors = Vec::new();
+    let mut num_selected = Vec::with_capacity(refinements.len());
+    for refinement in refinements {
+        let selection = RowSelection::from_consecutive_ranges(
+            refinement.rows().iter().cloned(),
+            refinement.num_rows(),
+        );
+        let covered = selection.iter().map(|s| s.row_count).sum::<usize>();
+        selectors.extend(selection.iter().copied());
+        if covered < refinement.num_rows() {
+            selectors.push(RowSelector::skip(refinement.num_rows() - covered));
+        }
+        num_selected.push(refinement.rows().iter().map(ExactSizeIterator::len).sum());
+    }
+    let total = num_selected.iter().sum::<usize>();
+
     let reader: Box<dyn AsyncFileReader> = ctx.reader_factory.create_reader(
         0,
         file.clone(),
@@ -1027,28 +1042,37 @@ async fn decode_rows(
         ArrowReaderMetadata::try_new(Arc::clone(meta), ArrowReaderOptions::new())?;
     let batches: Vec<RecordBatch> =
         ParquetRecordBatchStreamBuilder::new_with_metadata(reader, reader_metadata)
-            .with_projection(ProjectionMask::leaves(schema_descr, refinement.columns()))
-            .with_row_groups(vec![refinement.row_group()])
-            .with_row_selection(RowSelection::from_consecutive_ranges(
-                refinement.rows().iter().cloned(),
-                refinement.num_rows(),
-            ))
+            .with_projection(ProjectionMask::leaves(schema_descr, leaves.iter().copied()))
+            .with_row_groups(refinements.iter().map(KeyRefinement::row_group).collect())
+            .with_row_selection(RowSelection::from(selectors))
+            .with_batch_size(total.max(1))
             .build()?
             .try_collect()
             .await?;
-    let mut columns = Vec::with_capacity(names.len());
-    for name in names {
-        let Some(arrays) = batches
-            .iter()
-            .map(|batch| batch.column_by_name(&name).map(Arc::clone))
-            .collect::<Option<Vec<_>>>()
-        else {
-            return Ok(None);
-        };
-        let arrays = arrays.iter().map(AsRef::as_ref).collect::<Vec<_>>();
-        columns.push(concat(&arrays)?);
+    let batch = match batches.as_slice() {
+        [] => return Ok(None),
+        [batch] => batch.clone(),
+        [first, ..] => concat_batches(&first.schema(), &batches)?,
+    };
+    if batch.num_rows() != total || batch.num_columns() != leaves.len() {
+        return Ok(None);
     }
-    Ok(Some(columns))
+
+    let mut result = Vec::with_capacity(refinements.len());
+    let mut offset = 0;
+    for (refinement, rows) in refinements.iter().zip(num_selected) {
+        let columns = refinement
+            .columns()
+            .iter()
+            .map(|leaf| {
+                let idx = leaves.binary_search(leaf).expect("all columns are decoded");
+                batch.column(idx).slice(offset, rows)
+            })
+            .collect();
+        result.push(columns);
+        offset += rows;
+    }
+    Ok(Some(result))
 }
 
 /// The filters used for eager pruning.

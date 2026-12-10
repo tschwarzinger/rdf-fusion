@@ -58,6 +58,7 @@ use datafusion::parquet::file::metadata::{ParquetMetaData, RowGroupMetaData};
 use datafusion::parquet::file::page_index::column_index::ColumnIndexMetaData;
 use datafusion::parquet::file::statistics::Statistics as ParquetStatistics;
 use rdf_fusion_common::RdfSortOrder;
+use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::ops::Range;
@@ -946,20 +947,20 @@ enum Side {
 }
 
 /// Compares the bounds of the key columns with an endpoint of the `interval`'th interval of the
-/// key, lexicographically.
+/// key, lexicographically. `bound` returns the bound of the key column at an index of `key`.
 fn compare_key<'a>(
     key: &[ResolvedConstraint<'_>],
     interval: usize,
     side: Side,
-    bound: impl Fn(&ResolvedConstraint<'_>) -> Bound<'a>,
+    bound: impl Fn(usize, &ResolvedConstraint<'_>) -> Bound<'a>,
 ) -> Ordering {
-    for part in key {
+    for (idx, part) in key.iter().enumerate() {
         let (lower, upper) = part.target.interval(interval);
         let endpoint = match side {
             Side::Lower => lower,
             Side::Upper => upper,
         };
-        match bound(part).cmp(&endpoint.bound) {
+        match bound(idx, part).cmp(&endpoint.bound) {
             Ordering::Equal if endpoint.inclusive => {}
             // The endpoint is excluded: a container that ends at the lower endpoint is before the
             // interval, and one that starts at the upper endpoint is after it.
@@ -1008,12 +1009,14 @@ fn search_intervals<'a>(
     // the previous one.
     for interval in 0..num_intervals {
         start = search(start, positions.end, |i| {
-            compare_key(key, interval, Side::Lower, |part| bounds(i, part).upper())
-                == Ordering::Less
+            compare_key(key, interval, Side::Lower, |_, part| {
+                bounds(i, part).upper()
+            }) == Ordering::Less
         });
         let end = search(start, positions.end, |i| {
-            compare_key(key, interval, Side::Upper, |part| bounds(i, part).lower())
-                != Ordering::Greater
+            compare_key(key, interval, Side::Upper, |_, part| {
+                bounds(i, part).lower()
+            }) != Ordering::Greater
         });
         intervals.push(start..end);
     }
@@ -1375,39 +1378,32 @@ impl KeyRefinement<'_, '_> {
         if columns.iter().any(|column| column.len() != offset) {
             return None;
         }
-        let position = |row: usize| {
+        let unsupported = Cell::new(false);
+        let bound = |row: usize, idx: usize| {
             let i = self.rows.partition_point(|range| range.end <= row);
-            offsets[i] + (row - self.rows[i].start)
-        };
-        let matches = |interval: usize, row: usize| -> Option<bool> {
-            let position = position(row);
-            for (part, column) in self.active.iter().zip(columns) {
-                let bound = value_at(column, part.kind, position)?
-                    .map_or(Bound::Null, Bound::Value);
-                let (lower, upper) = part.target.interval(interval);
-                if !(lower.admits_above(bound) && upper.admits_below(bound)) {
-                    return Some(false);
+            let position = offsets[i] + (row - self.rows[i].start);
+            match value_at(&columns[idx], self.active[idx].kind, position) {
+                Some(Some(value)) => Bound::Value(value),
+                Some(None) => Bound::Null,
+                None => {
+                    unsupported.set(true);
+                    Bound::Null
                 }
             }
-            Some(true)
         };
-        // The first (or last) row in `rows` that matches the interval. `Some(None)` if none.
-        let first_match =
-            |interval: usize, rows: Range<usize>| -> Option<Option<usize>> {
-                for row in rows {
-                    if matches(interval, row)? {
-                        return Some(Some(row));
-                    }
-                }
-                Some(None)
-            };
-        let last_match = |interval: usize, rows: Range<usize>| -> Option<Option<usize>> {
-            for row in rows.rev() {
-                if matches(interval, row)? {
-                    return Some(Some(row));
-                }
-            }
-            Some(None)
+        // The rows of a window that match the interval. The window is sorted by the key. Hence,
+        // the rows before the interval come first, followed by the matching rows and the rows
+        // after the interval.
+        let matching = |interval: usize, window: &Range<usize>| {
+            let start = search(window.start, window.end, |row| {
+                compare_key(self.active, interval, Side::Lower, |idx, _| bound(row, idx))
+                    == Ordering::Less
+            });
+            let end = search(start, window.end, |row| {
+                compare_key(self.active, interval, Side::Upper, |idx, _| bound(row, idx))
+                    != Ordering::Greater
+            });
+            start..end
         };
 
         let mut exact = Vec::new();
@@ -1419,30 +1415,34 @@ impl KeyRefinement<'_, '_> {
             }
             if start_window.end >= end_window.start {
                 // All rows of the interval are decoded.
-                let first = first_match(interval, range.clone())?;
-                let last = last_match(interval, range.clone())?;
-                if let (Some(first), Some(last)) = (first, last) {
-                    exact.push(first..last + 1);
+                let rows = matching(interval, range);
+                if !rows.is_empty() {
+                    exact.push(rows);
                 }
                 continue;
             }
             // If no row of the first window matches, the matching rows start in the last window
             // if its first row does not match. Likewise for their end.
-            let start = match first_match(interval, start_window.clone())? {
-                Some(row) => row,
-                None => match first_match(interval, end_window.clone())? {
-                    Some(row) if row > end_window.start => row,
-                    _ => return None,
-                },
+            let first = matching(interval, start_window);
+            let last = matching(interval, end_window);
+            let start = if !first.is_empty() {
+                first.start
+            } else if !last.is_empty() && last.start > end_window.start {
+                last.start
+            } else {
+                return None;
             };
-            let end = match last_match(interval, end_window.clone())? {
-                Some(row) => row + 1,
-                None => match last_match(interval, start_window.clone())? {
-                    Some(row) if row + 1 < start_window.end => row + 1,
-                    _ => return None,
-                },
+            let end = if !last.is_empty() {
+                last.end
+            } else if !first.is_empty() && first.end < start_window.end {
+                first.end
+            } else {
+                return None;
             };
             exact.push(start..end);
+        }
+        if unsupported.get() {
+            return None;
         }
         exact.sort_unstable_by_key(|range| range.start);
         Some(merge_ranges(exact))
@@ -1831,12 +1831,22 @@ mod tests {
     /// Prunes like [`prune`] and refines the key. Returns the exact rows per refined row group.
     fn refine(filter: &Expr) -> Option<Vec<(usize, Vec<Range<usize>>)>> {
         let (schema, meta, buffer) = create_test_file_with_bytes(true);
-        let simple = SimpleFilter::try_new(filter, &schema).unwrap();
-        let pruning = simple.for_file(&schema, &meta).unwrap();
+        refine_file(filter, &schema, &meta, &buffer)
+    }
+
+    /// Like [`refine`], for the given file.
+    fn refine_file(
+        filter: &Expr,
+        schema: &Schema,
+        meta: &ParquetMetaData,
+        buffer: &bytes::Bytes,
+    ) -> Option<Vec<(usize, Vec<Range<usize>>)>> {
+        let simple = SimpleFilter::try_new(filter, schema).unwrap();
+        let pruning = simple.for_file(schema, meta).unwrap();
         let mut plan = ParquetAccessPlan::new_all(meta.num_row_groups());
         let fully_matched = pruning.prune_row_groups(&mut plan);
-        pruning.prune_pages(&meta, &mut plan, &fully_matched);
-        let refinements = pruning.key_refinements(&meta, &plan, &fully_matched)?;
+        pruning.prune_pages(meta, &mut plan, &fully_matched);
+        let refinements = pruning.key_refinements(meta, &plan, &fully_matched)?;
         let mut result = Vec::new();
         for refinement in &refinements {
             let mask = ProjectionMask::leaves(
@@ -1893,6 +1903,88 @@ mod tests {
         // Without a key, nothing can be refined.
         let filter = col("object").eq(lit(10i64));
         assert_eq!(refine(&filter), None);
+    }
+
+    #[test]
+    fn refines_key_with_multi_row_pages() {
+        // Subject i has (i % 7) + 1 rows, such that the runs of subjects start and end in the
+        // middle of pages (4 rows) and span multiple pages and row groups (16 rows).
+        let subjects = (0..40)
+            .flat_map(|i| (0..=i % 7).map(move |p| (format!("s{i:03}"), p)))
+            .collect::<Vec<_>>();
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("graph", DataType::Utf8, true),
+            Field::new("subject", DataType::Utf8, false),
+            Field::new("predicate", DataType::Utf8, false),
+            Field::new("object", DataType::Int64, false),
+        ]));
+        let batch = RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![
+                Arc::new(StringArray::new_null(subjects.len())),
+                Arc::new(
+                    subjects
+                        .iter()
+                        .map(|(s, _)| Some(s.as_str()))
+                        .collect::<StringArray>(),
+                ),
+                Arc::new(StringArray::from(vec!["p"; subjects.len()])),
+                Arc::new(subjects.iter().map(|(_, p)| *p).collect::<Int64Array>()),
+            ],
+        )
+        .unwrap();
+        let props = WriterProperties::builder()
+            .set_max_row_group_row_count(Some(16))
+            .set_data_page_row_count_limit(4)
+            .set_write_batch_size(1)
+            .set_statistics_enabled(EnabledStatistics::Page)
+            .set_sorting_columns(Some(
+                (0..4)
+                    .map(|column_idx| SortingColumn {
+                        column_idx,
+                        descending: false,
+                        nulls_first: true,
+                    })
+                    .collect(),
+            ))
+            .set_key_value_metadata(Some(vec![KeyValue {
+                key: PARQUET_FILE_SORT_ORDER_KEY.to_owned(),
+                value: Some("Native(GSPO)".to_owned()),
+            }]))
+            .build();
+        let mut buffer = Vec::new();
+        let mut writer =
+            ArrowWriter::try_new(&mut buffer, Arc::clone(&schema), Some(props)).unwrap();
+        writer.write(&batch).unwrap();
+        writer.close().unwrap();
+        let buffer = bytes::Bytes::from(buffer);
+        let meta = ParquetMetaDataReader::new()
+            .with_page_index_policy(PageIndexPolicy::Required)
+            .parse_and_finish(&buffer)
+            .unwrap();
+
+        // The exact rows of each refined row group must be the rows of the subjects.
+        let check = |values: &[&str]| {
+            let filter = col("graph").is_null().and(
+                col("subject").in_list(values.iter().map(|v| lit(*v)).collect(), false),
+            );
+            let refined = refine_file(&filter, &schema, &meta, &buffer)
+                .expect("the key can be refined");
+            assert!(!refined.is_empty());
+            for (rg, rows) in refined {
+                let first = 16 * rg;
+                let expected = merge_ranges(
+                    (first..(first + 16).min(subjects.len()))
+                        .filter(|&row| values.contains(&subjects[row].0.as_str()))
+                        .map(|row| row - first..row - first + 1),
+                );
+                assert_eq!(rows, expected, "row group {rg} for {values:?}");
+            }
+        };
+        check(&["s006"]);
+        check(&["s013", "s014"]);
+        check(&["s001", "s010", "s020", "s027", "s034"]);
+        check(&["s005", "s0055", "s039"]);
     }
 
     fn prune(

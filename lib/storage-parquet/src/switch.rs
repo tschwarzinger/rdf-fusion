@@ -17,9 +17,7 @@ use datafusion::physical_expr::expressions::{
     BinaryExpr, CaseExpr, Column, DynamicFilterPhysicalExpr, InListExpr, Literal,
 };
 use datafusion::physical_plan::metrics::Time;
-use datafusion::physical_plan::{
-    ExecutionPlan, PhysicalExpr, StatisticsArgs, StatisticsContext,
-};
+use datafusion::physical_plan::{ExecutionPlan, PhysicalExpr};
 use futures::FutureExt;
 use rdf_fusion_common::{DFResult, QuadComponent, RdfSortOrder};
 use rdf_fusion_logical::quad_pattern::QuadPattern;
@@ -48,11 +46,7 @@ pub trait SwitchableQuadTables: Debug + Send + Sync {
 
     /// Builds the scan of the `pattern` from the quad table at `idx`, applying the `filter` in
     /// addition to the filters of the pattern. The files are split into (at most)
-    /// `num_partitions` groups. The scan must not switch itself.
-    ///
-    /// The scan must be pruned eagerly. If `key_refinement` is false, the pruning must not read
-    /// any pages (see `ParquetQuadScanBuilder::with_key_refinement`).
-    #[expect(clippy::too_many_arguments)]
+    /// `num_partitions` groups. The scan must not switch itself, and it must be pruned eagerly.
     async fn build_scan(
         &self,
         idx: usize,
@@ -61,7 +55,6 @@ pub trait SwitchableQuadTables: Debug + Send + Sync {
         state: &SessionState,
         filter: Expr,
         num_partitions: usize,
-        key_refinement: bool,
     ) -> DFResult<Arc<dyn ExecutionPlan>>;
 }
 
@@ -82,12 +75,10 @@ pub trait SwitchableQuadTables: Debug + Send + Sync {
 ///    no lookup can read clearly fewer pages, and the scan keeps the planned quad table without
 ///    loading any metadata of the other quad table.
 /// 3. **Count the alternative pages.** The alternative scan is planned with eager pruning, using
-///    the IN list as an additional filter, but without decoding any pages (see
-///    `ParquetQuadScanBuilder::with_key_refinement`). Its pruning binary searches the values in
-///    the page index of the other quad table. Values that share a page count the page only once.
-/// 4. **Compare.** The scan switches if the alternative scan reads `SWITCH_FACTOR` times fewer
-///    pages than the planned scan. Only then is the alternative scan planned again, selecting
-///    exactly the matching rows.
+///    the IN list as an additional filter. Its pruning binary searches the values in the page
+///    index of the other quad table. Values that share a page count the page only once.
+/// 4. **Compare.** The scan switches to the alternative scan if it reads `SWITCH_FACTOR` times
+///    fewer pages than the planned scan.
 ///
 /// Pages are compared instead of rows, as both scans decode entire pages. A lookup that selects a
 /// single row of a page still decodes the page.
@@ -257,15 +248,15 @@ impl QuadTableSwitch {
 
         // Step 3: Count the alternative pages.
         let filter = lookup_filter(column, lookup.values);
-        let Some(estimate) = self
-            .plan_alternative(planned, &state, lookup.table, filter.clone(), false)
+        let Some(alternative) = self
+            .plan_alternative(planned, &state, lookup.table, filter)
             .await?
         else {
             return Ok(SwitchDecision::kept(
                 "the alternative scan cannot push down the pattern",
             ));
         };
-        let pages = count_pages(&state, estimate.inner_scan(), column).await?;
+        let pages = count_pages(&state, alternative.inner_scan(), column).await?;
 
         // Step 4: Compare.
         // Only natively sorted quad tables support lookups (see `lookup_table`).
@@ -279,17 +270,9 @@ impl QuadTableSwitch {
                     "{table} reads {pages} pages for {num_values} values, which are not \
                      clearly fewer than {planned_pages} pages"
                 ),
-                alternative: Some(estimate),
+                alternative: Some(alternative),
             });
         }
-        let Some(alternative) = self
-            .plan_alternative(planned, &state, lookup.table, filter, true)
-            .await?
-        else {
-            return Ok(SwitchDecision::kept(
-                "the alternative scan cannot push down the pattern",
-            ));
-        };
         // Dynamic filters (e.g., from the hash join that provided the lookup) are not re-applied.
         // They never change the result of their parent operator, and the alternative scan already
         // uses the values of the lookup for eager pruning and as its row filter. Re-applying them
@@ -308,14 +291,12 @@ impl QuadTableSwitch {
                 "the alternative scan cannot push down the existing filters",
             ));
         };
-        let estimated_rows = estimated_rows(alternative.as_ref())?.unwrap_or(usize::MAX);
         Ok(SwitchDecision::Switched(SwitchedScan {
             table,
             column,
             num_values,
             planned_pages,
             pages,
-            estimated_rows,
             scan: alternative,
         }))
     }
@@ -328,7 +309,6 @@ impl QuadTableSwitch {
         state: &SessionState,
         table: usize,
         filter: Expr,
-        key_refinement: bool,
     ) -> DFResult<Option<Arc<ParquetQuadScanExec>>> {
         let num_partitions = planned.properties().output_partitioning().partition_count();
         let alternative = self
@@ -340,7 +320,6 @@ impl QuadTableSwitch {
                 state,
                 filter,
                 num_partitions,
-                key_refinement,
             )
             .await?;
         // If the filter cannot be pushed into the scan, the scan is wrapped (e.g., in a FilterExec).
@@ -449,11 +428,7 @@ impl SwitchDecision {
 
 impl Display for SwitchedScan {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "[{}, estimated_rows={}]",
-            self.table, self.estimated_rows
-        )
+        write!(f, "[{}]", self.table)
     }
 }
 
@@ -465,14 +440,12 @@ impl Display for SwitchDecision {
             SwitchDecision::Switched(switched) => {
                 write!(
                     f,
-                    "[switched to {} for {} values of {}, reading {} instead of {} pages, \
-                     estimated_rows={}]",
+                    "[switched to {} for {} values of {}, reading {} instead of {} pages]",
                     switched.table,
                     switched.num_values,
                     switched.column,
                     switched.pages,
                     switched.planned_pages,
-                    switched.estimated_rows,
                 )
             }
         }
@@ -481,8 +454,7 @@ impl Display for SwitchDecision {
 
 /// A scan that switched to another quad table.
 ///
-/// The display only shows the quad table and the estimated rows (see [`SwitchDecision`] for
-/// the details).
+/// The display only shows the quad table (see [`SwitchDecision`] for the details).
 #[derive(Debug)]
 pub struct SwitchedScan {
     /// The name of the quad table (e.g., `Native(GSPO)`).
@@ -494,7 +466,6 @@ pub struct SwitchedScan {
     planned_pages: usize,
     /// The pages of the lookup column that the alternative scan reads.
     pages: usize,
-    estimated_rows: usize,
     /// The alternative scan.
     scan: Arc<ParquetQuadScanExec>,
 }
@@ -551,12 +522,6 @@ fn lookup_filter(column: &str, values: Vec<ScalarValue>) -> Expr {
         return lit(false);
     }
     col(column).in_list(values.into_iter().map(lit).collect(), false)
-}
-
-/// Returns the estimated number of rows of the `plan`, if known.
-fn estimated_rows(plan: &dyn ExecutionPlan) -> DFResult<Option<usize>> {
-    let statistics = StatisticsContext::new().compute(plan, &StatisticsArgs::new())?;
-    Ok(statistics.num_rows.get_value().copied())
 }
 
 /// Returns the files of the `scan`.

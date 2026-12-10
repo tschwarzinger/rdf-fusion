@@ -599,7 +599,6 @@ impl SwitchableQuadTables for DeltaSwitchableQuadTables {
         state: &SessionState,
         filter: Expr,
         num_partitions: usize,
-        key_refinement: bool,
     ) -> DFResult<Arc<dyn ExecutionPlan>> {
         self.scan_builder(
             &self.quad_tables[idx],
@@ -610,7 +609,6 @@ impl SwitchableQuadTables for DeltaSwitchableQuadTables {
         )
         .map_err(|e| datafusion::error::DataFusionError::External(Box::new(e)))?
         .with_additional_filter(filter)
-        .with_key_refinement(key_refinement)
         .build()
         .await
     }
