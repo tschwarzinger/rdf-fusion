@@ -18,6 +18,7 @@ mod reader;
 mod scan;
 mod scan_builder;
 mod snapshot;
+mod sorted_pruning;
 mod storage;
 pub mod switch;
 mod writer_properties;

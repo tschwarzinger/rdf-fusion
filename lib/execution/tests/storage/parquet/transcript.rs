@@ -53,28 +53,25 @@ async fn transcript_prefix_single_page() {
     === Query ===
     SELECT ?s ?o WHERE { ?s <http://example.org/p1> ?o }
 
-    === Planning I/O (4 requests) ===
+    === Planning I/O (3 requests) ===
       GET_RANGES gpos/part_0.parquet  footer
       GET_RANGES gpos/part_0.parquet  footer
-      GET_RANGE  gpos/part_0.parquet  bloom(rg=3: predicate)
       GET_RANGE  gpos/part_0.parquet  page_index
 
     === Scan Plan ===
       predicate: graph@0 IS NULL AND predicate@2 = <http://example.org/p1>
-      estimated_rows: Inexact(8)
+      estimated_rows: Inexact(4)
       file: gpos/part_0.parquet
         RG 0: Selection([0..4]) (4/8 rows)
         RG 1: Skip
         RG 2: Skip
-        RG 3: Selection([4..8]) (4/8 rows)
+        RG 3: Skip
         RG 4: Skip
 
-    === Execution I/O (5 requests) ===
+    === Execution I/O (3 requests) ===
       GET_RANGES gpos/part_0.parquet  data(rg=0: graph[dict+p0])
       GET_RANGES gpos/part_0.parquet  data(rg=0: predicate[dict+p0])
       GET_RANGES gpos/part_0.parquet  data(rg=0: object[p0], subject[p0])
-      GET_RANGES gpos/part_0.parquet  data(rg=3: graph[dict+p1])
-      GET_RANGES gpos/part_0.parquet  data(rg=3: predicate[dict+p1])
 
     result_rows: 3
     ");
@@ -100,9 +97,9 @@ async fn transcript_prefix_spanning_middle_row_groups() {
       predicate: graph@0 IS NULL AND predicate@2 = <http://example.org/p2>
       estimated_rows: Inexact(24)
       file: gpos/part_0.parquet
-        RG 0: Selection([0..8]) (8/8 rows)
+        RG 0: Scan (8/8 rows)
         RG 1: Scan (8/8 rows)
-        RG 2: Selection([0..8]) (8/8 rows)
+        RG 2: Scan (8/8 rows)
         RG 3: Skip
         RG 4: Skip
 
@@ -216,7 +213,7 @@ async fn transcript_truncated_long_iri() {
         RG 0: Skip
         RG 1: Skip
         RG 2: Skip
-        RG 3: Selection([0..8]) (8/8 rows)
+        RG 3: Scan (8/8 rows)
         RG 4: Skip
 
     === Execution I/O (3 requests) ===
@@ -291,9 +288,9 @@ async fn transcript_range_filter_on_object() {
       predicate: graph@0 IS NULL AND predicate@2 = <http://example.org/p2>
       estimated_rows: Inexact(24)
       file: gpos/part_0.parquet
-        RG 0: Selection([0..8]) (8/8 rows)
+        RG 0: Scan (8/8 rows)
         RG 1: Scan (8/8 rows)
-        RG 2: Selection([0..8]) (8/8 rows)
+        RG 2: Scan (8/8 rows)
         RG 3: Skip
         RG 4: Skip
 
@@ -335,9 +332,9 @@ async fn transcript_sparql_order_file() {
       predicate: graph@0 IS NULL AND predicate@2 = <http://example.org/p2>
       estimated_rows: Inexact(24)
       file: sparql-gpos/part_0.parquet
-        RG 0: Selection([0..8]) (8/8 rows)
+        RG 0: Scan (8/8 rows)
         RG 1: Scan (8/8 rows)
-        RG 2: Selection([0..8]) (8/8 rows)
+        RG 2: Scan (8/8 rows)
         RG 3: Skip
         RG 4: Skip
 
@@ -380,9 +377,9 @@ async fn transcript_multi_file_dataset() {
       estimated_rows: Inexact(12)
       file: gpos/part_1.parquet
         RG 0: Skip
-        RG 1: Selection([0..4]) (4/4 rows)
+        RG 1: Scan (4/4 rows)
       file: gpos/part_2.parquet
-        RG 0: Selection([0..8]) (8/8 rows)
+        RG 0: Scan (8/8 rows)
         RG 1: Skip
 
     === Execution I/O (6 requests) ===

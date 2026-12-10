@@ -271,10 +271,19 @@ impl QuadTableSwitch {
                 "The alternative scan has a different schema or more partitions"
             ));
         }
-        let Some(alternative) = alternative.apply_pushed_filters(
-            planned.pushed_filters(),
-            context.session_config().options(),
-        )?
+        // Dynamic filters (e.g., from the hash join that provided the lookup) are not re-applied.
+        // They never change the result of their parent operator, and the alternative scan already
+        // uses the values of the lookup for eager pruning and as its row filter. Re-applying them
+        // would only repeat this work: the Parquet source prunes with them again when opening a
+        // file and evaluates them for every row.
+        let pushed_filters = planned
+            .pushed_filters()
+            .iter()
+            .filter(|pushed| !pushed.filter().is::<DynamicFilterPhysicalExpr>())
+            .cloned()
+            .collect::<Vec<_>>();
+        let Some(alternative) = alternative
+            .apply_pushed_filters(&pushed_filters, context.session_config().options())?
         else {
             return Ok(SwitchDecision::kept(
                 "the alternative scan cannot push down the existing filters",

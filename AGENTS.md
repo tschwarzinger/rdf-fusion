@@ -6,7 +6,6 @@ Embeddable SPARQL engine written in Rust on top of Apache DataFusion (forked fro
 
 - Clone with `--recursive` (or run `git submodule update --init`). `testsuite/suites/rdf-tests` is the w3c/rdf-tests submodule; it is fetched into the workspace checkout, not via the network at test time.
 - Git LFS is used (`*.bz2` BSBM query files under `bench/bench_files`). CI installs `git-lfs`; a plain clone that skips LFS will have missing/stub benchmark inputs.
-- The workspace `[patch]` in `Cargo.toml` redirects `deltalake` / `delta_kernel` to **sibling checkouts** at `../delta-rs` and `../delta-kernel-rs` (relative to the repo root). These must exist or the build fails. The pinned git revs are the fallback if the patch block is disabled.
 - Toolchain: `cargo` + `just` + `taplo-cli` (TOML formatter). MSRV is DataFusion's (currently `rust-version = "1.94"`); edition 2024.
 
 ## Common commands

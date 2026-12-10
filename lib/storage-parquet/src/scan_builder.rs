@@ -5,6 +5,7 @@ use crate::reader::{
     BlockCachedReaderFactory, ParquetMetadataFetcher, max_concurrent_files,
 };
 use crate::scan::{BYTES_SCANNED_PLANNING, ParquetQuadScanExec};
+use crate::sorted_pruning::SimpleFilter;
 use crate::switch::QuadTableSwitch;
 use datafusion::arrow::array::{ArrayRef, BooleanArray, UInt64Array};
 use datafusion::arrow::datatypes::Schema;
@@ -29,6 +30,7 @@ use datafusion::datasource::source::DataSourceExec;
 use datafusion::datasource::table_schema::TableSchemaBuilder;
 use datafusion::error::DataFusionError;
 use datafusion::execution::SessionState;
+use datafusion::execution::context::ExecutionProps;
 use datafusion::functions::core::expr_fn::get_field;
 use datafusion::logical_expr::expr::{BinaryExpr, InList};
 use datafusion::logical_expr::physical_planning_context::PhysicalPlanningContext;
@@ -68,7 +70,7 @@ use rdf_fusion_encoding::plain_term::{
 };
 use rdf_fusion_logical::quad_pattern::{QuadPattern, compute_quad_pattern_filters};
 use std::collections::HashSet;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use tracing::debug;
 
 /// Determines how the projection should be handled during the parquet scan.
@@ -525,97 +527,66 @@ impl<'a> ParquetQuadScanBuilder<'a> {
         let metrics_set = ExecutionPlanMetricsSet::new();
         let metrics =
             ParquetFileMetrics::new(0, file.object_meta.location.as_ref(), &metrics_set);
+        let ctx = FilePruningContext {
+            fetcher,
+            reader_factory,
+            filters,
+            schema,
+            metrics_set,
+            metrics,
+        };
 
         // Phase 0: Prune the file using its statistics (e.g., from the dataset description), such
         // that a file that cannot match is not opened at all.
-        if let (Some(predicate), Some(statistics)) =
-            (&filters.row_group, &file.statistics)
-            && !file_may_match(predicate, statistics, schema)
-        {
+        if !file_may_match_statistics(&ctx, &file)? {
             return Ok(None);
         }
 
-        // Phase 1: Prune row groups using the footer.
-        let footer = fetcher
+        // Phase 1: Prune row groups using footer statistics.
+        let footer = ctx
+            .fetcher
             .fetch(&file.object_meta, PageIndexPolicy::Skip)
             .await?;
-        let mut access_plan =
-            prune_row_groups(schema, &footer, filters.row_group.as_deref());
-        if access_plan.row_group_indexes().is_empty() {
+        let Some(pruning_result) = prune_row_groups_phase(&ctx, &footer)? else {
             return Ok(None);
-        }
-
-        // Phase 2: Prune row groups using the Bloom filters.
-        let (bloom_filter_predicate, bloom_filter_reads) = match &filters.row_group {
-            Some(predicate) if filters.bloom_filter => (
-                Some(predicate.as_ref()),
-                bloom_filter_reads(schema, &footer, predicate, &access_plan),
-            ),
-            _ => (None, BloomFilterReads::default()),
         };
-        if let Some(predicate) = bloom_filter_predicate
-            && !bloom_filter_reads.is_empty()
-        {
-            let reader = reader_factory.create_reader(
-                0,
-                file.clone(),
+        let mut access_plan = pruning_result.access_plan.clone();
+
+        // Phase 2: Prune row groups using Bloom filters.
+        if filters.bloom_filter {
+            let simple_guarantees = filters.simple_guarantees();
+            let guarantees = if pruning_result.use_datafusion {
+                &filters.datafusion()?.guarantees
+            } else {
+                &simple_guarantees
+            };
+            let Some(plan) = prune_bloom_filters_phase(
+                &ctx,
                 self.metadata_size_hint(),
-                &metrics_set,
-            )?;
-            access_plan = prune_row_groups_by_bloom_filters(
-                reader,
                 &footer,
-                predicate,
-                &bloom_filter_reads,
+                guarantees,
                 access_plan,
-                &metrics,
+                &file,
             )
-            .await?;
-            if access_plan.row_group_indexes().is_empty() {
+            .await?
+            else {
                 return Ok(None);
-            }
+            };
+            access_plan = plan;
         }
 
-        // Phase 3: Prune pages using the page index. The page index cannot prune the pages of row
-        // groups whose footer statistics guarantee that all rows match. Hence, these row groups
-        // are skipped and the page index is not loaded at all if no other row group remains.
-        let fully_matched = match &filters.full_match {
-            Some(full_match) => {
-                fully_matched_row_groups(schema, &footer, &access_plan, full_match)
-            }
-            None => Vec::new(),
-        };
-        let page_filter = filters
-            .page
-            .as_ref()
-            .filter(|_| fully_matched.len() < access_plan.row_group_indexes().len());
-        let (parquet_meta, access_plan) = match page_filter {
-            Some(page_filter) => {
-                let parquet_meta = fetcher
-                    .fetch(&file.object_meta, PageIndexPolicy::Optional)
-                    .await?;
-                // DataFusion only allows marking row groups as fully matched internally. Hence,
-                // they are hidden from the page pruning by skipping them temporarily.
-                for &idx in &fully_matched {
-                    access_plan.skip(idx);
-                }
-                let mut access_plan = page_filter.prune_plan_with_page_index(
-                    access_plan,
-                    schema,
-                    parquet_meta.file_metadata().schema_descr(),
-                    &parquet_meta,
-                    &metrics,
-                );
-                for &idx in &fully_matched {
-                    access_plan.scan(idx);
-                }
-                (parquet_meta, access_plan)
-            }
-            None => (footer, access_plan),
-        };
-        if access_plan.row_group_indexes().is_empty() {
+        // Phase 3: Prune pages using the page index.
+        let Some((parquet_meta, access_plan)) = prune_pages_phase(
+            &ctx,
+            &file,
+            Arc::clone(&footer),
+            access_plan,
+            &pruning_result,
+        )
+        .await?
+        else {
             return Ok(None);
-        }
+        };
 
         let mut stats = estimate_scan_statistics(&parquet_meta, &access_plan, schema);
         // The bounds of the file remain valid for the remaining rows. DataFusion requires them,
@@ -711,15 +682,261 @@ impl<'a> ParquetQuadScanBuilder<'a> {
         &self,
         combined_logical_filter: Option<Expr>,
     ) -> DFResult<PruningFilters> {
-        let Some(logical_expr) = combined_logical_filter else {
-            return Ok(PruningFilters::default());
-        };
-
         let base_schema = self.encoding.quad_schema();
+        let simple = combined_logical_filter
+            .as_ref()
+            .and_then(|filter| SimpleFilter::try_new(filter, base_schema.inner()));
+        let parquet_options = &self.session_state.table_options().parquet.global;
+        Ok(PruningFilters {
+            simple,
+            bloom_filter: parquet_options.bloom_filter_on_read,
+            logical_filter: combined_logical_filter,
+            base_schema,
+            execution_props: self.session_state.execution_props().clone(),
+            enable_page_index: parquet_options.enable_page_index,
+            datafusion: OnceLock::new(),
+        })
+    }
+}
+
+/// Context bundled for pruning a single partitioned file across phases.
+struct FilePruningContext<'a> {
+    fetcher: &'a ParquetMetadataFetcher,
+    reader_factory: &'a BlockCachedReaderFactory,
+    filters: &'a PruningFilters,
+    schema: &'a Schema,
+    metrics_set: ExecutionPlanMetricsSet,
+    metrics: ParquetFileMetrics,
+}
+
+/// Phase 0: Prunes the file using its statistics (e.g., from the dataset description), such
+/// that a file that cannot match is not opened at all.
+fn file_may_match_statistics(
+    ctx: &FilePruningContext<'_>,
+    file: &PartitionedFile,
+) -> DFResult<bool> {
+    if let Some(statistics) = &file.statistics {
+        if let Some(simple) = &ctx.filters.simple
+            && !simple.file_may_match(statistics)
+        {
+            return Ok(false);
+        }
+        if ctx
+            .filters
+            .simple
+            .as_ref()
+            .is_none_or(SimpleFilter::has_residual)
+            && let Some(predicate) = &ctx.filters.datafusion()?.row_group
+            && !file_may_match(predicate, statistics, ctx.schema)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The result of row group pruning in [`prune_row_groups_phase`].
+struct RowGroupPruningResult<'a> {
+    simple_pruning: Option<crate::sorted_pruning::FilePruning<'a>>,
+    simple_fully_matched: Vec<usize>,
+    use_datafusion: bool,
+    access_plan: ParquetAccessPlan,
+}
+
+/// Phase 1: Prunes row groups using the footer. The simple conjuncts of the filter are evaluated
+/// directly, using a binary search on the sort order of the file (see `sorted_pruning`). DataFusion's
+/// pruning is only used for the remaining conjuncts.
+fn prune_row_groups_phase<'a>(
+    ctx: &'a FilePruningContext<'a>,
+    footer: &'a ParquetMetaData,
+) -> DFResult<Option<RowGroupPruningResult<'a>>> {
+    let simple_pruning = ctx
+        .filters
+        .simple
+        .as_ref()
+        .and_then(|simple| simple.for_file(ctx.schema, footer));
+    let use_datafusion = simple_pruning
+        .as_ref()
+        .is_none_or(|pruning| !pruning.is_complete());
+    let mut access_plan = ParquetAccessPlan::new_all(footer.num_row_groups());
+    let simple_fully_matched = match &simple_pruning {
+        Some(pruning) => pruning.prune_row_groups(&mut access_plan),
+        None => Vec::new(),
+    };
+    if use_datafusion {
+        prune_row_groups(
+            ctx.schema,
+            footer,
+            ctx.filters.datafusion()?.row_group.as_deref(),
+            &mut access_plan,
+        );
+    }
+    if access_plan.row_group_indexes().is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(RowGroupPruningResult {
+        simple_pruning,
+        simple_fully_matched,
+        use_datafusion,
+        access_plan,
+    }))
+}
+
+/// Phase 2: Prunes row groups using Bloom filters if available.
+async fn prune_bloom_filters_phase(
+    ctx: &FilePruningContext<'_>,
+    metadata_size_hint: Option<usize>,
+    footer: &Arc<ParquetMetaData>,
+    guarantees: &[(String, HashSet<ScalarValue>)],
+    access_plan: ParquetAccessPlan,
+    file: &PartitionedFile,
+) -> DFResult<Option<ParquetAccessPlan>> {
+    let reads = bloom_filter_reads(ctx.schema, footer, guarantees, &access_plan);
+    if reads.is_empty() {
+        return Ok(Some(access_plan));
+    }
+    let reader = ctx.reader_factory.create_reader(
+        0,
+        file.clone(),
+        metadata_size_hint,
+        &ctx.metrics_set,
+    )?;
+    let plan = prune_row_groups_by_bloom_filters(
+        reader,
+        footer,
+        guarantees,
+        &reads,
+        access_plan,
+        &ctx.metrics,
+    )
+    .await?;
+    if plan.row_group_indexes().is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(plan))
+}
+
+/// Phase 3: Prunes pages using the page index. The page index cannot prune the pages of row
+/// groups whose footer statistics guarantee that all rows match. Hence, these row groups
+/// are skipped and the page index is not loaded at all if no other row group remains.
+async fn prune_pages_phase<'a>(
+    ctx: &FilePruningContext<'_>,
+    file: &PartitionedFile,
+    footer: Arc<ParquetMetaData>,
+    mut access_plan: ParquetAccessPlan,
+    row_groups: &RowGroupPruningResult<'a>,
+) -> DFResult<Option<(Arc<ParquetMetaData>, ParquetAccessPlan)>> {
+    let remaining = access_plan.row_group_indexes();
+    let simple_needs_pages = row_groups.simple_pruning.is_some()
+        && ctx.filters.enable_page_index
+        && remaining
+            .iter()
+            .any(|rg| row_groups.simple_fully_matched.binary_search(rg).is_err());
+    let (page_filter, fully_matched) = if row_groups.use_datafusion {
+        let datafusion = ctx.filters.datafusion()?;
+        let fully_matched = match &datafusion.full_match {
+            Some(full_match) => {
+                fully_matched_row_groups(ctx.schema, &footer, &access_plan, full_match)
+            }
+            None => Vec::new(),
+        };
+        let page_filter = datafusion
+            .page
+            .as_ref()
+            .filter(|_| fully_matched.len() < remaining.len());
+        (page_filter, fully_matched)
+    } else {
+        (None, Vec::new())
+    };
+
+    let (parquet_meta, access_plan) = if page_filter.is_some() || simple_needs_pages {
+        let parquet_meta = ctx
+            .fetcher
+            .fetch(&file.object_meta, PageIndexPolicy::Optional)
+            .await?;
+        if let Some(pruning) = &row_groups.simple_pruning {
+            pruning.prune_pages(
+                &parquet_meta,
+                &mut access_plan,
+                &row_groups.simple_fully_matched,
+            );
+        }
+        if let Some(page_filter) = page_filter {
+            let hidden = fully_matched
+                .iter()
+                .filter(|idx| access_plan.should_scan(**idx))
+                .copied()
+                .collect::<Vec<_>>();
+            for &idx in &hidden {
+                access_plan.skip(idx);
+            }
+            access_plan = page_filter.prune_plan_with_page_index(
+                access_plan,
+                ctx.schema,
+                parquet_meta.file_metadata().schema_descr(),
+                &parquet_meta,
+                &ctx.metrics,
+            );
+            for &idx in &hidden {
+                access_plan.scan(idx);
+            }
+        }
+        (parquet_meta, access_plan)
+    } else {
+        (footer, access_plan)
+    };
+
+    if access_plan.row_group_indexes().is_empty() {
+        return Ok(None);
+    }
+    Ok(Some((parquet_meta, access_plan)))
+}
+
+/// The filters used for eager pruning.
+struct PruningFilters {
+    /// The conjuncts of the filter that can be evaluated without DataFusion's pruning (see
+    /// [`SimpleFilter`]).
+    simple: Option<SimpleFilter>,
+    /// Whether row groups should be pruned based on Bloom filters (`bloom_filter_on_read`).
+    bloom_filter: bool,
+    /// The filter from which the DataFusion filters are built.
+    logical_filter: Option<Expr>,
+    base_schema: DFSchemaRef,
+    execution_props: ExecutionProps,
+    /// Whether the page index is used for pruning (`enable_page_index`).
+    enable_page_index: bool,
+    /// DataFusion's pruning predicates. They are only built if a file requires them, as building
+    /// them is more expensive than pruning a file with the simple filter.
+    datafusion: OnceLock<DataFusionFilters>,
+}
+
+impl PruningFilters {
+    /// Returns the guarantees of `simple` for pruning with Bloom filters.
+    fn simple_guarantees(&self) -> Vec<(String, HashSet<ScalarValue>)> {
+        self.simple
+            .as_ref()
+            .map(SimpleFilter::literal_guarantees)
+            .unwrap_or_default()
+    }
+
+    /// Returns DataFusion's pruning predicates, building them on the first call.
+    fn datafusion(&self) -> DFResult<&DataFusionFilters> {
+        if let Some(filters) = self.datafusion.get() {
+            return Ok(filters);
+        }
+        let filters = self.build_datafusion()?;
+        Ok(self.datafusion.get_or_init(|| filters))
+    }
+
+    fn build_datafusion(&self) -> DFResult<DataFusionFilters> {
+        let Some(logical_expr) = &self.logical_filter else {
+            return Ok(DataFusionFilters::default());
+        };
+        let base_schema = &self.base_schema;
         let phys_expr = create_physical_expr(
-            &logical_expr,
+            logical_expr,
             base_schema.as_ref(),
-            self.session_state.execution_props(),
+            &self.execution_props,
             &PhysicalPlanningContext::default(),
         )?;
 
@@ -727,8 +944,7 @@ impl<'a> ParquetQuadScanBuilder<'a> {
             .with_file_schema(Arc::clone(base_schema.inner()))
             .build(Arc::clone(&phys_expr));
 
-        let parquet_options = &self.session_state.table_options().parquet.global;
-        let page = parquet_options
+        let page = self
             .enable_page_index
             .then(|| {
                 PagePruningAccessPlanFilter::new(
@@ -739,12 +955,12 @@ impl<'a> ParquetQuadScanBuilder<'a> {
             .filter(|page_filter| page_filter.filter_number() > 0);
 
         // The full match predicate is only required for page pruning.
-        let full_match = match (&page, negate_filter(&logical_expr)) {
+        let full_match = match (&page, negate_filter(logical_expr)) {
             (Some(_), Some(negated)) => {
                 let negated = create_physical_expr(
                     &negated,
                     base_schema.as_ref(),
-                    self.session_state.execution_props(),
+                    &self.execution_props,
                     &PhysicalPlanningContext::default(),
                 )?;
                 PruningPredicateBuilder::new()
@@ -754,28 +970,30 @@ impl<'a> ParquetQuadScanBuilder<'a> {
             _ => None,
         };
 
-        let bloom_filter = parquet_options.bloom_filter_on_read;
-
-        Ok(PruningFilters {
+        let guarantees = row_group
+            .as_deref()
+            .map(in_list_guarantees)
+            .unwrap_or_default();
+        Ok(DataFusionFilters {
             row_group,
-            bloom_filter,
+            guarantees,
             page,
             full_match,
         })
     }
 }
 
-/// The filters used for eager pruning. If a filter is not present, no pruning is done on that
-/// level.
+/// DataFusion's pruning predicates. If a predicate is not present, DataFusion does not prune on
+/// that level.
 #[derive(Default)]
-struct PruningFilters {
+struct DataFusionFilters {
     /// Prunes row groups based on the statistics in the footer. Also used for pruning row groups
     /// based on Bloom filters.
     row_group: Option<Arc<PruningPredicate>>,
-    /// Whether row groups should be pruned based on Bloom filters (`bloom_filter_on_read`).
-    bloom_filter: bool,
+    /// The `column IN (..)` guarantees of `row_group`, for pruning with Bloom filters.
+    guarantees: Vec<(String, HashSet<ScalarValue>)>,
     /// Prunes pages based on the page index. If not present (e.g., the page index is disabled or
-    /// no page-level pruning is possible), the page index is never loaded.
+    /// no page-level pruning is possible), the page index is not loaded for DataFusion.
     page: Option<PagePruningAccessPlanFilter>,
     /// The negation of the filter. A row group that is pruned by this predicate only contains
     /// rows that match the filter. Hence, the page index cannot prune any of its pages (see
@@ -785,6 +1003,19 @@ struct PruningFilters {
     /// present but this is not (i.e., the filter cannot be negated), the page index is loaded and
     /// evaluated for every remaining row group.
     full_match: Option<Arc<PruningPredicate>>,
+}
+
+/// Returns the `column IN (..)` guarantees of the predicate, which can be checked with Bloom
+/// filters.
+fn in_list_guarantees(
+    predicate: &PruningPredicate,
+) -> Vec<(String, HashSet<ScalarValue>)> {
+    predicate
+        .literal_guarantees()
+        .iter()
+        .filter(|guarantee| guarantee.guarantee == Guarantee::In)
+        .map(|guarantee| (guarantee.column.name.clone(), guarantee.literals.clone()))
+        .collect()
 }
 
 /// Returns whether a file with the given `statistics` may contain rows that match the
@@ -863,7 +1094,7 @@ impl PruningStatistics for FileBoundStatistics<'_> {
     }
 }
 
-/// Prunes the row groups of a file using the statistics in its footer.
+/// Prunes the row groups in `access_plan` using the statistics in the footer.
 ///
 /// The predicate is evaluated directly instead of using DataFusion's `RowGroupAccessPlanFilter`.
 /// The latter also identifies the row groups that are fully matched by the predicate, for which it
@@ -875,24 +1106,26 @@ fn prune_row_groups(
     schema: &Schema,
     parquet_meta: &ParquetMetaData,
     predicate: Option<&PruningPredicate>,
-) -> ParquetAccessPlan {
-    let mut access_plan = ParquetAccessPlan::new_all(parquet_meta.num_row_groups());
+    access_plan: &mut ParquetAccessPlan,
+) {
     let Some(predicate) = predicate else {
-        return access_plan;
+        return;
     };
 
     let row_groups = access_plan.row_group_indexes();
+    if row_groups.is_empty() {
+        return;
+    }
     let Some(may_match) =
         row_groups_may_match(schema, parquet_meta, &row_groups, predicate)
     else {
-        return access_plan;
+        return;
     };
     for (row_group, may_match) in row_groups.into_iter().zip(may_match) {
         if !may_match {
             access_plan.skip(row_group);
         }
     }
-    access_plan
 }
 
 /// Evaluates the `predicate` against the footer statistics of the given `row_groups`. For each
@@ -1023,7 +1256,7 @@ impl BloomFilterReads {
 fn bloom_filter_reads(
     schema: &Schema,
     parquet_meta: &ParquetMetaData,
-    predicate: &PruningPredicate,
+    guarantees: &[(String, HashSet<ScalarValue>)],
     access_plan: &ParquetAccessPlan,
 ) -> BloomFilterReads {
     let parquet_schema = parquet_meta.file_metadata().schema_descr();
@@ -1037,15 +1270,16 @@ fn bloom_filter_reads(
         .collect::<Vec<_>>();
 
     let mut sort_positions = Vec::new();
-    let columns = predicate
-        .literal_columns()
-        .into_iter()
-        .filter_map(|name| {
-            let (parquet_idx, _) = parquet_column(parquet_schema, schema, &name)?;
+    let mut seen = HashSet::new();
+    let columns = guarantees
+        .iter()
+        .filter(|(name, _)| seen.insert(name.as_str()))
+        .filter_map(|(name, _)| {
+            let (parquet_idx, _) = parquet_column(parquet_schema, schema, name)?;
             let column = parquet_schema.column(parquet_idx);
             sort_positions.push(sort_order.iter().position(|idx| *idx == parquet_idx));
             Some(BloomFilterColumn {
-                name,
+                name: name.clone(),
                 parquet_idx,
                 physical_type: column.physical_type(),
                 type_length: column.type_length(),
@@ -1106,7 +1340,7 @@ fn is_constant(row_group: &RowGroupMetaData, parquet_idx: usize) -> bool {
 async fn prune_row_groups_by_bloom_filters(
     reader: Box<dyn AsyncFileReader>,
     parquet_meta: &Arc<ParquetMetaData>,
-    predicate: &PruningPredicate,
+    guarantees: &[(String, HashSet<ScalarValue>)],
     reads: &BloomFilterReads,
     access_plan: ParquetAccessPlan,
     metrics: &ParquetFileMetrics,
@@ -1140,7 +1374,7 @@ async fn prune_row_groups_by_bloom_filters(
     let _timer = metrics.bloom_filter_eval_time.timer();
     let mut access_plan = access_plan;
     for idx in reads.row_groups.iter().map(|(idx, _)| *idx) {
-        if bloom_filter_excludes_row_group(predicate, &bloom_filters[idx]) {
+        if bloom_filter_excludes_row_group(guarantees, &bloom_filters[idx]) {
             metrics.row_groups_pruned_bloom_filter.add_pruned(1);
             access_plan.skip(idx);
         } else {
@@ -1150,25 +1384,19 @@ async fn prune_row_groups_by_bloom_filters(
     Ok(access_plan)
 }
 
-/// Returns true if the Bloom filters of a row group prove that none of its rows match the
-/// `predicate`.
-///
-/// A Bloom filter can only prove that the values of a literal guarantee (e.g., `column IN (..)`)
-/// are not part of a row group. Hence, the guarantees are checked directly instead of calling
-/// [`PruningPredicate::prune`], which would also evaluate the entire predicate against the
-/// (non-existent) bounds of the Bloom filters.
+/// Returns true if the Bloom filters of a row group prove that none of its rows match. Each of the
+/// `guarantees` states that a column must have one of the given values for a row to match (e.g.,
+/// `column IN (..)` or `column = value`).
 fn bloom_filter_excludes_row_group(
-    predicate: &PruningPredicate,
+    guarantees: &[(String, HashSet<ScalarValue>)],
     bloom_filters: &BloomFilterStatistics,
 ) -> bool {
-    predicate.literal_guarantees().iter().any(|guarantee| {
-        // The predicate can only be true if the column has one of the values.
-        guarantee.guarantee == Guarantee::In
-            && bloom_filters
-                .contained(&guarantee.column, &guarantee.literals)
-                .is_some_and(|contained| {
-                    contained.iter().all(|contained| contained == Some(false))
-                })
+    guarantees.iter().any(|(column, literals)| {
+        bloom_filters
+            .contained(&Column::new_unqualified(column), literals)
+            .is_some_and(|contained| {
+                contained.iter().all(|contained| contained == Some(false))
+            })
     })
 }
 
@@ -1275,7 +1503,7 @@ fn is_proven_by_statistics(
 }
 
 /// Returns the row groups of the `access_plan` for which the footer statistics guarantee that all
-/// rows match the filter (see [`PruningFilters::full_match`]).
+/// rows match the filter.
 ///
 /// DataFusion's `RowGroupAccessPlanFilter` also identifies such row groups. However, it adds
 /// `OR col IS NULL` to its inverted predicate for each nullable column. As patterns on the default

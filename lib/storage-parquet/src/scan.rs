@@ -47,6 +47,13 @@ pub(crate) struct PushedFilter {
     required: bool,
 }
 
+impl PushedFilter {
+    /// Returns the pushed filter.
+    pub(crate) fn filter(&self) -> &Arc<dyn PhysicalExpr> {
+        &self.filter
+    }
+}
+
 /// A physical execution plan for scanning quads in Parquet files.
 ///
 /// This wraps a `DataSourceExec` and prevents pushing down expensive UDF filters into Parquet
