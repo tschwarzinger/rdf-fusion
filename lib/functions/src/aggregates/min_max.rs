@@ -1,14 +1,13 @@
-use datafusion::arrow::array::{Array, ArrayRef, AsArray};
-use datafusion::arrow::datatypes::DataType;
+use datafusion::arrow::array::{Array, ArrayRef, AsArray, BooleanArray};
+use datafusion::arrow::datatypes::{DataType, UnionMode};
 use datafusion::logical_expr::{AggregateUDF, Volatility, create_udaf};
 use datafusion::physical_plan::Accumulator;
 use datafusion::scalar::ScalarValue;
 use rdf_fusion_common::DFResult;
 use rdf_fusion_encoding::typed_family::{
-    FamilyComparator, TypedFamilyArray, TypedFamilyEncodingRef, TypedFamilyId,
-    TypedFamilyScalar,
+    FamilyComparator, TypedFamilyEncoding, TypedFamilyEncodingRef,
 };
-use rdf_fusion_encoding::{EncodingArray, EncodingScalar, TermEncoding};
+use rdf_fusion_encoding::{EncodingScalar, TermEncoding};
 use std::cmp::Ordering;
 use std::sync::Arc;
 
@@ -51,34 +50,32 @@ enum MinMaxOperator {
 impl MinMaxOperator {
     /// Determines if the `new` value is "better" (more extreme) than the `current` value
     /// based on the ordering of `new.cmp(&current)`.
-    fn is_better(&self, cmp: Ordering) -> bool {
+    #[inline(always)]
+    fn is_better(self, cmp: Ordering) -> bool {
         match self {
             MinMaxOperator::Min => cmp == Ordering::Less,
             MinMaxOperator::Max => cmp == Ordering::Greater,
         }
     }
+}
 
-    /// Checks if the family can be completely skipped due to the new type being "worse" than the
-    /// current one.
-    fn can_skip_family(&mut self, current_type_id: Option<i8>, new_type_id: i8) -> bool {
-        if let Some(old_type_id) = current_type_id {
-            let type_cmp = new_type_id.cmp(&old_type_id);
-            if type_cmp != Ordering::Equal && !self.is_better(type_cmp) {
-                return true;
-            }
-        }
-        false
-    }
+/// Current state of [`SparqlMinMaxAccumulator`].
+#[derive(Debug)]
+enum MinMaxState {
+    Empty,
+    Error,
+    /// Current extreme family type id and a 1-element slice of that family's child [`ArrayRef`].
+    Value {
+        type_id: i8,
+        value: ArrayRef,
+    },
 }
 
 #[derive(Debug)]
 struct SparqlMinMaxAccumulator {
     encoding: TypedFamilyEncodingRef,
     operator: MinMaxOperator,
-    executed_once: bool,
-    extreme_family: Option<i8>,
-    extreme_value: Option<ScalarValue>,
-    error: bool,
+    state: MinMaxState,
 }
 
 impl SparqlMinMaxAccumulator {
@@ -87,158 +84,143 @@ impl SparqlMinMaxAccumulator {
         Self {
             encoding,
             operator,
-            executed_once: false,
-            extreme_family: None,
-            extreme_value: None,
-            error: false,
+            state: MinMaxState::Empty,
         }
     }
 
-    /// Encodes the current extrema as a [`TypedFamilyScalar`].
-    fn encode_extreme(&self) -> DFResult<TypedFamilyScalar> {
-        if self.error || !self.executed_once {
-            return Ok(self.encoding.create_scalar_null());
+    /// Encodes the current extreme as a [`ScalarValue`].
+    fn encode_extreme(&self) -> DFResult<ScalarValue> {
+        match &self.state {
+            MinMaxState::Empty | MinMaxState::Error => {
+                Ok(self.encoding.create_scalar_null().into_scalar_value())
+            }
+            MinMaxState::Value { type_id, value } => {
+                let inner = ScalarValue::try_from_array(value, 0)?;
+                Ok(ScalarValue::Union(
+                    Some((*type_id, Box::new(inner))),
+                    self.encoding.union_fields().clone(),
+                    UnionMode::Dense,
+                ))
+            }
         }
-        self.encoding
-            .try_new_scalar(self.extreme_value.clone().unwrap())
     }
 
-    /// Sets the state to given family and value.
-    fn set_extreme(
+    fn update_from_array(
         &mut self,
-        type_id: i8,
-        family_id: TypedFamilyId,
-        inner_scalar: ScalarValue,
+        values: &ArrayRef,
+        opt_filter: Option<&BooleanArray>,
     ) -> DFResult<()> {
-        self.extreme_family = Some(type_id);
-        self.extreme_value = Some(
-            self.encoding
-                .create_array_with_single_family(family_id, inner_scalar.to_array()?)?
-                .try_as_scalar(0)?
-                .into_scalar_value(),
-        );
-        self.executed_once = true;
-        Ok(())
-    }
+        if values.is_empty() || matches!(self.state, MinMaxState::Error) {
+            return Ok(());
+        }
 
-    /// Helper to find the extrema within a single child array.
-    fn find_child_extreme(
-        &self,
-        array: &ArrayRef,
-        comparator: &FamilyComparator,
-    ) -> Option<ScalarValue> {
-        let mut extreme_idx = 0;
-        for i in 1..array.len() {
-            match comparator(i, extreme_idx) {
-                Some(cmp) if self.operator.is_better(cmp) => {
-                    extreme_idx = i;
-                }
-                _ => {
-                    // For now, we simply ignore elements that cannot be compared to the current
-                    // extreme.
+        let arr = self.encoding.try_new_array(Arc::clone(values))?;
+        let union_array = arr.inner().as_union();
+        let type_ids = union_array.type_ids();
+        let offsets = union_array.offsets().expect("Dense union");
+        let filter =
+            opt_filter.filter(|f| !(f.null_count() == 0 && f.true_count() == f.len()));
+
+        // Pass 1: detect Null (error) and find the most extreme family type_id in this batch.
+        let mut best_tid: Option<i8> = None;
+        for row_idx in 0..values.len() {
+            if let Some(f) = filter
+                && !(f.is_valid(row_idx) && f.value(row_idx))
+            {
+                continue;
+            }
+            let tid = type_ids[row_idx];
+            if tid == TypedFamilyEncoding::NULL_TYPE_ID {
+                self.state = MinMaxState::Error;
+                return Ok(());
+            }
+            best_tid = match best_tid {
+                None => Some(tid),
+                Some(cur) if self.operator.is_better(tid.cmp(&cur)) => Some(tid),
+                Some(cur) => Some(cur),
+            };
+        }
+
+        let Some(best_tid) = best_tid else {
+            return Ok(());
+        };
+
+        // Skip entire batch if its best family cannot beat the currently stored family.
+        if let MinMaxState::Value { type_id, .. } = self.state {
+            let type_cmp = best_tid.cmp(&type_id);
+            if type_cmp != Ordering::Equal && !self.operator.is_better(type_cmp) {
+                return Ok(());
+            }
+        }
+
+        // Pass 2: find the winning offset within `best_tid` with at most one comparator call.
+        let child = union_array.child(best_tid);
+        let family = &self.encoding.type_families()[best_tid as usize];
+        let mut best_offset: Option<usize> = None;
+        let mut comparator: Option<Option<FamilyComparator>> = None;
+
+        for row_idx in 0..values.len() {
+            if type_ids[row_idx] != best_tid {
+                continue;
+            }
+            if let Some(f) = filter
+                && !(f.is_valid(row_idx) && f.value(row_idx))
+            {
+                continue;
+            }
+            let offset = offsets[row_idx] as usize;
+            match best_offset {
+                None => best_offset = Some(offset),
+                Some(cur_offset) => {
+                    let comp = comparator.get_or_insert_with(|| {
+                        family.comparator(Arc::clone(child), Arc::clone(child))
+                    });
+                    if let Some(c) = comp
+                        && let Some(cmp) = c(offset, cur_offset)
+                        && self.operator.is_better(cmp)
+                    {
+                        best_offset = Some(offset);
+                    }
                 }
             }
         }
-        Some(ScalarValue::try_from_array(array, extreme_idx).expect("Index exists"))
+
+        let best_offset = best_offset.expect("best_tid had at least one matching row");
+
+        // Compare against currently stored extreme if in the same family.
+        if let MinMaxState::Value {
+            type_id: cur_tid,
+            value: cur_arr,
+        } = &self.state
+            && *cur_tid == best_tid
+        {
+            let is_better = family
+                .comparator(Arc::clone(child), Arc::clone(cur_arr))
+                .and_then(|c| c(best_offset, 0))
+                .is_some_and(|cmp| self.operator.is_better(cmp));
+            if !is_better {
+                return Ok(());
+            }
+        }
+
+        self.state = MinMaxState::Value {
+            type_id: best_tid,
+            value: child.slice(best_offset, 1),
+        };
+        Ok(())
     }
 }
 
 impl Accumulator for SparqlMinMaxAccumulator {
-    fn update_batch(
-        &mut self,
-        values: &[ArrayRef],
-    ) -> Result<(), datafusion::error::DataFusionError> {
-        if values.is_empty() || self.error {
+    fn update_batch(&mut self, values: &[ArrayRef]) -> DFResult<()> {
+        if values.is_empty() {
             return Ok(());
         }
-
-        let arr = self.encoding.try_new_array(Arc::clone(&values[0]))?;
-
-        // Process every family in the batch (including Null)
-        for child in arr.non_empty_children() {
-            let new_family_id = child.family().family_id();
-
-            let new_type_id = self
-                .encoding
-                .find_typed_family_type_id(new_family_id)
-                .expect("Family must be part of the encoding");
-
-            if self
-                .operator
-                .can_skip_family(self.extreme_family, new_type_id)
-            {
-                continue;
-            }
-
-            let child_array = child.to_array();
-            let Some(comparator) = child
-                .family()
-                .comparator(Arc::clone(&child_array), Arc::clone(&child_array))
-            else {
-                let scalar = ScalarValue::try_from_array(&child_array, 0)?;
-                self.set_extreme(new_type_id, new_family_id, scalar)?;
-                return Ok(());
-            };
-
-            let Some(batch_extreme_inner) =
-                self.find_child_extreme(&child_array, &comparator)
-            else {
-                self.error = true;
-                return Ok(());
-            };
-
-            if !self.executed_once {
-                self.set_extreme(new_type_id, new_family_id, batch_extreme_inner)?;
-                continue;
-            }
-
-            let old_type_id = self.extreme_family.unwrap();
-            let type_cmp = new_type_id.cmp(&old_type_id);
-
-            if type_cmp != Ordering::Equal {
-                // Must be better due to the skip check above
-                self.set_extreme(new_type_id, new_family_id, batch_extreme_inner)?;
-            } else {
-                // 4. Otherwise compare_extrema with existing and choose the best
-                let current_extreme = self.extreme_value.as_ref().unwrap();
-                let current_tf_arr = TypedFamilyArray::new_unchecked(
-                    Arc::clone(&self.encoding),
-                    current_extreme.to_array()?,
-                );
-                let current_inner_arr = current_tf_arr.child_for_family_id(new_family_id);
-
-                let Some(comp) = child.family().comparator(
-                    Arc::clone(current_inner_arr),
-                    batch_extreme_inner.to_array()?,
-                ) else {
-                    self.error = true;
-                    return Ok(());
-                };
-
-                match comp(0, 0) {
-                    Some(cmp) => {
-                        // Reverse because comp(0, 0) compares `current` to `batch`
-                        if self.operator.is_better(cmp.reverse()) {
-                            self.set_extreme(
-                                new_type_id,
-                                new_family_id,
-                                batch_extreme_inner,
-                            )?;
-                        }
-                    }
-                    None => {
-                        self.error = true;
-                        return Ok(());
-                    }
-                }
-            }
-        }
-
-        Ok(())
+        self.update_from_array(&values[0], None)
     }
 
     fn evaluate(&mut self) -> DFResult<ScalarValue> {
-        Ok(self.encode_extreme()?.into_scalar_value())
+        self.encode_extreme()
     }
 
     fn size(&self) -> usize {
@@ -246,9 +228,10 @@ impl Accumulator for SparqlMinMaxAccumulator {
     }
 
     fn state(&mut self) -> DFResult<Vec<ScalarValue>> {
+        let executed_once = !matches!(self.state, MinMaxState::Empty);
         Ok(vec![
-            ScalarValue::Boolean(Some(self.executed_once)),
-            self.encode_extreme()?.into_scalar_value(),
+            ScalarValue::Boolean(Some(executed_once)),
+            self.encode_extreme()?,
         ])
     }
 
@@ -256,17 +239,8 @@ impl Accumulator for SparqlMinMaxAccumulator {
         if states.is_empty() {
             return Ok(());
         }
-
-        let executed_once_arr = states[0].as_boolean();
-        for (i, executed_once) in executed_once_arr.iter().enumerate() {
-            if executed_once == Some(true) {
-                let state_val = ScalarValue::try_from_array(&states[1], i)?;
-                let state_arr = state_val.to_array()?;
-                self.update_batch(&[state_arr])?;
-            }
-        }
-
-        Ok(())
+        let executed_once = states[0].as_boolean();
+        self.update_from_array(&states[1], Some(executed_once))
     }
 }
 
@@ -275,11 +249,12 @@ mod tests {
     use super::*;
     use crate::test_utils::evaluate_aggregate_for_test;
     use datafusion::arrow::array::{Int64Array, StringArray};
+    use datafusion::arrow::util::pretty::pretty_format_columns;
     use insta::assert_snapshot;
     use rdf_fusion_encoding::EncodingArray;
     use rdf_fusion_encoding::typed_family::{
         NumericFamily, NumericFamilyArray, StringFamily, StringFamilyArray, TypedFamily,
-        TypedFamilyArrayBuilder, TypedFamilyEncoding,
+        TypedFamilyArray, TypedFamilyArrayBuilder, TypedFamilyEncoding,
     };
     use std::sync::Arc;
 
@@ -397,6 +372,49 @@ mod tests {
         "
         );
 
+        Ok(())
+    }
+
+    #[test]
+    fn test_accumulator_merge_and_sliced_array() -> DFResult<()> {
+        let encoding = Arc::new(TypedFamilyEncoding::default());
+        let values =
+            NumericFamilyArray::new_integers(Int64Array::from(vec![100, 10, 20, 1]));
+        let typed = encoding.create_array_from_family(values)?.into_array_ref();
+        // Slice to [10, 20]
+        let sliced = typed.slice(1, 2);
+
+        let mut part1 =
+            SparqlMinMaxAccumulator::new(Arc::clone(&encoding), MinMaxOperator::Min);
+        part1.update_batch(&[sliced])?;
+
+        // Merge an empty partition state (executed_once = false) and part1's state
+        let mut empty_part =
+            SparqlMinMaxAccumulator::new(Arc::clone(&encoding), MinMaxOperator::Min);
+        let empty_state = empty_part.state()?;
+        let state1 = part1.state()?;
+
+        let mut final_acc =
+            SparqlMinMaxAccumulator::new(Arc::clone(&encoding), MinMaxOperator::Min);
+        for state in [empty_state, state1] {
+            let state_arrays: Vec<ArrayRef> = state
+                .into_iter()
+                .map(|s| s.to_array_of_size(1).unwrap())
+                .collect();
+            final_acc.merge_batch(&state_arrays)?;
+        }
+
+        let result = final_acc.evaluate()?.to_array_of_size(1)?;
+        assert_snapshot!(
+            pretty_format_columns("result", &[result])?,
+            @"
+        +-----------------------------------+
+        | result                            |
+        +-----------------------------------+
+        | {rdf-fusion.numeric={integer=10}} |
+        +-----------------------------------+
+        "
+        );
         Ok(())
     }
 
