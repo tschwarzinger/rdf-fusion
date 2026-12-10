@@ -1,7 +1,7 @@
-use crate::task_stream::TaskBoundStream;
-use axum::body::{Body, Bytes};
+use crate::error::RdfFusionServerError;
+use crate::repositories::query::results::streaming::stream_response;
+use axum::response::Response;
 use datafusion::arrow::array::RecordBatch;
-use datafusion::common::runtime::SpawnedTask;
 use futures::StreamExt;
 use rdf_fusion::common::{TermRef, ThinResult, Variable};
 use rdf_fusion::encoding::plain_term::decoders::DefaultPlainTermDecoder;
@@ -12,89 +12,30 @@ use rdf_fusion::execution::results::{
     WriterSolutionsSerializer,
 };
 use rdf_fusion::execution::sparql::QueryEvaluationError;
-use std::sync::{Arc, Mutex};
-use tokio::sync::mpsc;
-use tokio_stream::wrappers::ReceiverStream;
+use std::sync::Arc;
 
-#[derive(Clone, Default)]
-struct SharedBuffer(Arc<Mutex<Vec<u8>>>);
-
-impl SharedBuffer {
-    /// Extracts the accumulated bytes and resets the inner buffer
-    fn take_bytes(&self) -> Option<Bytes> {
-        let mut guard = self.0.lock().unwrap();
-        if guard.is_empty() {
-            None
-        } else {
-            Some(Bytes::from(std::mem::take(&mut *guard)))
-        }
-    }
-}
-
-impl std::io::Write for SharedBuffer {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-/// Serializes `solutions` according to `format`.
-pub fn serialize_solutions(
+/// Serializes `solutions` according to `format` into a streamed response.
+///
+/// See [`stream_response`] for how errors are reported.
+pub async fn serialize_solutions(
     solutions: QuerySolutionStream,
     format: QueryResultsFormat,
-) -> anyhow::Result<Body> {
-    let variables = solutions.variables().to_vec();
-    let shared_buffer = SharedBuffer::default();
+) -> Result<Response, RdfFusionServerError> {
+    stream_response(format.media_type(), move |sender| async move {
+        let variables = solutions.variables().to_vec();
+        let mut serializer = QueryResultsSerializer::from_format(format)
+            .serialize_solutions_to_writer(sender.buffer(), variables.clone())?;
 
-    let mut serializer = QueryResultsSerializer::from_format(format)
-        .serialize_solutions_to_writer(shared_buffer.clone(), variables.clone())?;
-
-    let (tx, rx) = mpsc::channel(4);
-
-    let task = SpawnedTask::spawn(async move {
-        // Helper macro to handle errors and send them across the channel
-        macro_rules! try_or_send_err {
-            ($res:expr) => {
-                match $res {
-                    Ok(val) => val,
-                    Err(e) => {
-                        let err =
-                            std::io::Error::new(std::io::ErrorKind::Other, e.to_string());
-                        let _ = tx.send(Err(err)).await;
-                        return;
-                    }
-                }
-            };
+        let mut stream = solutions.into_record_batch_stream()?;
+        while let Some(batch) = stream.next().await {
+            handle_record_batch(&mut serializer, &variables, batch?)?;
+            sender.flush().await?;
         }
 
-        let mut stream = try_or_send_err!(solutions.into_record_batch_stream());
-
-        while let Some(batch_res) = stream.next().await {
-            let batch = try_or_send_err!(batch_res);
-
-            try_or_send_err!(handle_record_batch(&mut serializer, &variables, batch));
-
-            if let Some(chunk) = shared_buffer.take_bytes()
-                && tx.send(Ok(chunk)).await.is_err()
-            {
-                return; // Receiver dropped, exit early
-            }
-        }
-
-        try_or_send_err!(serializer.finish());
-
-        if let Some(chunk) = shared_buffer.take_bytes() {
-            let _ = tx.send(Ok(chunk)).await;
-        }
-    });
-
-    // Dropping the task handle aborts the task, so the body stream must own it.
-    let stream = TaskBoundStream::new(ReceiverStream::new(rx), task);
-    Ok(Body::from_stream(stream))
+        serializer.finish()?;
+        Ok(())
+    })
+    .await
 }
 
 fn handle_record_batch<W: std::io::Write>(
@@ -156,4 +97,42 @@ fn get_term_iterators(
         .iter()
         .map(DefaultPlainTermDecoder::decode_terms)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::error_message;
+    use crate::repositories::query::results::test_utils::{
+        body_frames, failing_solutions,
+    };
+    use axum::http::StatusCode;
+
+    #[tokio::test]
+    async fn test_error_in_first_batch_is_internal() {
+        let result =
+            serialize_solutions(failing_solutions(&[]), QueryResultsFormat::Csv).await;
+
+        let Err(RdfFusionServerError::Internal(error)) = result else {
+            panic!("Expected an internal error");
+        };
+        assert!(error_message(&error).contains("boom"));
+    }
+
+    #[tokio::test]
+    async fn test_error_after_first_batch_is_appended() {
+        let solutions = failing_solutions(&[&["http://example.org/a"]]);
+        let response = serialize_solutions(solutions, QueryResultsFormat::Csv)
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let frames = body_frames(response).await;
+        let [rows, trailer, error] = frames.as_slice() else {
+            panic!("Unexpected frames: {frames:?}");
+        };
+        assert_eq!(rows, "s\r\nhttp://example.org/a\r\n");
+        assert!(trailer.starts_with("\n\n") && trailer.contains("boom"));
+        assert!(error.starts_with("<error:") && error.contains("boom"));
+    }
 }

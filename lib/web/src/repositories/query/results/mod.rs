@@ -1,13 +1,17 @@
+mod graph;
 mod solutions;
+mod streaming;
+#[cfg(test)]
+mod test_utils;
 
 use crate::error::RdfFusionServerError;
+use crate::repositories::query::results::graph::serialize_triples;
 use crate::repositories::query::results::solutions::serialize_solutions;
 use crate::repositories::service_description::ServiceDescription;
 use anyhow::Context;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use futures::StreamExt;
-use oxrdfio::{RdfFormat, RdfSerializer};
+use oxrdfio::RdfFormat;
 use rdf_fusion::execution::results::{
     QueryResults, QueryResultsFormat, QueryResultsSerializer,
 };
@@ -19,13 +23,7 @@ pub async fn serialize_query_result(
 ) -> anyhow::Result<HandleQueryResponse> {
     let response = match query_result {
         QueryResults::Solutions(solutions) => {
-            let format = query_format?;
-            let result = serialize_solutions(solutions, format)?;
-            Response::builder()
-                .status(StatusCode::OK)
-                .header("Content-Type", format.media_type())
-                .body(result)
-                .context("Could not build response")
+            serialize_solutions(solutions, query_format?).await?
         }
         QueryResults::Boolean(result) => {
             let format = query_format?;
@@ -38,30 +36,10 @@ pub async fn serialize_query_result(
                 .header("Content-Type", format.media_type())
                 .status(StatusCode::OK)
                 .body(buffer.into())
-                .context("Could not build response")
+                .context("Could not build response")?
         }
-        QueryResults::Graph(mut triples) => {
-            let format = rdf_format?;
-
-            let mut buffer = Vec::new();
-            let serializer = RdfSerializer::from_format(format);
-            let mut serializer = serializer.for_writer(&mut buffer);
-
-            while let Some(triple) = triples.next().await {
-                serializer.serialize_triple(triple?.as_ref())?;
-            }
-
-            serializer
-                .finish()
-                .context("Could not finalize serializer")?;
-
-            Response::builder()
-                .status(StatusCode::OK)
-                .header("Content-Type", format.media_type())
-                .body(buffer.into())
-                .context("Could not build response")
-        }
-    }?;
+        QueryResults::Graph(triples) => serialize_triples(triples, rdf_format?).await?,
+    };
     Ok(HandleQueryResponse::from(response))
 }
 

@@ -27,10 +27,16 @@ impl IntoResponse for RdfFusionServerError {
                 "Server is in read-only mode".to_owned(),
             ),
             RdfFusionServerError::Internal(e) => {
-                (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}"))
+                (StatusCode::INTERNAL_SERVER_ERROR, error_message(&e))
             }
         };
 
         (status, message).into_response()
     }
+}
+
+/// Renders an internal error, both for an error response and for an error that occurs while a
+/// response is streamed.
+pub fn error_message(error: &anyhow::Error) -> String {
+    format!("{error:#}")
 }
