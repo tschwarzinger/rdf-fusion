@@ -511,8 +511,8 @@ async fn test_parquet_scan_small_scan_materialization() {
     assert_snapshot!(
         plan,
         @"
-    ProjectionExec: expr=[ENC_PT(s@0) as s, ENC_PT(o@2) as o]
-      MaterializedQuadPatternExec: rows=2, source=[ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[?s ?p ?o], blank_node_mode=Variable, file_groups={1 group: [[buffered_test.parquet]]}, projection=[subject@1 as s, predicate@2 as p, object@3 as o], file_type=parquet]
+    ProjectionExec: expr=[ENC_PT(s@0) as s, ENC_PT(o@1) as o]
+      MaterializedQuadPatternExec: rows=2, source=[ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[?s ?p ?o], blank_node_mode=Variable, file_groups={1 group: [[buffered_test.parquet]]}, projection=[subject@1 as s, object@3 as o], file_type=parquet]
     "
     );
 }
