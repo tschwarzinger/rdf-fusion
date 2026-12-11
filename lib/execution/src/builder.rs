@@ -62,7 +62,8 @@ impl RdfFusionContextBuilder {
         apply_rdf_fusion_parquet_defaults(&mut session_config);
         let options = session_config.options_mut();
         options.execution.parquet.pushdown_filters = true;
-        // The BGP planner orders the joins itself (see `session_config_from_env_for_rdf_fusion`).
+        // The BGP planner orders the inner joins itself (see
+        // `session_config_from_env_for_rdf_fusion`).
         options.optimizer.join_reordering = false;
         self.with_session_config(Some(session_config))
     }
@@ -219,7 +220,8 @@ pub fn session_config_from_env_for_rdf_fusion() -> DFResult<SessionConfig> {
     let mut session_config = SessionConfig::from_env()?;
 
     // The BGP planner orders the joins (and chooses their build sides) itself. Swapping the
-    // inputs of the joins based on DataFusion's statistics is disabled by default.
+    // inputs of all joins based on DataFusion's statistics is disabled by default. The inputs of
+    // non-inner joins are still swapped (see `FastJoinSelection`).
     if std::env::var("DATAFUSION_OPTIMIZER_JOIN_REORDERING").is_err() {
         session_config.options_mut().optimizer.join_reordering = false;
     }

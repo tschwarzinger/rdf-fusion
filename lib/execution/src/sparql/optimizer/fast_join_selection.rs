@@ -1,22 +1,32 @@
 use datafusion::common::config::ConfigOptions;
-use datafusion::common::tree_node::{TreeNode, TreeNodeRecursion};
+use datafusion::common::tree_node::{Transformed, TreeNode, TreeNodeRecursion};
+use datafusion::common::{JoinType, Statistics};
 use datafusion::physical_optimizer::join_selection::JoinSelection;
 use datafusion::physical_optimizer::optimizer::ConfigOnlyContext;
 use datafusion::physical_optimizer::{PhysicalOptimizerContext, PhysicalOptimizerRule};
 use datafusion::physical_plan::execution_plan::replace_children_if_necessary;
-use datafusion::physical_plan::joins::{HashJoinExec, PartitionMode};
+use datafusion::physical_plan::joins::{HashJoinExec, NestedLoopJoinExec, PartitionMode};
+use datafusion::physical_plan::operator_statistics::StatisticsRegistry;
+use datafusion::physical_plan::statistics::{StatisticsArgs, StatisticsContext};
 use datafusion::physical_plan::{ExecutionPlan, ExecutionPlanProperties};
 use rdf_fusion_common::DFResult;
 use std::sync::Arc;
 
-/// Wraps DataFusion's [`JoinSelection`] rule to avoid unnecessary rebuilds when join reordering is
-/// disabled.
+/// Wraps DataFusion's [`JoinSelection`] rule to only swap the inputs of non-inner joins and to
+/// avoid unnecessary rebuilds when join reordering is disabled.
+///
+/// If `config.optimizer.join_reordering` is enabled, the call is delegated to [`JoinSelection`],
+/// which swaps the inputs of all joins based on their statistics.
+///
+/// Otherwise, only the inputs of non-inner joins (e.g., from `OPTIONAL`, `MINUS`, or
+/// `FILTER (NOT) EXISTS`) are swapped such that the smaller input becomes the build side (see
+/// [`FastJoinSelection::swap_non_inner_joins`]). Inner joins keep their order, as the BGP planner
+/// has already ordered them and chosen their build sides.
 ///
 /// Even when `join_reordering` is `false`, DataFusion's [`JoinSelection`] rebuilds every
 /// [`PartitionMode::CollectLeft`] [`HashJoinExec`] (and its ancestors via `transform_up`), which is
-/// a semantic no-op.
-///
-/// When `!config.optimizer.join_reordering` and every [`HashJoinExec`] has bounded inputs:
+/// a semantic no-op. Therefore, after swapping the non-inner joins, when every [`HashJoinExec`] has
+/// bounded inputs:
 /// - If no [`HashJoinExec`] uses [`PartitionMode::Auto`], the plan is returned unchanged.
 /// - If `target_partitions == 1` and every [`PartitionMode::Auto`] join has single-partition
 ///   inputs, those joins are converted directly to [`PartitionMode::CollectLeft`] without
@@ -31,14 +41,50 @@ impl FastJoinSelection {
         Self(JoinSelection::new())
     }
 
+    /// Swaps the inputs of non-inner joins if their left (build) input is larger than their right
+    /// (probe) input, using the same statistics and criteria as DataFusion's [`JoinSelection`].
+    ///
+    /// The partition mode of the joins is kept, such that it can be resolved afterward.
+    pub fn swap_non_inner_joins(
+        plan: Arc<dyn ExecutionPlan>,
+        context: &dyn PhysicalOptimizerContext,
+    ) -> DFResult<Arc<dyn ExecutionPlan>> {
+        let config = context.config_options();
+        let mut default_registry = None;
+        let registry = if config.optimizer.use_statistics_registry {
+            Some(context.statistics_registry().unwrap_or_else(|| {
+                default_registry
+                    .insert(StatisticsRegistry::default_with_builtin_providers())
+            }))
+        } else {
+            None
+        };
+
+        plan.transform_up(|node| {
+            if let Some(hash_join) = node.downcast_ref::<HashJoinExec>()
+                && is_swappable_non_inner(hash_join.join_type())
+                // Null-aware anti joins have specific side requirements.
+                && !hash_join.null_aware
+                && is_left_larger(hash_join.left(), hash_join.right(), registry)?
+            {
+                let mode = *hash_join.partition_mode();
+                return Ok(Transformed::yes(hash_join.swap_inputs(mode)?));
+            }
+            if let Some(nl_join) = node.downcast_ref::<NestedLoopJoinExec>()
+                && is_swappable_non_inner(nl_join.join_type())
+                && is_left_larger(nl_join.left(), nl_join.right(), registry)?
+            {
+                return Ok(Transformed::yes(nl_join.swap_inputs()?));
+            }
+            Ok(Transformed::no(node))
+        })
+        .map(|transformed| transformed.data)
+    }
+
     fn classify(
         plan: &Arc<dyn ExecutionPlan>,
         config: &ConfigOptions,
     ) -> DFResult<JoinAction> {
-        if config.optimizer.join_reordering {
-            return Ok(JoinAction::Delegate);
-        }
-
         let mut action = JoinAction::Skip;
         plan.apply(|node| {
             let Some(hash_join) = node.downcast_ref::<HashJoinExec>() else {
@@ -64,6 +110,43 @@ impl FastJoinSelection {
             Ok(TreeNodeRecursion::Continue)
         })?;
         Ok(action)
+    }
+}
+
+fn is_swappable_non_inner(join_type: &JoinType) -> bool {
+    *join_type != JoinType::Inner && join_type.supports_swap()
+}
+
+/// Returns whether the left input is larger than the right input. Compares the byte sizes and
+/// falls back to the row counts, like DataFusion's [`JoinSelection`].
+fn is_left_larger(
+    left: &Arc<dyn ExecutionPlan>,
+    right: &Arc<dyn ExecutionPlan>,
+    registry: Option<&StatisticsRegistry>,
+) -> DFResult<bool> {
+    let left = statistics(left.as_ref(), registry)?;
+    let right = statistics(right.as_ref(), registry)?;
+    Ok(
+        match (
+            left.total_byte_size.get_value(),
+            right.total_byte_size.get_value(),
+        ) {
+            (Some(l), Some(r)) => l > r,
+            _ => match (left.num_rows.get_value(), right.num_rows.get_value()) {
+                (Some(l), Some(r)) => l > r,
+                _ => false,
+            },
+        },
+    )
+}
+
+fn statistics(
+    plan: &dyn ExecutionPlan,
+    registry: Option<&StatisticsRegistry>,
+) -> DFResult<Arc<Statistics>> {
+    match registry {
+        Some(registry) => Ok(Arc::clone(registry.compute(plan)?.base_arc())),
+        None => StatisticsContext::new().compute(plan, &StatisticsArgs::new()),
     }
 }
 
@@ -121,6 +204,11 @@ impl PhysicalOptimizerRule for FastJoinSelection {
         plan: Arc<dyn ExecutionPlan>,
         context: &dyn PhysicalOptimizerContext,
     ) -> DFResult<Arc<dyn ExecutionPlan>> {
+        if context.config_options().optimizer.join_reordering {
+            return self.0.optimize_with_context(plan, context);
+        }
+
+        let plan = Self::swap_non_inner_joins(plan, context)?;
         match Self::classify(&plan, context.config_options())? {
             JoinAction::Skip => Ok(plan),
             JoinAction::ResolveAutoCollectLeft => resolve_auto_hash_joins(plan),
@@ -196,9 +284,10 @@ mod tests {
             Some(vec![0]),
             PartitionMode::CollectLeft,
         );
+        // The right input is larger, such that the left join is not swapped.
         let outer = hash_join(
             Arc::clone(&inner),
-            mem_exec("a", vec![2]),
+            mem_exec("a", (0..100).collect()),
             JoinType::Left,
             None,
             PartitionMode::Auto,
@@ -217,6 +306,47 @@ mod tests {
         assert_eq!(*resolved_outer.partition_mode(), PartitionMode::CollectLeft);
         // The already-resolved CollectLeft child must not be rebuilt.
         assert!(Arc::ptr_eq(resolved_outer.left(), &inner));
+    }
+
+    #[test]
+    fn fast_join_selection_swaps_non_inner_join_with_larger_left() {
+        let join = hash_join(
+            mem_exec("a", vec![1, 2, 3, 4, 5, 6]),
+            mem_exec("a", vec![1]),
+            JoinType::LeftAnti,
+            None,
+            PartitionMode::Auto,
+        );
+
+        let config = single_partition_config(false);
+        let optimized = FastJoinSelection::new().optimize(join, &config).unwrap();
+
+        let swapped = optimized.downcast_ref::<HashJoinExec>().unwrap();
+        assert_eq!(*swapped.join_type(), JoinType::RightAnti);
+        assert_eq!(*swapped.partition_mode(), PartitionMode::CollectLeft);
+    }
+
+    #[test]
+    fn fast_join_selection_keeps_inner_join_with_larger_left() {
+        let join = hash_join(
+            mem_exec("a", vec![1, 2, 3, 4, 5, 6]),
+            mem_exec("a", vec![1]),
+            JoinType::Inner,
+            None,
+            PartitionMode::Auto,
+        );
+
+        let config = single_partition_config(false);
+        let optimized = FastJoinSelection::new()
+            .optimize(Arc::clone(&join), &config)
+            .unwrap();
+
+        let resolved = optimized.downcast_ref::<HashJoinExec>().unwrap();
+        assert_eq!(*resolved.join_type(), JoinType::Inner);
+        assert!(Arc::ptr_eq(
+            resolved.left(),
+            join.downcast_ref::<HashJoinExec>().unwrap().left()
+        ));
     }
 
     #[test]

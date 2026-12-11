@@ -20,6 +20,7 @@ use datafusion::physical_plan::{ExecutionPlan, ExecutionPlanProperties, displaya
 use rdf_fusion::common::DFResult;
 use rdf_fusion::common::config::OptimizationLevel;
 use rdf_fusion::encoding::QuadStorageEncodingName;
+use rdf_fusion::execution::sparql::optimizer::FastJoinSelection;
 use rdf_fusion::execution::sparql::{
     QueryOptions, create_optimizer_rules, create_pyhsical_optimizer_rules,
 };
@@ -295,7 +296,10 @@ fn wrap_with_verification(
             wrapped.push(Arc::new(VerifyingRule {
                 label: "FastJoinSelection vs JoinSelection",
                 fast: vec![rule],
-                reference: vec![Arc::new(JoinSelection::new())],
+                reference: vec![
+                    Arc::new(SwapNonInnerJoins),
+                    Arc::new(JoinSelection::new()),
+                ],
                 stats: Arc::clone(&stats.join_selection),
             }));
         } else if name == ensure_name {
@@ -393,6 +397,37 @@ fn wrap_with_verification(
     }
 
     wrapped
+}
+
+/// Runs [`FastJoinSelection::swap_non_inner_joins`], such that [`JoinSelection`] (with
+/// `join_reordering` disabled) can serve as the reference for the rest of [`FastJoinSelection`].
+#[derive(Debug)]
+struct SwapNonInnerJoins;
+
+impl PhysicalOptimizerRule for SwapNonInnerJoins {
+    fn optimize(
+        &self,
+        plan: Arc<dyn ExecutionPlan>,
+        config: &ConfigOptions,
+    ) -> DFResult<Arc<dyn ExecutionPlan>> {
+        self.optimize_with_context(plan, &ConfigOnlyContext::new(config))
+    }
+
+    fn optimize_with_context(
+        &self,
+        plan: Arc<dyn ExecutionPlan>,
+        context: &dyn PhysicalOptimizerContext,
+    ) -> DFResult<Arc<dyn ExecutionPlan>> {
+        FastJoinSelection::swap_non_inner_joins(plan, context)
+    }
+
+    fn name(&self) -> &str {
+        "swap_non_inner_joins"
+    }
+
+    fn schema_check(&self) -> bool {
+        true
+    }
 }
 
 #[derive(Debug)]
