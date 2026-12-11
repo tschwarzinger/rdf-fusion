@@ -1,3 +1,4 @@
+use crate::memory::{MemoryFraction, saturating_bytes};
 use crate::{DFResult, RdfSortOrder};
 use datafusion::common::config::{ConfigEntry, ConfigExtension, ExtensionOptions};
 use datafusion::error::DataFusionError;
@@ -95,10 +96,43 @@ impl FromStr for OptimizationLevel {
 }
 
 /// Local configuration for RDF Fusion.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LocalOptions {
-    /// Local workspace directory for storing cache/DB files.
+    /// Local workspace directory for storing cache/DB files (e.g., the local object id
+    /// dictionaries of Delta storages). Without a work directory, these are kept in memory.
+    ///
+    /// Defaults to `rdf-fusion` in the system's temporary directory (see
+    /// [`LocalOptions::default_work_dir`]). Setting the option to an empty string disables the
+    /// work directory.
     pub work_dir: Option<String>,
+}
+
+impl LocalOptions {
+    /// Returns the default work directory, `rdf-fusion` in the system's temporary directory.
+    /// Returns [`None`] on WebAssembly, which has no file system.
+    pub fn default_work_dir() -> Option<String> {
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        {
+            Some(
+                std::env::temp_dir()
+                    .join("rdf-fusion")
+                    .to_string_lossy()
+                    .into_owned(),
+            )
+        }
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        {
+            None
+        }
+    }
+}
+
+impl Default for LocalOptions {
+    fn default() -> Self {
+        Self {
+            work_dir: Self::default_work_dir(),
+        }
+    }
 }
 
 /// Storage configuration for RDF Fusion.
@@ -123,7 +157,8 @@ pub struct ParquetStorageOptions {
     pub data_cache_enabled: bool,
     /// The size of the blocks used for caching object store reads in bytes.
     pub data_cache_block_size: usize,
-    /// The number of blocks to cache for object store reads.
+    /// The number of blocks to cache for object store reads. By default, the cache uses a
+    /// fraction of the system's memory (see [`default_data_cache_num_blocks`]).
     pub data_cache_num_blocks: usize,
     /// The number of leading sort columns that the Parquet writers write with page-level
     /// statistics. The remaining sort columns only have chunk-level statistics, which keeps the
@@ -131,13 +166,48 @@ pub struct ParquetStorageOptions {
     pub page_statistics_columns: usize,
 }
 
+impl ParquetStorageOptions {
+    /// Returns the memory of the block cache for object store reads in bytes, or `0` if the
+    /// cache is disabled.
+    pub fn data_cache_memory(&self) -> usize {
+        if self.data_cache_enabled {
+            self.data_cache_block_size
+                .saturating_mul(self.data_cache_num_blocks)
+        } else {
+            0
+        }
+    }
+}
+
+/// The default size of the blocks of the block caches for object store reads (2 MiB).
+pub const DEFAULT_DATA_CACHE_BLOCK_SIZE: usize = 2 * 1024 * 1024;
+
+/// The memory of the block caches for object store reads: 10% of the system's memory, between
+/// 256 MiB and 32 GiB.
+///
+/// For storages on object stores, the block cache is the only cache of the data pages. Its large
+/// blocks also combine neighboring small reads into one request.
+const DATA_CACHE_MEMORY: MemoryFraction = MemoryFraction {
+    fraction: 0.1,
+    min: 256 * 1024 * 1024,
+    max: saturating_bytes(32 * 1024 * 1024 * 1024),
+};
+
+/// Returns the default number of blocks of size `block_size` of the block caches for object
+/// store reads, which are sized based on the system's memory.
+pub fn default_data_cache_num_blocks(block_size: usize) -> usize {
+    (DATA_CACHE_MEMORY.bytes() / block_size.max(1)).max(1)
+}
+
 impl Default for ParquetStorageOptions {
     fn default() -> Self {
         Self {
             sort_orders: Vec::new(),
             data_cache_enabled: false,
-            data_cache_block_size: 2 * 1024 * 1024,
-            data_cache_num_blocks: 1024,
+            data_cache_block_size: DEFAULT_DATA_CACHE_BLOCK_SIZE,
+            data_cache_num_blocks: default_data_cache_num_blocks(
+                DEFAULT_DATA_CACHE_BLOCK_SIZE,
+            ),
             page_statistics_columns: 4,
         }
     }
@@ -150,31 +220,79 @@ pub struct DeltaStorageOptions {
     pub log_max_age: Option<Duration>,
     /// The size of the claimed ranges for object IDs.
     pub object_id_claim_size: i64,
-    /// Maximum number of rows to buffer before committing.
+    /// Maximum number of rows to buffer before committing the new object IDs of an insertion.
+    /// Defaults to [`DeltaStorageOptions::DEFAULT_MAX_BUFFERED_ROWS`].
     pub max_buffered_rows: Option<usize>,
-    /// Maximum number of pending IDs to buffer before committing.
+    /// Maximum number of pending object IDs to buffer before committing them. Defaults to
+    /// [`DeltaStorageOptions::DEFAULT_MAX_BUFFERED_IDS`].
+    ///
+    /// Each commit writes a file to the dictionary table. Larger commits keep the number of files
+    /// small when loading large graphs.
     pub max_buffered_ids: Option<usize>,
-    /// The size of the cache in the local object id dictionary.
+    /// The number of entries in the cache of the local object id dictionary. [`None`] disables
+    /// the cache. By default, the cache uses a fraction of the system's memory (see
+    /// [`DeltaStorageOptions::default_object_id_cache_size`]).
     pub object_id_cache_size: Option<usize>,
-    /// Whether the system can assume that no other node is writing to the storage.
+    /// Whether the system can assume that no other node is writing to the storage. Storages on
+    /// the local file system (`file://`) always assume a single node.
     pub assume_single_node: bool,
     /// The size of the blocks used for caching object store reads.
     pub data_cache_block_size: usize,
-    /// The number of blocks to cache for object store reads.
+    /// The number of blocks to cache for object store reads. By default, the cache uses a
+    /// fraction of the system's memory (see [`default_data_cache_num_blocks`]). Storages on the
+    /// local file system (`file://`) or in memory (`memory://`) do not cache reads.
     pub data_cache_num_blocks: usize,
+}
+
+impl DeltaStorageOptions {
+    /// The default for [`DeltaStorageOptions::max_buffered_rows`].
+    pub const DEFAULT_MAX_BUFFERED_ROWS: usize = 1_000_000;
+    /// The default for [`DeltaStorageOptions::max_buffered_ids`].
+    pub const DEFAULT_MAX_BUFFERED_IDS: usize = 1_000_000;
+    /// The estimated memory of an entry in the object id cache (the term, plus an entry in the
+    /// caches of both directions).
+    pub const OBJECT_ID_CACHE_ENTRY_SIZE: usize = 256;
+    /// The memory of the object id cache: 5% of the system's memory, between 25 MiB (about 100k
+    /// entries) and 16 GiB (about 64M entries).
+    const OBJECT_ID_CACHE_MEMORY: MemoryFraction = MemoryFraction {
+        fraction: 0.05,
+        min: 100_000 * Self::OBJECT_ID_CACHE_ENTRY_SIZE,
+        max: saturating_bytes(64 * 1024 * 1024 * Self::OBJECT_ID_CACHE_ENTRY_SIZE as u64),
+    };
+
+    /// Returns the default number of entries in the object id cache, which is sized based on the
+    /// system's memory.
+    pub fn default_object_id_cache_size() -> usize {
+        Self::OBJECT_ID_CACHE_MEMORY.bytes() / Self::OBJECT_ID_CACHE_ENTRY_SIZE
+    }
+
+    /// Returns the estimated memory of the object id cache in bytes.
+    pub fn object_id_cache_memory(&self) -> usize {
+        self.object_id_cache_size
+            .unwrap_or(0)
+            .saturating_mul(Self::OBJECT_ID_CACHE_ENTRY_SIZE)
+    }
+
+    /// Returns the memory of the block cache for object store reads in bytes.
+    pub fn data_cache_memory(&self) -> usize {
+        self.data_cache_block_size
+            .saturating_mul(self.data_cache_num_blocks)
+    }
 }
 
 impl Default for DeltaStorageOptions {
     fn default() -> Self {
         Self {
             log_max_age: None,
-            object_id_claim_size: 100_000,
+            object_id_claim_size: 1_000_000,
             max_buffered_rows: None,
             max_buffered_ids: None,
-            object_id_cache_size: Some(100_000),
+            object_id_cache_size: Some(Self::default_object_id_cache_size()),
             assume_single_node: false,
-            data_cache_block_size: 2 * 1024 * 1024, // 2 MiB
-            data_cache_num_blocks: 1024,
+            data_cache_block_size: DEFAULT_DATA_CACHE_BLOCK_SIZE,
+            data_cache_num_blocks: default_data_cache_num_blocks(
+                DEFAULT_DATA_CACHE_BLOCK_SIZE,
+            ),
         }
     }
 }
@@ -235,7 +353,7 @@ impl ExtensionOptions for RdfFusionOptions {
                 })?;
             }
             "local.work_dir" => {
-                self.local.work_dir = Some(value.to_string());
+                self.local.work_dir = (!value.is_empty()).then(|| value.to_string());
             }
             "storage.delta.assume_single_node" => {
                 let value: bool = value.parse().map_err(|e| {

@@ -24,5 +24,8 @@ oxiri.workspace = true
 oxrdf.workspace = true
 oxrdfio.workspace = true
 
+[target.'cfg(not(all(target_arch = "wasm32", target_os = "unknown")))'.dependencies]
+sysinfo.workspace = true
+
 [lints]
 workspace = true

@@ -13,7 +13,7 @@ use datafusion::physical_plan::{
     SendableRecordBatchStream,
 };
 use rdf_fusion_common::DFResult;
-use rdf_fusion_common::config::RdfFusionSessionConfigExt;
+use rdf_fusion_common::config::{DeltaStorageOptions, RdfFusionSessionConfigExt};
 use std::sync::Arc;
 
 #[derive(Debug)]
@@ -139,11 +139,11 @@ impl ExecutionPlan for EncodeAsObjectIdDeltaExec {
         let max_buffered_rows = self
             .max_buffered_rows
             .or(options.storage.delta.max_buffered_rows)
-            .unwrap_or(100_000);
+            .unwrap_or(DeltaStorageOptions::DEFAULT_MAX_BUFFERED_ROWS);
         let max_buffered_ids = self
             .max_buffered_ids
             .or(options.storage.delta.max_buffered_ids)
-            .unwrap_or(10_000);
+            .unwrap_or(DeltaStorageOptions::DEFAULT_MAX_BUFFERED_IDS);
         let _commit_failures =
             MetricBuilder::new(&self.metrics).counter("commit_failures", partition);
 

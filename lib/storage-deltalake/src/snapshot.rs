@@ -34,7 +34,7 @@ pub struct DeltaQuadsStorageSnapshot {
     version: u64,
     options: DeltaStorageOptions,
     transactional_changeset: Option<DeltaQuadsStorageLogChangesetRef>,
-    cache: Arc<BlockCache>,
+    cache: Option<Arc<BlockCache>>,
 }
 
 impl DeltaQuadsStorageSnapshot {
@@ -46,7 +46,7 @@ impl DeltaQuadsStorageSnapshot {
         object_id_mapping: Option<Arc<DeltaObjectIdDictionary>>,
         options: DeltaStorageOptions,
         version: u64,
-        cache: Arc<BlockCache>,
+        cache: Option<Arc<BlockCache>>,
     ) -> Self {
         Self {
             log,
@@ -62,10 +62,6 @@ impl DeltaQuadsStorageSnapshot {
 
     pub fn log(&self) -> &Arc<DeltaQuadsStorageLog> {
         &self.log
-    }
-
-    pub fn cache(&self) -> &Arc<BlockCache> {
-        &self.cache
     }
 
     pub fn quad_tables(&self) -> &[DeltaQuadsQuadTableSnapshot] {
@@ -112,7 +108,7 @@ impl DeltaQuadsStorageSnapshot {
             pattern.clone(),
             self.encoding().clone(),
         )
-        .with_cache(Arc::clone(self.cache()))
+        .with_cache(self.cache.clone())
         .with_best_quad_table(self.quad_tables())
         .map_err(|e| StorageError::Other(Box::new(e)))?
         .with_changeset_for_log(self.log(), Some(self.version))
@@ -188,7 +184,7 @@ impl QuadStorageSnapshot for DeltaQuadsStorageSnapshot {
             QuadPattern::all_quads(),
             self.encoding.clone(),
         )
-        .with_cache(Arc::clone(&self.cache))
+        .with_cache(self.cache.clone())
         .with_best_quad_table(&self.quad_tables)
         .map_err(|e| StorageError::Other(Box::new(e)))?
         .with_changeset_for_log(&self.log, Some(self.version))

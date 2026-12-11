@@ -134,8 +134,8 @@ impl DeltaQuadsStorageScanPlanBuilder {
         self
     }
 
-    pub fn with_cache(mut self, cache: Arc<BlockCache>) -> Self {
-        self.cache = Some(cache);
+    pub fn with_cache(mut self, cache: Option<Arc<BlockCache>>) -> Self {
+        self.cache = cache;
         self
     }
 

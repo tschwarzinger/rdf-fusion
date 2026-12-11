@@ -4,11 +4,14 @@ use crate::storage::delta::{
 use datafusion::arrow::datatypes::{Field, Schema};
 use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::execution::SessionStateBuilder;
+use datafusion::prelude::SessionConfig;
 use datafusion::prelude::SessionContext;
 use deltalake::logstore::{StorageConfig, logstore_with};
 use object_store::ObjectStore;
+use object_store::local::LocalFileSystem;
 use object_store::memory::InMemory;
 use rdf_fusion_common::NamedNodeRef;
+use rdf_fusion_common::config::RdfFusionOptions;
 use rdf_fusion_common::quads::{COL_GRAPH, COL_OBJECT, COL_PREDICATE, COL_SUBJECT};
 use rdf_fusion_encoding::EncodingArray;
 use rdf_fusion_encoding::QuadStorageEncodingName;
@@ -16,7 +19,7 @@ use rdf_fusion_encoding::plain_term::{PlainTermArrayElementBuilder, PlainTermEnc
 use rdf_fusion_extensions::storage::QuadStorage;
 use rdf_fusion_storage::quad_tables::QuadTableName;
 use rdf_fusion_storage_deltalake::DeltaQuadsStorage;
-use rdf_fusion_storage_deltalake::DeltaQuadsStorageBuilder;
+use rdf_fusion_storage_deltalake::{DeltaQuadsStorageBuilder, LoadMode};
 use std::sync::Arc;
 use url::Url;
 
@@ -384,4 +387,105 @@ async fn test_parallel_encoding_streams() {
 
     // 100 unique subjects + 1 predicate + 10_000 objects = 10101
     assert_eq!(local_dict.len().await.unwrap(), 10101);
+}
+
+/// Creates a [`SessionContext`] whose local object id dictionaries are stored in `work_dir`.
+fn create_session_with_work_dir(work_dir: &std::path::Path) -> SessionContext {
+    let mut options = RdfFusionOptions::default();
+    options.local.work_dir = Some(work_dir.to_string_lossy().into_owned());
+    SessionContext::new_with_config(SessionConfig::new().with_option_extension(options))
+}
+
+/// Creates or loads a Delta storage with object ids in `directory` on the local file system.
+async fn create_local_storage(
+    directory: &std::path::Path,
+    session: &SessionContext,
+) -> Arc<DeltaQuadsStorage> {
+    Arc::new(try_create_local_storage(directory, session).await.unwrap())
+}
+
+async fn try_create_local_storage(
+    directory: &std::path::Path,
+    session: &SessionContext,
+) -> Result<DeltaQuadsStorage, String> {
+    std::fs::create_dir_all(directory).unwrap();
+    let url = Url::from_directory_path(directory).unwrap();
+    let log_store = logstore_with(
+        Arc::new(LocalFileSystem::new()) as Arc<dyn ObjectStore>,
+        &url,
+        StorageConfig::default(),
+    )
+    .unwrap();
+    DeltaQuadsStorageBuilder::new()
+        .with_log_store(log_store)
+        .with_encoding(QuadStorageEncodingName::ObjectId)
+        .with_load_mode(LoadMode::Load(Box::new(session.state())))
+        .build()
+        .await
+        .map_err(|error| error.to_string())
+}
+
+async fn local_dictionary_len(storage: &DeltaQuadsStorage) -> u64 {
+    storage
+        .delta_object_id_mapping()
+        .expect("Should have an object id mapping")
+        .dictionary()
+        .snapshot()
+        .await
+        .unwrap()
+        .len()
+        .await
+        .unwrap()
+}
+
+fn count_local_dictionaries(work_dir: &std::path::Path) -> usize {
+    std::fs::read_dir(work_dir.join("dictionaries"))
+        .unwrap()
+        .count()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_local_dictionary_is_not_reused_for_recreated_storage() {
+    let work_dir = tempfile::tempdir().unwrap();
+    let data_dir = tempfile::tempdir().unwrap();
+    let store_dir = data_dir.path().join("store");
+    let session = create_session_with_work_dir(work_dir.path());
+
+    let storage = create_local_storage(&store_dir, &session).await;
+    populate_storage(Arc::clone(&storage), "http://example.org/s1").await;
+    assert_eq!(local_dictionary_len(&storage).await, 3);
+    drop(storage);
+    assert_eq!(count_local_dictionaries(work_dir.path()), 1);
+
+    // A new storage at the same location must not see the terms of the deleted one.
+    std::fs::remove_dir_all(&store_dir).unwrap();
+    let storage = create_local_storage(&store_dir, &session).await;
+    assert_eq!(local_dictionary_len(&storage).await, 0);
+    populate_storage(Arc::clone(&storage), "http://example.org/s2").await;
+    drop(storage);
+    assert_eq!(count_local_dictionaries(work_dir.path()), 2);
+
+    let storage = create_local_storage(&store_dir, &session).await;
+    assert_eq!(local_dictionary_len(&storage).await, 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_local_dictionary_in_use_is_an_error() {
+    let work_dir = tempfile::tempdir().unwrap();
+    let data_dir = tempfile::tempdir().unwrap();
+    let store_dir = data_dir.path().join("store");
+    let session = create_session_with_work_dir(work_dir.path());
+
+    let storage = create_local_storage(&store_dir, &session).await;
+    populate_storage(Arc::clone(&storage), "http://example.org/s1").await;
+
+    // The first storage still uses the local dictionary on disk.
+    let error = try_create_local_storage(&store_dir, &session)
+        .await
+        .err()
+        .expect("opening the storage should fail");
+    assert!(
+        error.contains("Cannot open the local dictionary"),
+        "{error}"
+    );
 }

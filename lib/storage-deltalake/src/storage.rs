@@ -50,7 +50,7 @@ pub struct DeltaQuadsStorage {
     /// Options
     options: DeltaStorageOptions,
     /// Cached object store
-    cache: Arc<BlockCache>,
+    cache: Option<Arc<BlockCache>>,
 }
 
 impl DeltaQuadsStorage {
@@ -148,12 +148,7 @@ impl DeltaQuadsStorage {
             quad_tables.push(Arc::new(new_quad_table));
         }
 
-        let cache = cache.unwrap_or_else(|| {
-            Arc::new(BlockCache::new(
-                options.storage.delta.data_cache_block_size,
-                options.storage.delta.data_cache_num_blocks,
-            ))
-        });
+        let cache = cache.or_else(|| default_block_cache(options, &base_url));
 
         Ok(Self {
             log: Arc::new(log),
@@ -276,12 +271,7 @@ impl DeltaQuadsStorage {
             quad_tables.push(Arc::new(new_quad_table));
         }
 
-        let cache = cache.unwrap_or_else(|| {
-            Arc::new(BlockCache::new(
-                options.storage.delta.data_cache_block_size,
-                options.storage.delta.data_cache_num_blocks,
-            ))
-        });
+        let cache = cache.or_else(|| default_block_cache(&options, &base_url));
 
         Ok(Self {
             log: Arc::new(log),
@@ -294,9 +284,9 @@ impl DeltaQuadsStorage {
         })
     }
 
-    /// Returns the [`BlockCache`] of the storage.
-    pub fn cache(&self) -> &Arc<BlockCache> {
-        &self.cache
+    /// Returns the [`BlockCache`] of the storage, if reads are cached.
+    pub fn cache(&self) -> Option<&Arc<BlockCache>> {
+        self.cache.as_ref()
     }
 
     /// Returns the log that records the changes made to the storage.
@@ -361,7 +351,7 @@ impl DeltaQuadsStorage {
             self.object_id_mapping.clone(),
             self.options.clone(),
             version,
-            Arc::clone(&self.cache),
+            self.cache.clone(),
         ))
     }
 }
@@ -483,4 +473,21 @@ impl QuadStorage for DeltaQuadsStorage {
 
         Ok(())
     }
+}
+
+/// Creates the default [`BlockCache`] for reads of the storage at `base_url`.
+///
+/// Reads from the local file system (`file://`) are not cached, as the operating system already
+/// caches them in its page cache. Neither are reads from memory (`memory://`).
+fn default_block_cache(
+    options: &RdfFusionOptions,
+    base_url: &url::Url,
+) -> Option<Arc<BlockCache>> {
+    if matches!(base_url.scheme(), "file" | "memory") {
+        return None;
+    }
+    Some(Arc::new(BlockCache::new(
+        options.storage.delta.data_cache_block_size,
+        options.storage.delta.data_cache_num_blocks,
+    )))
 }

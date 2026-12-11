@@ -15,9 +15,11 @@ use deltalake::logstore::{IORuntime, StorageConfig, logstore_with};
 use object_store::aws::AmazonS3Builder;
 use object_store::http::HttpBuilder;
 use rdf_fusion::common::config::{RdfFusionOptions, RdfFusionSessionConfigExt};
+use rdf_fusion::common::memory::available_memory;
 use rdf_fusion::encoding::QuadStorageEncodingName;
 use rdf_fusion::execution::{
-    RdfFusionContext, RdfFusionContextBuilder, session_config_from_env_for_rdf_fusion,
+    RdfFusionContext, RdfFusionContextBuilder, default_metadata_cache_limit,
+    session_config_from_env_for_rdf_fusion,
 };
 use rdf_fusion::storage::delta::{DeltaQuadsStorageBuilder, LoadMode};
 use rdf_fusion::storage::parquet::ParquetQuadStorage;
@@ -147,13 +149,13 @@ pub async fn main() -> anyhow::Result<()> {
 async fn create_store(args: &Args) -> anyhow::Result<Store> {
     let location = Url::parse(&resolve_location(&args.storage.location)?)
         .context("Invalid object store URL")?;
-    let session_config = create_cli_session_config(&location)?;
+    let session_config = create_cli_session_config(&location, &args.command)?;
     let rdf_fusion_options = session_config
         .rdf_fusion_options()
         .expect("RDF fusion options must be set")
         .clone();
 
-    let runtime_env = build_runtime_env(args)?;
+    let runtime_env = build_runtime_env(args, &rdf_fusion_options)?;
 
     let encoding = QuadStorageEncodingName::from_str(&args.storage.encoding)?;
 
@@ -199,15 +201,21 @@ async fn create_store(args: &Args) -> anyhow::Result<Store> {
     Ok(Store::new(context))
 }
 
-/// Creates the session config of the CLI for a store at `location`.
-fn create_cli_session_config(location: &Url) -> anyhow::Result<SessionConfig> {
+/// Creates the session config of the CLI for a store at `location` that executes `command`.
+fn create_cli_session_config(
+    location: &Url,
+    command: &Command,
+) -> anyhow::Result<SessionConfig> {
     let mut config = session_config_from_env_for_rdf_fusion()?;
 
     // CLI-specific overrides
     //
-    // A single partition avoids the repartitioning overhead, which dominates for the selective
-    // queries that are typical for SPARQL workloads.
-    if env::var("DATAFUSION_EXECUTION_TARGET_PARTITIONS").is_err() {
+    // For queries, a single partition avoids the repartitioning overhead, which dominates for the
+    // selective queries that are typical for SPARQL workloads. Loading and optimizing keep
+    // DataFusion's default (the number of cores), as they parse, encode, and write the quads in
+    // parallel.
+    let is_bulk_command = matches!(command, Command::Load { .. } | Command::Optimize);
+    if env::var("DATAFUSION_EXECUTION_TARGET_PARTITIONS").is_err() && !is_bulk_command {
         config = config.with_target_partitions(1);
     }
 
@@ -278,10 +286,9 @@ async fn create_delta_storage(
 async fn create_context_for_parquet_load(
     args: &Args,
 ) -> anyhow::Result<RdfFusionContext> {
-    let runtime_env = build_runtime_env(args)?;
-
     let mut session_config = session_config_from_env_for_rdf_fusion()?;
     let rdf_fusion_options = RdfFusionOptions::from_env()?;
+    let runtime_env = build_runtime_env(args, &rdf_fusion_options)?;
     session_config
         .options_mut()
         .extensions
@@ -345,51 +352,97 @@ fn resolve_location(location: &str) -> anyhow::Result<String> {
     }
 }
 
-/// The fraction of the system memory that is used as the default memory limit.
+/// The fraction of the system memory that is shared by the memory pool and the caches.
 ///
 /// The memory pool only tracks large allocations of operators (e.g., hash tables, sort buffers).
-/// The remaining memory is left for untracked allocations (e.g., caches, record batches in flight)
-/// and other processes.
-const DEFAULT_MEMORY_LIMIT_FRACTION: f64 = 0.7;
+/// The remaining memory is left for untracked allocations (e.g., record batches in flight) and
+/// other processes.
+const DEFAULT_MEMORY_FRACTION: f64 = 0.8;
 
-/// Returns the default memory limit, a fraction of the total memory of the system.
+/// The smallest fraction of the system memory that is used as the default memory limit, even if
+/// the caches use more memory.
+const MIN_MEMORY_LIMIT_FRACTION: f64 = 0.1;
+
+/// Returns the default memory limit of the memory pool.
+///
+/// The memory pool and the caches (`cache_memory` bytes) share a fraction of the total memory of
+/// the system ([`DEFAULT_MEMORY_FRACTION`]). The caches are not tracked by the memory pool, so
+/// their memory is subtracted from its limit.
 ///
 /// If the process runs in a cgroup with a memory limit (e.g., a container), the limit of the
 /// cgroup is used instead of the system's memory. Returns [`None`] if the memory cannot be
 /// determined.
-fn default_memory_limit() -> Option<usize> {
-    let mut system = sysinfo::System::new();
-    system.refresh_memory();
-
-    let system_memory = system.total_memory();
-    let total_memory = system
-        .cgroup_limits()
-        .map(|limits| limits.total_memory)
-        .filter(|&memory| memory > 0)
-        .map_or(system_memory, |memory| memory.min(system_memory));
-    if total_memory == 0 {
+fn default_memory_limit(cache_memory: usize) -> Option<usize> {
+    let Some(total_memory) = available_memory() else {
         warn!("Could not determine the system memory. Running without a memory limit.");
         return None;
-    }
+    };
+    Some(memory_limit_for(total_memory, cache_memory))
+}
 
+/// Returns the memory limit of the memory pool for the `total_memory` of the system and the
+/// `cache_memory` of the caches (see [`default_memory_limit`]).
+fn memory_limit_for(total_memory: usize, cache_memory: usize) -> usize {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let limit = (total_memory as f64 * DEFAULT_MEMORY_LIMIT_FRACTION) as usize;
-    Some(limit)
+    let fraction_of_memory = |fraction: f64| (total_memory as f64 * fraction) as usize;
+    let limit = fraction_of_memory(DEFAULT_MEMORY_FRACTION).saturating_sub(cache_memory);
+    let min_limit = fraction_of_memory(MIN_MEMORY_LIMIT_FRACTION);
+    if limit < min_limit {
+        warn!(
+            "The caches use {cache_memory} bytes of {total_memory} bytes of memory. Limiting the \
+             memory pool to {min_limit} bytes."
+        );
+    }
+    limit.max(min_limit)
+}
+
+/// Returns the memory of the caches of the storage of `args` that are not tracked by the memory
+/// pool, except for the metadata cache.
+fn storage_cache_memory(
+    args: &Args,
+    options: &RdfFusionOptions,
+) -> anyhow::Result<usize> {
+    let location = Url::parse(&resolve_location(&args.storage.location)?)
+        .context("Invalid object store URL")?;
+    let memory = match args.storage.storage_type {
+        cli::QuadStorageType::DeltaQuads => {
+            let encoding = QuadStorageEncodingName::from_str(&args.storage.encoding)?;
+            let object_id_cache = match encoding {
+                QuadStorageEncodingName::ObjectId => {
+                    options.storage.delta.object_id_cache_memory()
+                }
+                _ => 0,
+            };
+            let block_cache = if is_remote_location(&location) {
+                options.storage.delta.data_cache_memory()
+            } else {
+                0
+            };
+            object_id_cache + block_cache
+        }
+        cli::QuadStorageType::Parquet => options.storage.parquet.data_cache_memory(),
+    };
+    Ok(memory)
 }
 
 /// Creates a [`RuntimeEnvBuilder`] configured from the `DATAFUSION_RUNTIME_*` environment
 /// variables.
 ///
 /// Supported variables:
-/// - `DATAFUSION_RUNTIME_MEMORY_LIMIT` (defaults to a fraction of the system memory)
-/// - `DATAFUSION_RUNTIME_METADATA_CACHE_LIMIT`
+/// - `DATAFUSION_RUNTIME_MEMORY_LIMIT` (defaults to a fraction of the system memory minus the
+///   memory of the caches, see [`default_memory_limit`])
+/// - `DATAFUSION_RUNTIME_METADATA_CACHE_LIMIT` (defaults to a fraction of the system memory)
 /// - `DATAFUSION_RUNTIME_TEMP_DIRECTORY`
 /// - `DATAFUSION_RUNTIME_MAX_TEMP_DIRECTORY_SIZE`
-fn runtime_env_builder_from_env() -> anyhow::Result<RuntimeEnvBuilder> {
-    let mut cache_config = CacheManagerConfig::default();
-    if let Some(limit) = read_capacity_env("DATAFUSION_RUNTIME_METADATA_CACHE_LIMIT")? {
-        cache_config = cache_config.with_metadata_cache_limit(limit);
-    }
+fn runtime_env_builder_from_env(
+    args: &Args,
+    options: &RdfFusionOptions,
+) -> anyhow::Result<RuntimeEnvBuilder> {
+    let metadata_cache_limit =
+        read_capacity_env("DATAFUSION_RUNTIME_METADATA_CACHE_LIMIT")?
+            .unwrap_or_else(default_metadata_cache_limit);
+    let cache_config =
+        CacheManagerConfig::default().with_metadata_cache_limit(metadata_cache_limit);
 
     let mut disk_manager = DiskManagerBuilder::default();
     if let Ok(path) = env::var("DATAFUSION_RUNTIME_TEMP_DIRECTORY") {
@@ -404,8 +457,14 @@ fn runtime_env_builder_from_env() -> anyhow::Result<RuntimeEnvBuilder> {
         .with_disk_manager_builder(disk_manager)
         .with_cache_manager(cache_config);
 
-    let memory_limit = read_capacity_env("DATAFUSION_RUNTIME_MEMORY_LIMIT")?
-        .or_else(default_memory_limit);
+    let memory_limit = match read_capacity_env("DATAFUSION_RUNTIME_MEMORY_LIMIT")? {
+        Some(limit) => Some(limit),
+        None => {
+            let cache_memory =
+                metadata_cache_limit.saturating_add(storage_cache_memory(args, options)?);
+            default_memory_limit(cache_memory)
+        }
+    };
     if let Some(memory_limit) = memory_limit {
         builder = builder.with_memory_pool(Arc::new(TrackConsumersPool::new(
             FairSpillPool::new(memory_limit),
@@ -426,8 +485,11 @@ fn read_capacity_env(name: &str) -> anyhow::Result<Option<usize>> {
 }
 
 /// Builds the runtime environment from the given arguments.
-fn build_runtime_env(args: &Args) -> anyhow::Result<Arc<RuntimeEnv>> {
-    let mut builder = runtime_env_builder_from_env()?;
+fn build_runtime_env(
+    args: &Args,
+    options: &RdfFusionOptions,
+) -> anyhow::Result<Arc<RuntimeEnv>> {
+    let mut builder = runtime_env_builder_from_env(args, options)?;
     let registry = Arc::clone(&builder.object_store_registry);
 
     // Register s3-compatible object store if its in the arguments
@@ -550,5 +612,13 @@ mod tests {
         assert!(!is_remote("file:///tmp/dataset/"));
         assert!(!is_remote("memory:///"));
         assert!(is_remote("s3a://bucket.endpoint/dataset/"));
+    }
+
+    #[test]
+    fn memory_limit_leaves_memory_for_caches() {
+        const GIB: usize = 1024 * 1024 * 1024;
+        assert_eq!(memory_limit_for(10 * GIB, 0), 8 * GIB);
+        assert_eq!(memory_limit_for(10 * GIB, 2 * GIB), 6 * GIB);
+        assert_eq!(memory_limit_for(10 * GIB, 9 * GIB), GIB);
     }
 }

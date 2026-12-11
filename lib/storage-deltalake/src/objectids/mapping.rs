@@ -35,42 +35,94 @@ use rdf_fusion_encoding::plain_term::{
 use rdf_fusion_encoding::typed_family::{TypedFamilyArray, TypedFamilyEncodingRef};
 use std::sync::Arc;
 use tokio::sync::RwLock;
-use tracing::info;
+use tracing::{info, warn};
 
-fn get_redb_path(
+/// Returns how the claimer writes claims of object ids.
+///
+/// On the local file system (`file://`), the storage is assumed to be used by a single node.
+/// Local file systems do not support the conditional puts that are required to coordinate multiple
+/// nodes.
+fn claimer_put_mode(
     options: &RdfFusionOptions,
     location: &url::Url,
-) -> Option<std::path::PathBuf> {
-    if location.scheme() == "memory" {
-        return None;
-    }
-
-    if let Some(ref work_dir) = options.local.work_dir {
-        let mut hasher = Md5::new();
-        hasher.update(location.as_str().as_bytes());
-        let result = hasher.finalize();
-
-        let mut hash = String::with_capacity(32);
-        for byte in result {
-            use std::fmt::Write;
-            write!(&mut hash, "{byte:02x}").unwrap();
-        }
-
-        let dir_name = hash.to_string();
-
-        info!(
-            "Using redb database file '{dir_name}/dictionary.redb' for location '{location}'."
-        );
-
-        Some(
-            std::path::PathBuf::from(work_dir)
-                .join("dictionaries")
-                .join(dir_name)
-                .join("dictionary.redb"),
-        )
+) -> ObjectIdClaimerPutMode {
+    if options.storage.delta.assume_single_node || location.scheme() == "file" {
+        ObjectIdClaimerPutMode::AlwaysOverwrite
     } else {
-        None
+        ObjectIdClaimerPutMode::EnsureVersion
     }
+}
+
+/// Returns the path of the local dictionary of the dictionary `table` in the work directory.
+/// Returns [`None`] if the local dictionary should be kept in memory.
+///
+/// The path is unique for the location and the id of the table. A table that is created again at
+/// the same location (e.g., after deleting the storage) has a new id and, therefore, a new local
+/// dictionary. Otherwise, the local dictionary of the deleted table would be used.
+fn get_redb_path(
+    options: &RdfFusionOptions,
+    table: &DeltaTable,
+) -> Result<Option<std::path::PathBuf>, DeltaQuadsStorageError> {
+    let location = table.log_store().config().location().clone();
+    if location.scheme() == "memory" {
+        return Ok(None);
+    }
+    let Some(work_dir) = &options.local.work_dir else {
+        warn!(
+            "No work directory is configured, so the local dictionary for location '{location}' \
+             is kept in memory. It must fit into memory and is rebuilt from the dictionary table \
+             whenever the storage is opened. Configure a work directory (`local.work_dir`) to \
+             store it on disk."
+        );
+        return Ok(None);
+    };
+
+    let table_id = table.snapshot()?.metadata().id().to_owned();
+    let mut hasher = Md5::new();
+    hasher.update(location.as_str().as_bytes());
+    hasher.update(table_id.as_bytes());
+    let result = hasher.finalize();
+
+    let mut dir_name = String::with_capacity(32);
+    for byte in result {
+        use std::fmt::Write;
+        write!(&mut dir_name, "{byte:02x}").unwrap();
+    }
+
+    info!(
+        "Using redb database file '{dir_name}/dictionary.redb' for location '{location}'."
+    );
+    Ok(Some(
+        std::path::PathBuf::from(work_dir)
+            .join("dictionaries")
+            .join(dir_name)
+            .join("dictionary.redb"),
+    ))
+}
+
+/// Creates the local dictionary at `db_path`, or in memory if `db_path` is [`None`].
+fn create_local_dictionary(
+    options: &RdfFusionOptions,
+    db_path: Option<std::path::PathBuf>,
+    claimer: Arc<DeltaObjectIdClaimer>,
+) -> Result<Arc<dyn LocalObjectIdDictionary>, DeltaQuadsStorageError> {
+    let builder = match &db_path {
+        Some(path) => RedbObjectIdDictionaryBuilder::new_on_disk(path),
+        None => RedbObjectIdDictionaryBuilder::new_in_memory(),
+    };
+    let dictionary = builder
+        .with_cache_size(options.storage.delta.object_id_cache_size)
+        .with_claimer(Some(claimer))
+        .finish()
+        .map_err(|error| match &db_path {
+            Some(path) => DeltaQuadsStorageError::Other(format!(
+                "Cannot open the local dictionary at '{}'. Another process may use it, or use a \
+                 different work directory (`local.work_dir`). Cause: {error}",
+                path.display()
+            )),
+            None => error.into(),
+        })?;
+    Ok(Arc::new(dictionary))
 }
 
 /// Implements [ObjectIdDictionary] using a [LocalObjectIdDictionary] backed by Delta Lake.
@@ -111,28 +163,15 @@ impl DeltaObjectIdDictionary {
             .await?;
         let table_schema = Arc::new(Schema::new(arrow_columns));
 
-        let db_path = get_redb_path(options, table.log_store().config().location());
-        let put_mode = match options.storage.delta.assume_single_node {
-            true => ObjectIdClaimerPutMode::AlwaysOverwrite,
-            false => ObjectIdClaimerPutMode::EnsureVersion,
-        };
+        let db_path = get_redb_path(options, &table)?;
+        let put_mode = claimer_put_mode(options, log_store.config().location());
         let claimer = Arc::new(DeltaObjectIdClaimer::new(
             Arc::clone(&log_store),
             options.storage.delta.object_id_claim_size,
             put_mode,
         ));
 
-        let builder = match &db_path {
-            None => RedbObjectIdDictionaryBuilder::new_in_memory(),
-            Some(path) => RedbObjectIdDictionaryBuilder::new_on_disk(path),
-        };
-
-        let local_dictionary = builder
-            .with_cache_size(options.storage.delta.object_id_cache_size)
-            .with_claimer(Some(claimer))
-            .finish()?;
-        let local_dictionary: Arc<dyn LocalObjectIdDictionary> =
-            Arc::new(local_dictionary);
+        let local_dictionary = create_local_dictionary(options, db_path, claimer)?;
 
         let table = Arc::new(RwLock::new(table));
         let delta_version = table.read().await.version().unwrap_or(0) as u64;
@@ -173,28 +212,15 @@ impl DeltaObjectIdDictionary {
         info!("Loaded global object id mapping table state.");
 
         let options = session.config().rdf_fusion_options_or_default();
-        let put_mode = match options.storage.delta.assume_single_node {
-            true => ObjectIdClaimerPutMode::AlwaysOverwrite,
-            false => ObjectIdClaimerPutMode::EnsureVersion,
-        };
+        let put_mode = claimer_put_mode(&options, log_store.config().location());
         let claimer = Arc::new(DeltaObjectIdClaimer::new(
             Arc::clone(&log_store),
             options.storage.delta.object_id_claim_size,
             put_mode,
         ));
 
-        let db_path = get_redb_path(&options, table.log_store().config().location());
-        let builder = match db_path {
-            None => RedbObjectIdDictionaryBuilder::new_in_memory(),
-            Some(path) => RedbObjectIdDictionaryBuilder::new_on_disk(path),
-        };
-
-        let local_dictionary: Arc<dyn LocalObjectIdDictionary> = Arc::new(
-            builder
-                .with_cache_size(options.storage.delta.object_id_cache_size)
-                .with_claimer(Some(claimer))
-                .finish()?,
-        );
+        let db_path = get_redb_path(&options, &table)?;
+        let local_dictionary = create_local_dictionary(&options, db_path, claimer)?;
 
         let table = Arc::new(RwLock::new(table));
         let delta_version = table.read().await.version().unwrap_or(0) as u64;

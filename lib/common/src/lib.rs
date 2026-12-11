@@ -18,6 +18,7 @@ pub mod config;
 mod error;
 mod input;
 mod measure_poll;
+pub mod memory;
 mod quad_component;
 mod quad_pattern;
 pub mod quads;
