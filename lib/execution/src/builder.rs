@@ -65,6 +65,8 @@ impl RdfFusionContextBuilder {
         // The BGP planner orders the inner joins itself (see
         // `session_config_from_env_for_rdf_fusion`).
         options.optimizer.join_reordering = false;
+        options.optimizer.hash_join_inlist_pushdown_max_size =
+            HASH_JOIN_INLIST_PUSHDOWN_MAX_SIZE;
         self.with_session_config(Some(session_config))
     }
 
@@ -214,6 +216,14 @@ impl RdfFusionContextBuilder {
     }
 }
 
+/// The limit of the memory of an IN list that a hash join pushes into its probe side (1 MiB).
+///
+/// DataFusion compares the allocated capacity of the IN list's array against this limit. Its
+/// default (128 KiB) is too small for the IN lists of multi-column joins, which contain structs of
+/// RDF terms. Without an IN list, the probe side only gets the range of the build side, which
+/// prunes less (e.g., when looking up the values in another quad table).
+const HASH_JOIN_INLIST_PUSHDOWN_MAX_SIZE: usize = 1024 * 1024;
+
 /// Loads a [`SessionConfig`] from the environment with RDF Fusion defaults and [`RdfFusionOptions`]
 /// installed.
 pub fn session_config_from_env_for_rdf_fusion() -> DFResult<SessionConfig> {
@@ -224,6 +234,12 @@ pub fn session_config_from_env_for_rdf_fusion() -> DFResult<SessionConfig> {
     // non-inner joins are still swapped (see `FastJoinSelection`).
     if std::env::var("DATAFUSION_OPTIMIZER_JOIN_REORDERING").is_err() {
         session_config.options_mut().optimizer.join_reordering = false;
+    }
+    if std::env::var("DATAFUSION_OPTIMIZER_HASH_JOIN_INLIST_PUSHDOWN_MAX_SIZE").is_err() {
+        session_config
+            .options_mut()
+            .optimizer
+            .hash_join_inlist_pushdown_max_size = HASH_JOIN_INLIST_PUSHDOWN_MAX_SIZE;
     }
     apply_rdf_fusion_parquet_defaults(&mut session_config);
 
