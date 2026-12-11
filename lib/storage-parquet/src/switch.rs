@@ -36,6 +36,10 @@ use tracing::debug;
 /// alternative scan at execution time.
 const SWITCH_FACTOR: usize = 4;
 
+/// The maximum number of values of an IN list that DataFusion's pruning uses (`MAX_IN_LIST_SIZE` of
+/// `datafusion-pruning`). It ignores IN lists with more values.
+const DATAFUSION_MAX_IN_LIST_SIZE: usize = 20;
+
 /// The quad tables that a [`QuadTableSwitch`] can switch between. All quad tables contain the same
 /// quads.
 #[async_trait]
@@ -67,18 +71,25 @@ pub trait SwitchableQuadTables: Debug + Send + Sync {
 /// 1. **Find a lookup.** The scan inspects the complete dynamic filters that have been pushed into
 ///    it. HashJoinExec (`CollectLeft` and `Partitioned`) completes its filter before it polls the
 ///    probe side, so the scan never waits for a filter. If a filter requires
-///    `column IN (v1, ..., vk)` for a column that is not bound in the pattern, and another quad
-///    table sorts this column right after the bound columns, this quad table can look up the `k`
-///    values (see `Self::lookup_table`).
+///    `column IN (v1, ..., vk)` for a column that is not bound in the pattern, and a quad table
+///    sorts this column right after the bound columns, this quad table can look up the `k`
+///    values (see `Self::lookup_table`). This may be the planned quad table itself, unless
+///    DataFusion's pruning, which the planned scan applies when opening a file, already uses the
+///    IN list. DataFusion's pruning ignores IN lists with more than
+///    [`DATAFUSION_MAX_IN_LIST_SIZE`] values and cannot use the IN lists of multi-column joins
+///    (`struct(..) IN (..)`) or partitioned joins at all.
 /// 2. **Count the planned pages.** The planned scan reads the pages of the lookup column that
 ///    overlap the rows selected by its eager pruning. If these are fewer than `SWITCH_FACTOR`,
 ///    no lookup can read clearly fewer pages, and the scan keeps the planned quad table without
 ///    loading any metadata of the other quad table.
 /// 3. **Count the alternative pages.** The alternative scan is planned with eager pruning, using
-///    the IN list as an additional filter. Its pruning binary searches the values in the page
-///    index of the other quad table. Values that share a page count the page only once.
+///    the IN lists of all columns as an additional filter (see `lookup_filter`). Its pruning
+///    binary searches the values of the lookup column in the page index of the quad table.
+///    Values that share a page count the page only once.
 /// 4. **Compare.** The scan switches to the alternative scan if it reads `SWITCH_FACTOR` times
-///    fewer pages than the planned scan.
+///    fewer pages than the planned scan. If the alternative scan uses the planned quad table, it
+///    is used if it reads fewer pages at all, as both scans read the same pages for the same
+///    rows.
 ///
 /// Pages are compared instead of rows, as both scans decode entire pages. A lookup that selects a
 /// single row of a page still decodes the page.
@@ -87,8 +98,8 @@ pub trait SwitchableQuadTables: Debug + Send + Sync {
 ///
 /// The alternative scan uses the same pattern, projection, pushed-down filters, and number of
 /// partitions. Partition `i` of the switched scan executes partition `i` of the alternative scan.
-/// As the alternative scan is ordered differently, a scan that declares an output ordering never
-/// switches.
+/// As the alternative scan may be ordered differently, a scan that declares an output ordering
+/// never switches.
 #[derive(Clone)]
 pub struct QuadTableSwitch {
     quad_tables: Arc<dyn SwitchableQuadTables>,
@@ -103,7 +114,7 @@ pub struct QuadTableSwitch {
 /// A quad table that can look up the values of an IN list of a dynamic filter.
 struct Lookup {
     component: QuadComponent,
-    values: Vec<ScalarValue>,
+    num_values: usize,
     /// The index of the quad table in [`QuadTableSwitch::quad_tables`].
     table: usize,
 }
@@ -198,28 +209,32 @@ impl QuadTableSwitch {
                     &pattern.triple_pattern,
                     pattern.blank_node_mode,
                 );
-                (!bound).then_some((component, condition.values))
+                (!bound).then_some((component, condition))
             })
             .collect::<Vec<_>>();
         if candidates.is_empty() {
             return SwitchDecision::kept("the dynamic filter has no IN list");
         }
         // The fewest values promise the most selective lookup.
-        candidates.sort_by_key(|(_, values)| values.len());
-        let Some(lookup) = candidates.into_iter().find_map(|(component, values)| {
-            let table = self.lookup_table(pattern, component)?;
+        candidates.sort_by_key(|(_, condition)| condition.values.len());
+        let Some(lookup) = candidates.iter().find_map(|(component, condition)| {
+            let table = self.lookup_table(pattern, *component)?;
+            // The planned scan already prunes with this IN list when it opens a file. A lookup in
+            // the planned quad table cannot read fewer pages.
+            if table == self.planned_table && condition.pruned_on_open {
+                return None;
+            }
             Some(Lookup {
-                component,
-                values,
+                component: *component,
+                num_values: condition.values.len(),
                 table,
             })
         }) else {
-            return SwitchDecision::kept(
-                "no other quad table supports lookups of the IN list",
-            );
+            return SwitchDecision::kept("no quad table supports lookups of the IN list");
         };
+        let filter = lookup_filter(&candidates);
 
-        match self.try_switch(planned, context, lookup).await {
+        match self.try_switch(planned, context, lookup, filter).await {
             Ok(decision) => decision,
             Err(error) => SwitchDecision::kept(format!(
                 "planning the alternative scan failed: {error}"
@@ -233,8 +248,9 @@ impl QuadTableSwitch {
         planned: &ParquetQuadScanExec,
         context: &TaskContext,
         lookup: Lookup,
+        filter: Expr,
     ) -> DFResult<SwitchDecision> {
-        let num_values = lookup.values.len();
+        let num_values = lookup.num_values;
         let column = lookup.component.column_name();
         let state = session_state(context);
 
@@ -247,7 +263,6 @@ impl QuadTableSwitch {
         }
 
         // Step 3: Count the alternative pages.
-        let filter = lookup_filter(column, lookup.values);
         let Some(alternative) = self
             .plan_alternative(planned, &state, lookup.table, filter)
             .await?
@@ -264,7 +279,12 @@ impl QuadTableSwitch {
             .clone()
             .map(|components| RdfSortOrder::NativeOrder(components).to_string())
             .unwrap_or_default();
-        if pages.saturating_mul(SWITCH_FACTOR) > planned_pages {
+        let reads_fewer_pages = if lookup.table == self.planned_table {
+            pages < planned_pages
+        } else {
+            pages.saturating_mul(SWITCH_FACTOR) <= planned_pages
+        };
+        if !reads_fewer_pages {
             return Ok(SwitchDecision::Kept {
                 reason: format!(
                     "{table} reads {pages} pages for {num_values} values, which are not \
@@ -342,9 +362,8 @@ impl QuadTableSwitch {
 
     /// Returns the quad table that can look up values of the `component`, in addition to the bound
     /// components of the `pattern`. This is a natively sorted quad table whose sort order starts
-    /// with bound components and the `component`. On ties, the first quad table is chosen.
-    ///
-    /// Returns [`None`] if the planned quad table already supports these lookups.
+    /// with bound components and the `component`. The quad table with the longest such prefix is
+    /// chosen. On ties, the planned quad table is preferred, then the first quad table.
     fn lookup_table(
         &self,
         pattern: &QuadPattern,
@@ -368,18 +387,16 @@ impl QuadTableSwitch {
             prefix.contains(&&component).then_some(prefix.len())
         };
 
-        let sort_orders = self.quad_tables.native_sort_orders();
-        if lookup_prefix(sort_orders[self.planned_table].as_deref()).is_some() {
-            return None;
-        }
-        sort_orders
+        self.quad_tables
+            .native_sort_orders()
             .into_iter()
             .enumerate()
             .filter_map(|(idx, components)| {
-                Some((lookup_prefix(components.as_deref())?, Reverse(idx)))
+                let prefix = lookup_prefix(components.as_deref())?;
+                Some((prefix, idx == self.planned_table, Reverse(idx)))
             })
             .max()
-            .map(|(_, Reverse(idx))| idx)
+            .map(|(_, _, Reverse(idx))| idx)
     }
 }
 
@@ -513,15 +530,26 @@ fn dynamic_filters(scan: &DataSourceExec) -> Vec<Arc<dyn PhysicalExpr>> {
     filters
 }
 
-/// Returns the filter that restricts `column` to the `values` of a lookup.
+/// Returns the filter of a lookup: the conjunction of `conditions`, each restricting a column to
+/// its values.
 ///
-/// The eager pruning of the alternative scan supports `IN` lists of any size (see
-/// `sorted_pruning`), unlike DataFusion's pruning (see `MAX_IN_LIST_SIZE`).
-fn lookup_filter(column: &str, values: Vec<ScalarValue>) -> Expr {
-    if values.is_empty() {
-        return lit(false);
-    }
-    col(column).in_list(values.into_iter().map(lit).collect(), false)
+/// All conditions are used, not only the one of the lookup column, as the dynamic filters are not
+/// re-applied to the alternative scan (see [`QuadTableSwitch::try_switch`]). For example, the IN
+/// list of a multi-column join restricts each of its columns. The eager pruning of the alternative
+/// scan supports `IN` lists of any size (see `sorted_pruning`), unlike DataFusion's pruning (see
+/// `MAX_IN_LIST_SIZE`).
+fn lookup_filter(conditions: &[(QuadComponent, InListCondition)]) -> Expr {
+    conditions
+        .iter()
+        .map(|(component, InListCondition { values, .. })| {
+            if values.is_empty() {
+                return lit(false);
+            }
+            col(component.column_name())
+                .in_list(values.iter().cloned().map(lit).collect(), false)
+        })
+        .reduce(Expr::and)
+        .unwrap_or_else(|| lit(true))
 }
 
 /// Returns the files of the `scan`.
@@ -545,6 +573,10 @@ fn planned_files(
 struct InListCondition {
     column: String,
     values: Vec<ScalarValue>,
+    /// Whether DataFusion's pruning, which the planned scan applies when opening a file, uses this
+    /// condition. This is the case for an IN list of a single column with at most
+    /// [`DATAFUSION_MAX_IN_LIST_SIZE`] values.
+    pruned_on_open: bool,
 }
 
 /// Returns the conditions `column IN (values)` that every row matching `expr` fulfills.
@@ -581,6 +613,7 @@ fn in_list_conditions(expr: &Arc<dyn PhysicalExpr>) -> Vec<InListCondition> {
         if let Some(column) = in_list.expr().downcast_ref::<Column>() {
             return vec![InListCondition {
                 column: column.name().to_owned(),
+                pruned_on_open: values.len() <= DATAFUSION_MAX_IN_LIST_SIZE,
                 // A null value never matches.
                 values: values.into_iter().filter(|v| !v.is_null()).collect(),
             }];
@@ -620,6 +653,7 @@ fn in_list_conditions(expr: &Arc<dyn PhysicalExpr>) -> Vec<InListCondition> {
                 Some(InListCondition {
                     column: condition.column.clone(),
                     values,
+                    pruned_on_open: false,
                 })
             })
             .collect();
@@ -671,6 +705,7 @@ fn struct_in_list_conditions(
             Some(InListCondition {
                 column: column.name().to_owned(),
                 values,
+                pruned_on_open: false,
             })
         })
         .collect()
@@ -835,6 +870,7 @@ mod tests {
         InListCondition {
             column: column.to_owned(),
             values: values.iter().map(|v| ScalarValue::from(*v)).collect(),
+            pruned_on_open: false,
         }
     }
 
@@ -869,14 +905,29 @@ mod tests {
     }
 
     #[test]
-    fn lookup_filter_is_a_simple_filter_for_many_values() {
+    fn lookup_filter_is_a_simple_filter_for_many_values_and_columns() {
         let values = (0..40)
             .map(|i| ScalarValue::from(format!("v{i:02}")))
             .collect::<Vec<_>>();
-        let filter = SimpleFilter::try_new(&lookup_filter("subject", values), &schema())
-            .expect("simple filter");
+        let objects = vec![ScalarValue::from("o1"), ScalarValue::from("o2")];
+        let condition = |values| InListCondition {
+            column: String::new(),
+            values,
+            pruned_on_open: false,
+        };
+        let filter = lookup_filter(&[
+            (QuadComponent::Subject, condition(values)),
+            (QuadComponent::Object, condition(objects)),
+        ]);
+        let filter = SimpleFilter::try_new(&filter, &schema()).expect("simple filter");
         assert!(!filter.has_residual());
-        assert_eq!(filter.literal_guarantees()[0].1.len(), 40);
+        let mut sizes = filter
+            .literal_guarantees()
+            .iter()
+            .map(|(_, values)| values.len())
+            .collect::<Vec<_>>();
+        sizes.sort_unstable();
+        assert_eq!(sizes, [2, 40]);
     }
 
     #[test]
@@ -894,7 +945,22 @@ mod tests {
         ));
         assert_eq!(
             in_list_conditions(&expr),
-            vec![condition("subject", &["a", "b"])]
+            vec![InListCondition {
+                pruned_on_open: true,
+                ..condition("subject", &["a", "b"])
+            }]
+        );
+    }
+
+    #[test]
+    fn datafusion_does_not_prune_with_long_in_lists() {
+        let values = (0..=DATAFUSION_MAX_IN_LIST_SIZE)
+            .map(|i| format!("v{i:02}"))
+            .collect::<Vec<_>>();
+        let values = values.iter().map(String::as_str).collect::<Vec<_>>();
+        assert_eq!(
+            in_list_conditions(&in_list("subject", &values)),
+            vec![condition("subject", &values)]
         );
     }
 

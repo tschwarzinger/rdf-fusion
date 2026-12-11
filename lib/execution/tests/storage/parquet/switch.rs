@@ -94,6 +94,36 @@ async fn test_switch_probe_scan_with_swapped_projection() {
 }
 
 #[tokio::test]
+async fn test_switch_looks_up_many_values_in_planned_table() {
+    let env = create_switch_test().await;
+    // The planned quad table of the probe side (GPOS) already sorts by the name. Still, the
+    // planned scan cannot use the IN list of the authors' names: DataFusion's pruning ignores IN lists with
+    // more than 20 values and only prunes with the minimum and the maximum. Hence, the scan looks
+    // up the names in the planned quad table itself.
+    let run = env
+        .query(
+            "SELECT ?other ?name WHERE { \
+             ?pub ex:authoredBy ?author . ?author ex:name ?name . ?other ex:name ?name }",
+        )
+        .compare_with_baseline()
+        .run()
+        .await;
+
+    assert_snapshot!(run.transcript(), @"
+    solutions: 3060 (matches baseline)
+    joins:
+      HashJoinExec (CollectLeft, on=[name])
+      HashJoinExec (CollectLeft, on=[author])
+    scans:
+      [?pub ex:authoredBy ?author] (no dynamic filter) -> none
+      [?author ex:name ?name] (filter: no IN list) -> [kept: the dynamic filter has no IN list]
+      [?other ex:name ?name] (filter: object IN) -> [switched to Native(GPOS) for 153 values of object, reading 42 instead of 199 pages]
+    ");
+    // The bytes include the other scans, which do not change.
+    run.assert_scanned_less_by(1);
+}
+
+#[tokio::test]
 async fn test_switch_keeps_planned_scan_for_non_selective_join() {
     let env = create_switch_test().await;
     // 100 authors: the IN list is pushed down, but the authors are spread across the subjects.
@@ -224,7 +254,7 @@ async fn test_switch_multi_column_join_switches_probe_scan() {
     scans:
       [ex:pub3 ex:authoredBy ?author] (no dynamic filter) -> none
       [?author ex:name ?name] (filter: subject IN) -> [switched to Native(GSPO) for 3 values of subject, reading 3 instead of 199 pages]
-      [?author ex:name ?name] (filter: struct(subject, object) IN) -> [switched to Native(GSPO) for 3 values of subject, reading 3 instead of 199 pages]
+      [?author ex:name ?name] (filter: struct(subject, object) IN) -> [switched to Native(GPOS) for 2 values of object, reading 2 instead of 199 pages]
     ");
     run.assert_scanned_less_by(4);
 }
@@ -260,7 +290,7 @@ async fn test_switch_multi_column_join_with_multiple_partitions() {
     scans:
       [ex:pub10 ex:authoredBy ?author] (no dynamic filter) -> none
       [?author ex:name ?name] (filter: partitioned subject IN) -> [switched to Native(GSPO) for 10 values of subject, reading 8 instead of 199 pages]
-      [?author ex:name ?name] (filter: partitioned struct(subject, object) IN) -> [switched to Native(GSPO) for 10 values of subject, reading 8 instead of 199 pages]
+      [?author ex:name ?name] (filter: partitioned struct(subject, object) IN) -> [switched to Native(GPOS) for 5 values of object, reading 7 instead of 199 pages]
     ");
 }
 
