@@ -62,6 +62,38 @@ async fn test_switch_selective_join_switches_probe_scan() {
 }
 
 #[tokio::test]
+async fn test_switch_probe_scan_with_swapped_projection() {
+    let env = create_switch_test().await;
+    // The subquery of `FILTER EXISTS` renames its columns (e.g., `__inner__author`). The renaming
+    // projection is swapped into the probe scan. The alternative scan must have the same columns.
+    let run = env
+        .query(
+            "SELECT ?author WHERE { ex:pub3 ex:authoredBy ?author . \
+             FILTER EXISTS { ?author ex:name ?name } }",
+        )
+        .compare_with_baseline()
+        .run()
+        .await;
+
+    assert_snapshot!(run.transcript(), @"
+    solutions: 3 (matches baseline)
+    joins:
+      HashJoinExec (CollectLeft, on=[author])
+    scans:
+      [ex:pub3 ex:authoredBy ?author] (no dynamic filter) -> none
+      [?author ex:name ?name] (filter: subject IN) -> [switched to Native(GSPO) for 3 values of subject, reading 3 instead of 199 pages]
+    ");
+    assert!(
+        run.result
+            .plan_without_metrics
+            .contains("projection=[subject@1 as __inner__author]"),
+        "{}",
+        run.result.plan_without_metrics
+    );
+    run.assert_scanned_less_by(4);
+}
+
+#[tokio::test]
 async fn test_switch_keeps_planned_scan_for_non_selective_join() {
     let env = create_switch_test().await;
     // 100 authors: the IN list is pushed down, but the authors are spread across the subjects.

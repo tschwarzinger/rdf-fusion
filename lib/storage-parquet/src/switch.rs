@@ -253,7 +253,7 @@ impl QuadTableSwitch {
             .await?
         else {
             return Ok(SwitchDecision::kept(
-                "the alternative scan cannot push down the pattern",
+                "the alternative scan cannot push down the pattern or the pushdowns of the planned scan",
             ));
         };
         let pages = count_pages(&state, alternative.inner_scan(), column).await?;
@@ -273,24 +273,6 @@ impl QuadTableSwitch {
                 alternative: Some(alternative),
             });
         }
-        // Dynamic filters (e.g., from the hash join that provided the lookup) are not re-applied.
-        // They never change the result of their parent operator, and the alternative scan already
-        // uses the values of the lookup for eager pruning and as its row filter. Re-applying them
-        // would only repeat this work: the Parquet source prunes with them again when opening a
-        // file and evaluates them for every row.
-        let pushed_filters = planned
-            .pushed_filters()
-            .iter()
-            .filter(|pushed| !pushed.filter().is::<DynamicFilterPhysicalExpr>())
-            .cloned()
-            .collect::<Vec<_>>();
-        let Some(alternative) = alternative
-            .apply_pushed_filters(&pushed_filters, context.session_config().options())?
-        else {
-            return Ok(SwitchDecision::kept(
-                "the alternative scan cannot push down the existing filters",
-            ));
-        };
         Ok(SwitchDecision::Switched(SwitchedScan {
             table,
             column,
@@ -303,6 +285,13 @@ impl QuadTableSwitch {
 
     /// Plans the scan of the planned scan's pattern from the quad table at `table`, with the
     /// `filter` of the lookup. Returns [`None`] if the filter cannot be pushed into the scan.
+    ///
+    /// The pushdowns into the planned scan (filters and projections) are replayed on the
+    /// alternative scan, such that it has the same schema and filters. Dynamic filters (e.g., from
+    /// the hash join that provided the lookup) are not re-applied. They never change the result
+    /// of their parent operator, and the alternative scan already uses the values of the lookup
+    /// for eager pruning and as its row filter. Re-applying them would only repeat this work: the
+    /// Parquet source prunes with them again when opening a file and evaluates them for every row.
     async fn plan_alternative(
         &self,
         planned: &ParquetQuadScanExec,
@@ -326,6 +315,17 @@ impl QuadTableSwitch {
         let Some(alternative) = alternative.downcast_ref::<ParquetQuadScanExec>() else {
             return Ok(None);
         };
+        let pushdowns = planned
+            .pushdowns()
+            .iter()
+            .filter(|pushdown| !pushdown.is_dynamic_filter())
+            .cloned()
+            .collect::<Vec<_>>();
+        let Some(alternative) = Arc::new(alternative.clone())
+            .apply_pushdowns(&pushdowns, state.config_options())?
+        else {
+            return Ok(None);
+        };
         if alternative.schema() != planned.schema()
             || alternative
                 .properties()
@@ -337,7 +337,7 @@ impl QuadTableSwitch {
                 "The alternative scan has a different schema or more partitions"
             ));
         }
-        Ok(Some(Arc::new(alternative.clone())))
+        Ok(Some(alternative))
     }
 
     /// Returns the quad table that can look up values of the `component`, in addition to the bound
