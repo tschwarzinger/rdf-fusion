@@ -693,6 +693,9 @@ impl LocalObjectIdTransaction for RedbObjectIdDictionaryTransaction {
             let mut metadata_table = self.write_txn.open_table(METADATA_TABLE)?;
             write_claim(&mut metadata_table, self.reset_state_on_conflict)?;
         }
+        // This commit is durable. It also persists earlier non-durable commits, whose blocks must
+        // be durable before redb references them.
+        self.storage.blocks.sync()?;
         self.write_txn.commit()?;
 
         self.claimed_ids
