@@ -37,6 +37,18 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 use tracing::info;
 
+/// While syncing the local dictionary, a commit is made durable after this many terms have been
+/// added since the last durable commit.
+///
+/// Other commits are not durable, which avoids syncing to disk for every Delta version. If the
+/// sync is interrupted, it resumes from the last durable commit, so this bounds the lost work. It
+/// also bounds the growth of the redb file, which cannot reuse freed pages before a durable commit.
+const SYNC_DURABLE_COMMIT_TERMS: usize = 10_000_000;
+
+/// While syncing the local dictionary, a commit is made durable after this many Delta versions
+/// since the last durable commit (see [`SYNC_DURABLE_COMMIT_TERMS`]).
+const SYNC_DURABLE_COMMIT_VERSIONS: usize = 1_000;
+
 fn get_local_dictionary_path(
     options: &RdfFusionOptions,
     location: &url::Url,
@@ -307,6 +319,8 @@ impl DeltaObjectIdDictionary {
         );
 
         let num_transactions = transactions.len();
+        let mut terms_since_durable = 0;
+        let mut versions_since_durable = 0;
         for (index, tx) in transactions.into_iter().enumerate() {
             let file_paths: Vec<String> = tx
                 .added_files
@@ -315,9 +329,6 @@ impl DeltaObjectIdDictionary {
                 .collect();
 
             let mut txn = self.local_dictionary.transaction().await?;
-            // Only the last commit must be durable. If the sync is interrupted, it is resumed from
-            // the last durable version.
-            txn.set_durable(index + 1 == num_transactions);
 
             if !file_paths.is_empty() {
                 info!(
@@ -346,7 +357,19 @@ impl DeltaObjectIdDictionary {
                 );
             }
 
+            // Only the last commit must be durable. Intermediate durable commits bound the work
+            // that is lost if the sync is interrupted.
+            terms_since_durable += txn.pending_ids().len();
+            versions_since_durable += 1;
+            let durable = index + 1 == num_transactions
+                || terms_since_durable >= SYNC_DURABLE_COMMIT_TERMS
+                || versions_since_durable >= SYNC_DURABLE_COMMIT_VERSIONS;
+            txn.set_durable(durable);
             txn.commit(tx.version).await?;
+            if durable {
+                terms_since_durable = 0;
+                versions_since_durable = 0;
+            }
         }
 
         Ok(())
