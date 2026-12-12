@@ -26,7 +26,10 @@ mod cache;
 mod dictionary;
 mod term;
 
-pub use builder::LocalDictionaryBuilder;
+pub use blocks::DEFAULT_TARGET_BLOCK_SIZE;
+pub use builder::{
+    DEFAULT_REDB_CACHE_SIZE, DICTIONARY_DB_FILE, LocalDictionaryBuilder, TERMS_FILE,
+};
 pub use cache::RedbObjectIdCache;
 pub use dictionary::{
     RedbLocalObjectIdDictionary, RedbObjectIdDictionarySnapshot,

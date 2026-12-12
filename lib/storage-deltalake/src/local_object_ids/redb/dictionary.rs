@@ -38,6 +38,8 @@ pub(crate) enum BlockStorageConfig {
 struct DictionaryStorage {
     db: Database,
     blocks: BlockStorage,
+    /// The target size of new blocks.
+    target_block_size: usize,
     /// An in-memory copy of [`BLOCKS_TABLE`], indexed by the block id.
     ///
     /// Entries of new blocks are added right before the redb transaction is committed, such that
@@ -85,6 +87,7 @@ impl RedbLocalObjectIdDictionary {
     pub(crate) fn try_new(
         db: Database,
         blocks: BlockStorageConfig,
+        target_block_size: usize,
         cache: Option<RedbObjectIdCache>,
         claimer: Option<Arc<dyn ObjectIdClaimer>>,
     ) -> Result<Self, LocalObjectIdError> {
@@ -153,6 +156,7 @@ impl RedbLocalObjectIdDictionary {
             storage: Arc::new(DictionaryStorage {
                 db,
                 blocks,
+                target_block_size,
                 block_directory: RwLock::new(block_directory),
             }),
             claimer,
@@ -496,7 +500,11 @@ impl RedbObjectIdDictionaryTransaction {
             })?;
 
             // Pass 1: Pack the terms into blocks and insert them into `id_to_term` by id.
-            let mut block_builder = BlockBuilder::new(next_block_id, committed_len);
+            let mut block_builder = BlockBuilder::new(
+                next_block_id,
+                committed_len,
+                storage.target_block_size,
+            );
             let mut hashes = Vec::with_capacity(entries.len());
             let mut encoded = Vec::new();
             for (id, term) in entries {

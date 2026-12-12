@@ -17,8 +17,9 @@ use std::fs::{File, OpenOptions};
 use std::path::Path;
 use std::sync::RwLock;
 
-/// Blocks are closed once their uncompressed data reaches this size.
-pub(crate) const TARGET_BLOCK_SIZE: usize = 4096;
+/// The default size of the uncompressed slot data of a block. A block is closed before adding a
+/// term would exceed this size.
+pub const DEFAULT_TARGET_BLOCK_SIZE: usize = 4096;
 
 /// The maximum number of slots in a block, as slots are addressed by a `u16`.
 const MAX_SLOTS: usize = u16::MAX as usize + 1;
@@ -136,6 +137,8 @@ impl BlockStorage {
 
 /// Packs encoded terms into compressed blocks.
 pub(crate) struct BlockBuilder {
+    /// The target size of the uncompressed slot data of a block.
+    target_block_size: usize,
     /// The id of the block that is currently built.
     next_block_id: u32,
     /// The storage offset at which `output` will be written.
@@ -155,22 +158,23 @@ pub(crate) struct BlockBuilder {
 impl BlockBuilder {
     /// Creates a new builder whose first block has the id `next_block_id` and whose output will
     /// be written at `base_offset`.
-    pub fn new(next_block_id: u32, base_offset: u64) -> Self {
+    pub fn new(next_block_id: u32, base_offset: u64, target_block_size: usize) -> Self {
         Self {
+            target_block_size,
             next_block_id,
             base_offset,
             output: Vec::new(),
             entries: Vec::new(),
-            data: Vec::with_capacity(TARGET_BLOCK_SIZE * 2),
+            data: Vec::with_capacity(target_block_size * 2),
             offsets: Vec::new(),
-            raw: Vec::with_capacity(TARGET_BLOCK_SIZE * 2),
+            raw: Vec::with_capacity(target_block_size * 2),
         }
     }
 
     /// Adds an encoded term and returns its location.
     pub fn push(&mut self, term: &[u8]) -> Result<TermLocation, LocalObjectIdError> {
         if !self.offsets.is_empty()
-            && (self.data.len() + term.len() > TARGET_BLOCK_SIZE
+            && (self.data.len() + term.len() > self.target_block_size
                 || self.offsets.len() == MAX_SLOTS)
         {
             self.finish_block()?;
@@ -357,10 +361,10 @@ mod tests {
     fn blocks_roundtrip() {
         let terms = (0..10_000)
             .map(|i| format!("http://example.com/{i}").repeat(i % 7).into_bytes())
-            .chain([vec![b'x'; 3 * TARGET_BLOCK_SIZE], Vec::new()])
+            .chain([vec![b'x'; 3 * DEFAULT_TARGET_BLOCK_SIZE], Vec::new()])
             .collect::<Vec<_>>();
 
-        let mut builder = BlockBuilder::new(0, 0);
+        let mut builder = BlockBuilder::new(0, 0, DEFAULT_TARGET_BLOCK_SIZE);
         let locations = terms
             .iter()
             .map(|t| builder.push(t).unwrap())

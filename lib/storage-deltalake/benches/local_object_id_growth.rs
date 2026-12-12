@@ -3,7 +3,9 @@
 //! Each commit inserts `RDF_FUSION_DICT_BENCH_BATCH_SIZE` (default 1M) new terms in random
 //! order, as when loading a big graph. `RDF_FUSION_DICT_BENCH_NUM_TERMS` (default 20M) sets the
 //! final size of the dictionary. The dictionary is stored in a temporary directory in
-//! `RDF_FUSION_DICT_BENCH_DIR` (default: the crate directory). Run with
+//! `RDF_FUSION_DICT_BENCH_DIR` (default: the crate directory).
+//! `RDF_FUSION_DICT_BENCH_BLOCK_SIZE` (bytes) and `RDF_FUSION_DICT_BENCH_REDB_CACHE_MIB` override
+//! the target block size and redb's cache size. Run with
 //! `cargo bench -p rdf-fusion-storage-deltalake --bench local_object_id_growth`.
 //!
 //! After 1M, 10M, and 20M terms, the benchmark also decodes 1M random ids (in batches of 8192),
@@ -14,7 +16,8 @@ use datafusion::common::instant::Instant;
 use rdf_fusion_common::{Literal, NamedNode, Term};
 use rdf_fusion_encoding::plain_term::{PlainTermArray, PlainTermArrayElementBuilder};
 use rdf_fusion_storage_deltalake::local_object_ids::{
-    LocalDictionaryBuilder, LocalObjectIdDictionary, StaticObjectIdClaimer,
+    DEFAULT_REDB_CACHE_SIZE, DEFAULT_TARGET_BLOCK_SIZE, LocalDictionaryBuilder,
+    LocalObjectIdDictionary, StaticObjectIdClaimer,
 };
 use std::sync::Arc;
 
@@ -53,6 +56,14 @@ fn generate_terms(seed: u64, len: usize) -> PlainTermArray {
 async fn main() {
     let batch_size = env_usize("RDF_FUSION_DICT_BENCH_BATCH_SIZE", 1_000_000);
     let num_terms = env_usize("RDF_FUSION_DICT_BENCH_NUM_TERMS", 20_000_000);
+    let block_size = env_usize(
+        "RDF_FUSION_DICT_BENCH_BLOCK_SIZE",
+        DEFAULT_TARGET_BLOCK_SIZE,
+    );
+    let redb_cache_mib = env_usize(
+        "RDF_FUSION_DICT_BENCH_REDB_CACHE_MIB",
+        DEFAULT_REDB_CACHE_SIZE / (1024 * 1024),
+    );
     let dir = tempfile::tempdir_in(
         std::env::var("RDF_FUSION_DICT_BENCH_DIR").unwrap_or_else(|_| ".".to_owned()),
     )
@@ -60,10 +71,13 @@ async fn main() {
 
     // No object id cache, such that only the storage engine is measured.
     let dictionary = LocalDictionaryBuilder::new_on_disk(dir.path().join("dictionary"))
+        .with_target_block_size(block_size)
+        .with_redb_cache_size(redb_cache_mib * 1024 * 1024)
         .with_claimer(Some(Arc::new(StaticObjectIdClaimer)))
         .finish()
         .unwrap();
 
+    println!("# block_size={block_size} redb_cache_mib={redb_cache_mib}");
     let mut all_ids = Vec::<i64>::with_capacity(num_terms);
     println!("terms_before,encode_ms,commit_ms,file_mib");
     for (batch, start) in (0..num_terms).step_by(batch_size).enumerate() {

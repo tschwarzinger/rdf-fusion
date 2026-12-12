@@ -1,3 +1,4 @@
+use crate::local_object_ids::redb::blocks::DEFAULT_TARGET_BLOCK_SIZE;
 use crate::local_object_ids::redb::cache::RedbObjectIdCache;
 use crate::local_object_ids::redb::dictionary::BlockStorageConfig;
 use crate::local_object_ids::{
@@ -28,6 +29,8 @@ pub struct LocalDictionaryBuilder {
     cache_size: Option<usize>,
     /// The size of redb's page cache in bytes.
     redb_cache_size: usize,
+    /// The target size of the uncompressed term blocks in bytes.
+    target_block_size: usize,
     /// The object id claimer to use. If `None`, the claimer will be disabled.
     claimer: Option<Arc<dyn ObjectIdClaimer>>,
 }
@@ -55,6 +58,7 @@ impl LocalDictionaryBuilder {
             backend,
             cache_size: None,
             redb_cache_size: DEFAULT_REDB_CACHE_SIZE,
+            target_block_size: DEFAULT_TARGET_BLOCK_SIZE,
             claimer: None,
         }
     }
@@ -68,6 +72,17 @@ impl LocalDictionaryBuilder {
     /// Sets the size of redb's page cache in bytes (default: [`DEFAULT_REDB_CACHE_SIZE`]).
     pub fn with_redb_cache_size(mut self, redb_cache_size: usize) -> Self {
         self.redb_cache_size = redb_cache_size;
+        self
+    }
+
+    /// Sets the target size of the uncompressed term blocks in bytes (default:
+    /// [`DEFAULT_TARGET_BLOCK_SIZE`]).
+    ///
+    /// Smaller blocks make decoding scattered ids cheaper, as every block that contains a
+    /// requested id must be decompressed. Larger blocks compress better. Changing this only affects
+    /// blocks that are written afterward.
+    pub fn with_target_block_size(mut self, target_block_size: usize) -> Self {
+        self.target_block_size = target_block_size.max(1);
         self
     }
 
@@ -103,6 +118,12 @@ impl LocalDictionaryBuilder {
         };
 
         let cache = self.cache_size.map(RedbObjectIdCache::new);
-        RedbLocalObjectIdDictionary::try_new(database, blocks, cache, self.claimer)
+        RedbLocalObjectIdDictionary::try_new(
+            database,
+            blocks,
+            self.target_block_size,
+            cache,
+            self.claimer,
+        )
     }
 }
