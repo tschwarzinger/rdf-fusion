@@ -5255,6 +5255,7 @@ dependencies = [
  "deltalake",
  "futures",
  "insta",
+ "lz4_flex",
  "md-5 0.11.0",
  "object_store",
  "quick_cache",
@@ -5268,9 +5269,11 @@ dependencies = [
  "rdf-fusion-storage-parquet",
  "redb",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "twox-hash",
  "url",
 ]
 

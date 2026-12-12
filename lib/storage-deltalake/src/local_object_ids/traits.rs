@@ -59,5 +59,12 @@ pub trait LocalObjectIdTransaction: Send + Sync {
 
     async fn abort(self: Box<Self>) -> Result<(), LocalObjectIdError>;
 
+    /// Sets whether [`Self::commit`] makes the changes durable (default: `true`).
+    ///
+    /// Non-durable commits are visible to subsequent snapshots and transactions, but they are
+    /// lost on a crash unless a later durable commit follows. Use this for intermediate commits of
+    /// a large load, followed by a single durable commit at the end.
+    fn set_durable(&mut self, durable: bool);
+
     fn pending_ids(&self) -> &HashMap<i64, Arc<LocalDictionaryTerm>>;
 }

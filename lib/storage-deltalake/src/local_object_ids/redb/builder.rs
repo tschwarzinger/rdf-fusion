@@ -1,49 +1,73 @@
 use crate::local_object_ids::redb::cache::RedbObjectIdCache;
+use crate::local_object_ids::redb::dictionary::BlockStorageConfig;
 use crate::local_object_ids::{
     LocalObjectIdError, ObjectIdClaimer, RedbLocalObjectIdDictionary,
 };
 use redb::Database;
 use redb::backends::InMemoryBackend;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+/// The name of the redb database file within the dictionary directory.
+pub const DICTIONARY_DB_FILE: &str = "dictionary.redb";
+
+/// The name of the term block file within the dictionary directory.
+pub const TERMS_FILE: &str = "terms.dat";
+
+/// The default size of redb's page cache.
+///
+/// This is enough to keep the internal levels of the B-trees of a dictionary with several hundred
+/// million terms in memory. The leaves are read through the OS page cache.
+pub const DEFAULT_REDB_CACHE_SIZE: usize = 128 * 1024 * 1024;
+
 /// A builder for a [`RedbLocalObjectIdDictionary`].
-pub struct RedbObjectIdDictionaryBuilder {
+pub struct LocalDictionaryBuilder {
     /// The storage backend to use.
-    backend: RedbBackend,
-    /// The size of the cache. If `None`, the cache will be disabled.
+    backend: Backend,
+    /// The size of the term cache. If `None`, the cache will be disabled.
     cache_size: Option<usize>,
+    /// The size of redb's page cache in bytes.
+    redb_cache_size: usize,
     /// The object id claimer to use. If `None`, the claimer will be disabled.
     claimer: Option<Arc<dyn ObjectIdClaimer>>,
 }
 
-enum RedbBackend {
+enum Backend {
     InMemory,
-    OnDisk(std::path::PathBuf),
+    OnDisk(PathBuf),
 }
 
-impl RedbObjectIdDictionaryBuilder {
-    /// Creates a new [`RedbObjectIdDictionaryBuilder`] with a new in-memory storage backend.
+impl LocalDictionaryBuilder {
+    /// Creates a new [`LocalDictionaryBuilder`] for a dictionary that is kept in memory.
     pub fn new_in_memory() -> Self {
-        Self {
-            backend: RedbBackend::InMemory,
-            cache_size: None,
-            claimer: None,
-        }
+        Self::new(Backend::InMemory)
     }
 
-    /// Creates a new [`RedbObjectIdDictionaryBuilder`] with a new on-disk storage backend.
+    /// Creates a new [`LocalDictionaryBuilder`] for a dictionary that is stored in the directory
+    /// `path`. The directory contains the files [`DICTIONARY_DB_FILE`] and [`TERMS_FILE`] and is
+    /// created if it does not exist.
     pub fn new_on_disk(path: impl AsRef<Path>) -> Self {
+        Self::new(Backend::OnDisk(path.as_ref().to_path_buf()))
+    }
+
+    fn new(backend: Backend) -> Self {
         Self {
-            backend: RedbBackend::OnDisk(path.as_ref().to_path_buf()),
+            backend,
             cache_size: None,
+            redb_cache_size: DEFAULT_REDB_CACHE_SIZE,
             claimer: None,
         }
     }
 
-    /// Sets the cache size for this builder.
+    /// Sets the number of entries of the in-memory term cache. If `None`, there is no cache.
     pub fn with_cache_size(mut self, cache_size: Option<usize>) -> Self {
         self.cache_size = cache_size;
+        self
+    }
+
+    /// Sets the size of redb's page cache in bytes (default: [`DEFAULT_REDB_CACHE_SIZE`]).
+    pub fn with_redb_cache_size(mut self, redb_cache_size: usize) -> Self {
+        self.redb_cache_size = redb_cache_size;
         self
     }
 
@@ -55,22 +79,30 @@ impl RedbObjectIdDictionaryBuilder {
 
     /// Creates the [`RedbLocalObjectIdDictionary`].
     pub fn finish(self) -> Result<RedbLocalObjectIdDictionary, LocalObjectIdError> {
-        let database = match self.backend {
-            RedbBackend::InMemory => Database::builder()
-                .create_with_backend(InMemoryBackend::new())
-                .map_err(|e| LocalObjectIdError::Storage(e.to_string()))?,
-            RedbBackend::OnDisk(path) => {
-                if let Some(parent) = path.parent() {
-                    std::fs::create_dir_all(parent)
-                        .map_err(|e| LocalObjectIdError::Storage(e.to_string()))?;
-                }
+        let storage_error =
+            |e: &dyn std::fmt::Display| LocalObjectIdError::Storage(e.to_string());
 
-                Database::create(path)
-                    .map_err(|e| LocalObjectIdError::Storage(e.to_string()))?
+        let mut builder = Database::builder();
+        builder.set_cache_size(self.redb_cache_size);
+        let (database, blocks) = match self.backend {
+            Backend::InMemory => (
+                builder
+                    .create_with_backend(InMemoryBackend::new())
+                    .map_err(|e| storage_error(&e))?,
+                BlockStorageConfig::Memory,
+            ),
+            Backend::OnDisk(path) => {
+                std::fs::create_dir_all(&path).map_err(|e| storage_error(&e))?;
+                (
+                    builder
+                        .create(path.join(DICTIONARY_DB_FILE))
+                        .map_err(|e| storage_error(&e))?,
+                    BlockStorageConfig::File(path.join(TERMS_FILE)),
+                )
             }
         };
 
         let cache = self.cache_size.map(RedbObjectIdCache::new);
-        RedbLocalObjectIdDictionary::try_new(Arc::new(database), cache, self.claimer)
+        RedbLocalObjectIdDictionary::try_new(database, blocks, cache, self.claimer)
     }
 }

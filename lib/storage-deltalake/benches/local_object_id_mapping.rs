@@ -8,7 +8,7 @@ use datafusion::arrow::array::Int64Array;
 use rdf_fusion_common::{Literal, NamedNode, Term};
 use rdf_fusion_encoding::plain_term::{PlainTermArray, PlainTermArrayElementBuilder};
 use rdf_fusion_storage_deltalake::local_object_ids::{
-    LocalObjectIdDictionary, RedbObjectIdDictionaryBuilder, StaticObjectIdClaimer,
+    LocalDictionaryBuilder, LocalObjectIdDictionary, StaticObjectIdClaimer,
 };
 
 fn generate_term_array(num_terms: usize, term_type: Option<&str>) -> PlainTermArray {
@@ -57,29 +57,25 @@ impl Drop for BenchEnv {
 }
 
 fn get_envs() -> Vec<BenchEnv> {
-    let path1 = std::env::temp_dir().join(format!(
-        "rdf-fusion-bench-redb-{}.redb",
-        rand::random::<u64>()
-    ));
-    let path2 = std::env::temp_dir().join(format!(
-        "rdf-fusion-bench-redb-{}.redb",
-        rand::random::<u64>()
-    ));
-    let _ = std::fs::remove_file(&path1);
-    let _ = std::fs::remove_file(&path2);
+    let path1 = std::env::temp_dir()
+        .join(format!("rdf-fusion-bench-redb-{}", rand::random::<u64>()));
+    let path2 = std::env::temp_dir()
+        .join(format!("rdf-fusion-bench-redb-{}", rand::random::<u64>()));
+    let _ = std::fs::remove_dir_all(&path1);
+    let _ = std::fs::remove_dir_all(&path2);
 
-    let redb = RedbObjectIdDictionaryBuilder::new_on_disk(path1.clone())
+    let redb = LocalDictionaryBuilder::new_on_disk(path1.clone())
         .with_cache_size(Some(1024 * 1024 * 10))
         .with_claimer(Some(Arc::new(StaticObjectIdClaimer)))
         .finish()
         .unwrap();
 
-    let redb_no_cache = RedbObjectIdDictionaryBuilder::new_on_disk(path2.clone())
+    let redb_no_cache = LocalDictionaryBuilder::new_on_disk(path2.clone())
         .with_claimer(Some(Arc::new(StaticObjectIdClaimer)))
         .finish()
         .unwrap();
 
-    let redb_in_memory = RedbObjectIdDictionaryBuilder::new_in_memory()
+    let redb_in_memory = LocalDictionaryBuilder::new_in_memory()
         .with_cache_size(Some(1024 * 1024 * 10))
         .with_claimer(Some(Arc::new(StaticObjectIdClaimer)))
         .finish()
@@ -186,7 +182,7 @@ fn bench_encode_array_non_existing(c: &mut Criterion) {
     let mut group = c.benchmark_group("LocalObjectIdDictionary_Encode_in_memory");
     group.bench_function("encode_array_non_existing_10k_terms", |b| {
         b.to_async(&rt).iter(async || {
-            let dict = RedbObjectIdDictionaryBuilder::new_in_memory()
+            let dict = LocalDictionaryBuilder::new_in_memory()
                 .with_cache_size(Some(1024 * 1024 * 10))
                 .with_claimer(Some(Arc::new(StaticObjectIdClaimer)))
                 .finish()
@@ -206,10 +202,10 @@ fn bench_encode_array_non_existing(c: &mut Criterion) {
     group.bench_function("encode_array_non_existing_10k_terms", |b| {
         b.to_async(&rt).iter(async || {
             let path = std::env::temp_dir().join(format!(
-                "rdf-fusion-bench-redb-non-ex-{}.redb",
+                "rdf-fusion-bench-redb-non-ex-{}",
                 rand::random::<u64>()
             ));
-            let dict = RedbObjectIdDictionaryBuilder::new_on_disk(path.clone())
+            let dict = LocalDictionaryBuilder::new_on_disk(path.clone())
                 .with_cache_size(Some(1024 * 1024 * 10))
                 .with_claimer(Some(Arc::new(StaticObjectIdClaimer)))
                 .finish()
@@ -223,7 +219,7 @@ fn bench_encode_array_non_existing(c: &mut Criterion) {
             txn.commit(0).await.unwrap();
             std::hint::black_box(decoded);
 
-            let _ = std::fs::remove_file(&path);
+            let _ = std::fs::remove_dir_all(&path);
         })
     });
     group.finish();

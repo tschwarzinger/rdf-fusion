@@ -1,13 +1,13 @@
 use rdf_fusion_encoding::EncodingArray;
 use rdf_fusion_encoding::plain_term::{PlainTermArray, PlainTermArrayElementBuilder};
 use rdf_fusion_storage_deltalake::local_object_ids::{
-    LocalObjectIdDictionary, RedbObjectIdDictionaryBuilder, StaticObjectIdClaimer,
+    LocalDictionaryBuilder, LocalObjectIdDictionary, StaticObjectIdClaimer,
 };
 use std::sync::Arc;
 
 #[tokio::test]
 async fn test_transaction_without_claim_abort_persists_claim() {
-    let dictionary = RedbObjectIdDictionaryBuilder::new_in_memory()
+    let dictionary = LocalDictionaryBuilder::new_in_memory()
         .with_claimer(Some(Arc::new(StaticObjectIdClaimer)))
         .finish()
         .unwrap();
@@ -36,7 +36,7 @@ async fn test_transaction_without_claim_abort_persists_claim() {
 
 #[tokio::test]
 async fn test_transaction_with_claim_does_not_decrease_claim() {
-    let dictionary = RedbObjectIdDictionaryBuilder::new_in_memory()
+    let dictionary = LocalDictionaryBuilder::new_in_memory()
         .with_claimer(Some(Arc::new(StaticObjectIdClaimer)))
         .finish()
         .unwrap();

@@ -1,6 +1,6 @@
 use crate::error::DeltaQuadsStorageError;
 use crate::local_object_ids::{
-    LocalObjectIdDictionary, LocalObjectIdTransaction, RedbObjectIdDictionaryBuilder,
+    LocalDictionaryBuilder, LocalObjectIdDictionary, LocalObjectIdTransaction,
 };
 use crate::objectids::encoding::writer::DeltaObjectIdDictionaryWriter;
 use crate::objectids::{DeltaObjectIdClaimer, ObjectIdClaimerPutMode};
@@ -37,7 +37,7 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 use tracing::info;
 
-fn get_redb_path(
+fn get_local_dictionary_path(
     options: &RdfFusionOptions,
     location: &url::Url,
 ) -> Option<std::path::PathBuf> {
@@ -58,15 +58,12 @@ fn get_redb_path(
 
         let dir_name = hash.to_string();
 
-        info!(
-            "Using redb database file '{dir_name}/dictionary.redb' for location '{location}'."
-        );
+        info!("Using local dictionary directory '{dir_name}' for location '{location}'.");
 
         Some(
             std::path::PathBuf::from(work_dir)
                 .join("dictionaries")
-                .join(dir_name)
-                .join("dictionary.redb"),
+                .join(dir_name),
         )
     } else {
         None
@@ -111,7 +108,8 @@ impl DeltaObjectIdDictionary {
             .await?;
         let table_schema = Arc::new(Schema::new(arrow_columns));
 
-        let db_path = get_redb_path(options, table.log_store().config().location());
+        let db_path =
+            get_local_dictionary_path(options, table.log_store().config().location());
         let put_mode = match options.storage.delta.assume_single_node {
             true => ObjectIdClaimerPutMode::AlwaysOverwrite,
             false => ObjectIdClaimerPutMode::EnsureVersion,
@@ -123,8 +121,8 @@ impl DeltaObjectIdDictionary {
         ));
 
         let builder = match &db_path {
-            None => RedbObjectIdDictionaryBuilder::new_in_memory(),
-            Some(path) => RedbObjectIdDictionaryBuilder::new_on_disk(path),
+            None => LocalDictionaryBuilder::new_in_memory(),
+            Some(path) => LocalDictionaryBuilder::new_on_disk(path),
         };
 
         let local_dictionary = builder
@@ -183,10 +181,11 @@ impl DeltaObjectIdDictionary {
             put_mode,
         ));
 
-        let db_path = get_redb_path(&options, table.log_store().config().location());
+        let db_path =
+            get_local_dictionary_path(&options, table.log_store().config().location());
         let builder = match db_path {
-            None => RedbObjectIdDictionaryBuilder::new_in_memory(),
-            Some(path) => RedbObjectIdDictionaryBuilder::new_on_disk(path),
+            None => LocalDictionaryBuilder::new_in_memory(),
+            Some(path) => LocalDictionaryBuilder::new_on_disk(path),
         };
 
         let local_dictionary: Arc<dyn LocalObjectIdDictionary> = Arc::new(
@@ -307,7 +306,8 @@ impl DeltaObjectIdDictionary {
             transactions.len()
         );
 
-        for tx in transactions {
+        let num_transactions = transactions.len();
+        for (index, tx) in transactions.into_iter().enumerate() {
             let file_paths: Vec<String> = tx
                 .added_files
                 .into_iter()
@@ -315,6 +315,9 @@ impl DeltaObjectIdDictionary {
                 .collect();
 
             let mut txn = self.local_dictionary.transaction().await?;
+            // Only the last commit must be durable. If the sync is interrupted, it is resumed from
+            // the last durable version.
+            txn.set_durable(index + 1 == num_transactions);
 
             if !file_paths.is_empty() {
                 info!(

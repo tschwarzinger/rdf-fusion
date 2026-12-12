@@ -63,6 +63,8 @@ url = "2.5"
 uuid = "1.29"
 quick_cache = "0.7"
 redb = "5.0"
+lz4_flex = { version = "0.14", default-features = false, features = ["std", "safe-encode", "safe-decode", "checked-decode"] }
+twox-hash = { version = "2.1", default-features = false, features = ["std", "xxhash3_128"] }
 
 # DataFusion and Related Dependencies (we try to keep them in-sync with DataFusion)
 foldhash = "0.2"

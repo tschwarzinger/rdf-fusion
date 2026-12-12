@@ -1,7 +1,6 @@
 use crate::local_object_ids::LocalDictionaryTerm;
 use quick_cache::Equivalent;
-use redb::{Key, TypeName, Value};
-use std::cmp::Ordering;
+use redb::{TypeName, Value};
 use std::sync::Arc;
 
 impl<'a> From<&'a LocalDictionaryTerm> for RedbTerm<'a> {
@@ -26,6 +25,34 @@ pub struct RedbTerm<'a> {
 }
 
 impl<'a> RedbTerm<'a> {
+    /// The length of the encoding of this term.
+    pub fn encoded_len(&self) -> usize {
+        13 + self.value.len()
+            + self.data_type.map_or(0, str::len)
+            + self.language.map_or(0, str::len)
+    }
+
+    /// Appends the encoding of this term to `buf`. This encoding is stored in the term blocks and
+    /// is the input of the term hash.
+    pub fn encode_into(&self, buf: &mut Vec<u8>) {
+        buf.reserve(self.encoded_len());
+        buf.push(self.term_type as u8);
+        buf.extend_from_slice(&(self.value.len() as u32).to_le_bytes());
+        for part in [self.data_type, self.language] {
+            match part {
+                Some(s) => buf.extend_from_slice(&(s.len() as i32).to_le_bytes()),
+                None => buf.extend_from_slice(&(-1i32).to_le_bytes()),
+            }
+        }
+        buf.extend_from_slice(self.value.as_bytes());
+        if let Some(s) = self.data_type {
+            buf.extend_from_slice(s.as_bytes());
+        }
+        if let Some(s) = self.language {
+            buf.extend_from_slice(s.as_bytes());
+        }
+    }
+
     /// Creates a [`LocalDictionaryTerm`] based on this redb term.
     pub fn as_local_dictionary_term(&self) -> LocalDictionaryTerm {
         LocalDictionaryTerm {
@@ -112,96 +139,13 @@ impl Value for RedbTerm<'_> {
     where
         Self: 'b,
     {
-        let val_bytes = value.value.as_bytes();
-        let dt_bytes = value.data_type.map(|s| s.as_bytes());
-        let lang_bytes = value.language.map(|s| s.as_bytes());
-
-        let total_size = 1
-            + 4
-            + 4
-            + 4
-            + val_bytes.len()
-            + dt_bytes.map_or(0, |b| b.len())
-            + lang_bytes.map_or(0, |b| b.len());
-
-        let mut buf = Vec::with_capacity(total_size);
-        buf.push(value.term_type as u8);
-        buf.extend_from_slice(&(val_bytes.len() as u32).to_le_bytes());
-        match dt_bytes {
-            Some(b) => buf.extend_from_slice(&(b.len() as i32).to_le_bytes()),
-            None => buf.extend_from_slice(&(-1i32).to_le_bytes()),
-        }
-        match lang_bytes {
-            Some(b) => buf.extend_from_slice(&(b.len() as i32).to_le_bytes()),
-            None => buf.extend_from_slice(&(-1i32).to_le_bytes()),
-        }
-
-        buf.extend_from_slice(val_bytes);
-        if let Some(b) = dt_bytes {
-            buf.extend_from_slice(b);
-        }
-        if let Some(b) = lang_bytes {
-            buf.extend_from_slice(b);
-        }
-
+        let mut buf = Vec::with_capacity(value.encoded_len());
+        value.encode_into(&mut buf);
         buf
     }
 
     fn type_name() -> TypeName {
         TypeName::new("rdf_fusion_storage::RedbTerm")
-    }
-}
-
-impl Key for RedbTerm<'_> {
-    fn compare(data1: &[u8], data2: &[u8]) -> Ordering {
-        let type_cmp = (data1[0] as i8).cmp(&(data2[0] as i8));
-        if type_cmp != Ordering::Equal {
-            return type_cmp;
-        }
-
-        let (val1, dt1, lang1) = get_slices(data1);
-        let (val2, dt2, lang2) = get_slices(data2);
-
-        let val_cmp = val1.cmp(val2);
-        if val_cmp != Ordering::Equal {
-            return val_cmp;
-        }
-
-        let dt_cmp = dt1.cmp(&dt2);
-        if dt_cmp != Ordering::Equal {
-            return dt_cmp;
-        }
-
-        return lang1.cmp(&lang2);
-
-        fn get_slices(data: &[u8]) -> (&[u8], Option<&[u8]>, Option<&[u8]>) {
-            let val_len = u32::from_le_bytes(data[1..5].try_into().unwrap()) as usize;
-            let dt_len = i32::from_le_bytes(data[5..9].try_into().unwrap());
-            let lang_len = i32::from_le_bytes(data[9..13].try_into().unwrap());
-
-            let mut offset = 13;
-            let val_bytes = &data[offset..offset + val_len];
-            offset += val_len;
-
-            let dt_bytes = if dt_len >= 0 {
-                let len = dt_len as usize;
-                let b = &data[offset..offset + len];
-                offset += len;
-                Some(b)
-            } else {
-                None
-            };
-
-            let lang_bytes = if lang_len >= 0 {
-                let len = lang_len as usize;
-                let b = &data[offset..offset + len];
-                Some(b)
-            } else {
-                None
-            };
-
-            (val_bytes, dt_bytes, lang_bytes)
-        }
     }
 }
 
@@ -299,29 +243,6 @@ mod tests {
     }
 
     #[test]
-    fn test_redb_term_key_compare() {
-        let term_a = RedbTerm {
-            term_type: 0,
-            value: "http://example.org/a",
-            data_type: None,
-            language: None,
-        };
-        let term_b = RedbTerm {
-            term_type: 0,
-            value: "http://example.org/b",
-            data_type: None,
-            language: None,
-        };
-
-        let bytes_a = RedbTerm::as_bytes(&term_a);
-        let bytes_b = RedbTerm::as_bytes(&term_b);
-
-        assert_eq!(RedbTerm::compare(&bytes_a, &bytes_b), term_a.cmp(&term_b));
-        assert_eq!(RedbTerm::compare(&bytes_a, &bytes_a), Ordering::Equal);
-        assert_eq!(RedbTerm::compare(&bytes_b, &bytes_a), term_b.cmp(&term_a));
-    }
-
-    #[test]
     fn test_redb_term_equivalent() {
         let redb_term = RedbTerm {
             term_type: 1,
@@ -343,168 +264,5 @@ mod tests {
             language: Some("en".to_owned()),
         };
         assert!(!redb_term.equivalent(&different_term));
-    }
-
-    #[test]
-    fn test_redb_term_key_compare_edge_cases() {
-        // Helper to check both forward and reverse comparisons match the struct's Ord
-        let assert_cmp = |a: &RedbTerm, b: &RedbTerm| {
-            let bytes_a = RedbTerm::as_bytes(a);
-            let bytes_b = RedbTerm::as_bytes(b);
-
-            assert_eq!(
-                RedbTerm::compare(&bytes_a, &bytes_b),
-                a.cmp(b),
-                "\nForward comparison failed.\nA: {a:?}\nB: {b:?}",
-            );
-
-            assert_eq!(
-                RedbTerm::compare(&bytes_b, &bytes_a),
-                b.cmp(a),
-                "\nReverse comparison failed.\nA: {a:?}\nB: {b:?}",
-            );
-        };
-
-        // 1. Differing term_types (should short-circuit early)
-        assert_cmp(
-            &RedbTerm {
-                term_type: 0,
-                value: "apple",
-                data_type: None,
-                language: None,
-            },
-            &RedbTerm {
-                term_type: 1,
-                value: "apple",
-                data_type: None,
-                language: None,
-            },
-        );
-
-        // 2. Differing values, same term_type
-        assert_cmp(
-            &RedbTerm {
-                term_type: 1,
-                value: "apple",
-                data_type: None,
-                language: None,
-            },
-            &RedbTerm {
-                term_type: 1,
-                value: "banana",
-                data_type: None,
-                language: None,
-            },
-        );
-
-        // 3. Prefix matches
-        assert_cmp(
-            &RedbTerm {
-                term_type: 1,
-                value: "banan",
-                data_type: None,
-                language: None,
-            },
-            &RedbTerm {
-                term_type: 1,
-                value: "banana",
-                data_type: None,
-                language: None,
-            },
-        );
-
-        // 4. Unicode strings
-        assert_cmp(
-            &RedbTerm {
-                term_type: 1,
-                value: "äpple",
-                data_type: None,
-                language: None,
-            },
-            &RedbTerm {
-                term_type: 1,
-                value: "apple",
-                data_type: None,
-                language: None,
-            },
-        );
-        assert_cmp(
-            &RedbTerm {
-                term_type: 1,
-                value: "🦀",
-                data_type: None,
-                language: None,
-            },
-            &RedbTerm {
-                term_type: 1,
-                value: "🚀",
-                data_type: None,
-                language: None,
-            },
-        );
-
-        // 5. None vs Some
-        assert_cmp(
-            &RedbTerm {
-                term_type: 2,
-                value: "test",
-                data_type: None,
-                language: None,
-            },
-            &RedbTerm {
-                term_type: 2,
-                value: "test",
-                data_type: Some("dt_a"),
-                language: None,
-            },
-        );
-
-        // 6. Differing Option values
-        assert_cmp(
-            &RedbTerm {
-                term_type: 2,
-                value: "test",
-                data_type: Some("dt_a"),
-                language: None,
-            },
-            &RedbTerm {
-                term_type: 2,
-                value: "test",
-                data_type: Some("dt_b"),
-                language: None,
-            },
-        );
-
-        // 7. Language differences
-        assert_cmp(
-            &RedbTerm {
-                term_type: 2,
-                value: "test",
-                data_type: Some("dt"),
-                language: Some("en"),
-            },
-            &RedbTerm {
-                term_type: 2,
-                value: "test",
-                data_type: Some("dt"),
-                language: Some("es"),
-            },
-        );
-
-        // 8. Empty strings vs None
-        assert_cmp(
-            &RedbTerm {
-                term_type: 3,
-                value: "",
-                data_type: None,
-                language: None,
-            },
-            &RedbTerm {
-                term_type: 3,
-                value: "",
-                data_type: Some(""),
-                language: None,
-            },
-        );
     }
 }
