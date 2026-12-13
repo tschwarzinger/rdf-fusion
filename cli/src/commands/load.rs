@@ -1,14 +1,11 @@
 use anyhow::{Context, bail};
 use datafusion::prelude::SessionContext;
-use object_store::ObjectStoreExt;
-use object_store::path::Path;
 use rdf_fusion::common::{GraphName, RdfInput, RdfSortOrder};
 use rdf_fusion::encoding::QuadStorageEncodingName;
 use rdf_fusion::storage::parquet::RdfParquetLoader;
 use rdf_fusion::storage::rdf_files::RdfFileScanOptions;
 use rdf_fusion::store::Store;
 use rdf_fusion_extensions::RdfFusionContextView;
-use tokio_util::io::StreamReader;
 use tracing::info;
 use url::Url;
 
@@ -59,23 +56,11 @@ pub async fn load(
                 .context("Failed to load RDF file into Parquet")?;
         }
         LoadCommandType::Other(store) => {
-            let context = store.context();
-            let runtime_env = context.session_context().runtime_env();
-
             for input in inputs {
-                let object_store = runtime_env
-                    .object_store_registry
-                    .get_store(input)
-                    .context("Failed to get object store implementation for input URL")?;
-                let path = Path::from_url_path(input.path())?;
-                let result = object_store.get(&path).await?;
-
-                let input = RdfInput::try_new(input.clone(), GraphName::DefaultGraph)?;
+                let format =
+                    RdfInput::try_new(input.clone(), GraphName::DefaultGraph)?.format;
                 store
-                    .load_from_reader(
-                        StreamReader::new(result.into_stream()),
-                        RdfFileScanOptions::with_format(input.format),
-                    )
+                    .load_from_url(input.clone(), RdfFileScanOptions::with_format(format))
                     .await
                     .context("Failed to load RDF file into Delta Lake")?;
 

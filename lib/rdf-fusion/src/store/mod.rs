@@ -72,6 +72,7 @@ use rdf_fusion_sparql_parser::{parse_query, parse_update};
 use rdf_fusion_storage::rdf_files::{ParseRdfFileNode, RdfFileScanOptions};
 use std::sync::{Arc, LazyLock};
 use tokio::io::AsyncRead;
+use url::Url;
 
 static QUAD_VARIABLES: LazyLock<Arc<[Variable]>> = LazyLock::new(|| {
     Arc::new([
@@ -490,17 +491,30 @@ impl Store {
         reader: impl AsyncRead + Unpin + Send + 'static,
         options: RdfFileScanOptions,
     ) -> Result<(), LoaderError> {
-        let options = options.with_rename_blank_nodes(true);
-        let schema = QuadStorageEncoding::String.quad_schema();
-        let source = RdfInputSource::from_stream(reader);
-        let node = ParseRdfFileNode::new(source, options, schema);
+        self.load_from_source(RdfInputSource::from_stream(reader), options)
+            .await
+    }
 
-        let df = DataFrame::new(
-            self.context.session_context().state(),
-            LogicalPlan::Extension(Extension {
-                node: Arc::new(node),
-            }),
-        );
+    /// Loads a file at `url` into the store. The URL must be resolvable by the object store
+    /// registry of the store's runtime environment.
+    ///
+    /// Unlike [`Self::load_from_reader`], files in a line-based format (N-Triples and N-Quads) are
+    /// split into chunks that are parsed in parallel.
+    pub async fn load_from_url(
+        &self,
+        url: Url,
+        options: RdfFileScanOptions,
+    ) -> Result<(), LoaderError> {
+        self.load_from_source(RdfInputSource::from_url(url), options)
+            .await
+    }
+
+    async fn load_from_source(
+        &self,
+        source: RdfInputSource,
+        options: RdfFileScanOptions,
+    ) -> Result<(), LoaderError> {
+        let df = self.load_data_frame(source, options);
 
         let transaction = self
             .context
@@ -513,6 +527,23 @@ impl Store {
         transaction.commit().await?;
 
         Ok(())
+    }
+
+    /// Returns the [`DataFrame`] that parses the quads of `source` for loading them into the store.
+    fn load_data_frame(
+        &self,
+        source: RdfInputSource,
+        options: RdfFileScanOptions,
+    ) -> DataFrame {
+        let options = options.with_rename_blank_nodes(true);
+        let schema = QuadStorageEncoding::String.quad_schema();
+        let node = ParseRdfFileNode::new(source, options, schema);
+        DataFrame::new(
+            self.context.session_context().state(),
+            LogicalPlan::Extension(Extension {
+                node: Arc::new(node),
+            }),
+        )
     }
 
     /// Adds a quad to this store.
@@ -975,11 +1006,48 @@ impl From<RdfFusionContext> for Store {
 #[allow(clippy::panic_in_result_fn)]
 mod tests {
     use super::*;
+    use rdf_fusion_common::RdfFormat;
     use rdf_fusion_common::{
         BlankNode, DateTime, GraphName, Literal, NamedNode, NamedOrBlankNode, Term,
         TypedValueRef,
     };
     use std::collections::HashSet;
+
+    #[tokio::test]
+    async fn test_load_from_url_parses_in_parallel()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut options = rdf_fusion_common::config::RdfFusionOptions::default();
+        // Split even the small test file into chunks.
+        options.storage.rdf_files.parallel_parsing_min_chunk_size = 1024;
+        let config = datafusion::prelude::SessionConfig::new()
+            .with_target_partitions(4)
+            .with_option_extension(options);
+        let store: Store = RdfFusionContextBuilder::new()
+            .in_memory()
+            .with_session_config(Some(config))
+            .try_into()?;
+
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("input.nt");
+        let content = (0..1000)
+            .map(|i| {
+                format!("<http://example.com/s{i}> <http://example.com/p> \"{i}\" .\n")
+            })
+            .collect::<String>();
+        std::fs::write(&path, content)?;
+        let url = Url::from_file_path(&path).map_err(|()| "invalid file path")?;
+        let options = RdfFileScanOptions::with_format(RdfFormat::NTriples);
+
+        let plan = store
+            .load_data_frame(RdfInputSource::from_url(url.clone()), options.clone())
+            .create_physical_plan()
+            .await?;
+        assert_eq!(plan.properties().partitioning.partition_count(), 4);
+
+        store.load_from_url(url, options).await?;
+        assert_eq!(store.len().await?, 1000);
+        Ok(())
+    }
 
     #[test]
     fn test_send_sync() {

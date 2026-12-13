@@ -76,7 +76,7 @@ pub trait SwitchableQuadTables: Debug + Send + Sync {
 ///    values (see `Self::lookup_table`). This may be the planned quad table itself, unless
 ///    DataFusion's pruning, which the planned scan applies when opening a file, already uses the
 ///    IN list. DataFusion's pruning ignores IN lists with more than
-///    [`DATAFUSION_MAX_IN_LIST_SIZE`] values and cannot use the IN lists of multi-column joins
+///    `DATAFUSION_MAX_IN_LIST_SIZE` values and cannot use the IN lists of multi-column joins
 ///    (`struct(..) IN (..)`) or partitioned joins at all.
 /// 2. **Count the planned pages.** The planned scan reads the pages of the lookup column that
 ///    overlap the rows selected by its eager pruning. If these are fewer than `SWITCH_FACTOR`,
