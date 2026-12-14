@@ -8,6 +8,7 @@ use axum::response::Response;
 use datafusion::common::runtime::SpawnedTask;
 use futures::future::Either;
 use futures::{Stream, StreamExt, future, stream};
+use std::io::BufWriter;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
@@ -16,6 +17,13 @@ use tracing::error;
 
 /// A chunk of a response body, or the error that ended it.
 type Chunk = anyhow::Result<Bytes>;
+
+/// The capacity of the writer that [`ChunkSender::writer`] returns.
+///
+/// Serializers write many small pieces (e.g., every quote and comma), and every write to a
+/// [`SharedBuffer`] takes a lock. The writer collects them and passes them on once it is full,
+/// which also decides the size of the chunks of the response body.
+pub const WRITE_BUFFER_SIZE: usize = 64 * 1024;
 
 /// A writer whose bytes can be taken out while another owner keeps writing to it.
 ///
@@ -33,11 +41,6 @@ impl SharedBuffer {
         } else {
             Some(Bytes::from(std::mem::take(&mut *guard)))
         }
-    }
-
-    /// The number of accumulated bytes.
-    fn len(&self) -> usize {
-        self.0.lock().unwrap().len()
     }
 }
 
@@ -62,20 +65,25 @@ pub struct ChunkSender {
 }
 
 impl ChunkSender {
-    /// The buffer that the producer serializes into.
-    pub fn buffer(&self) -> SharedBuffer {
+    /// The writer that the producer serializes into.
+    ///
+    /// The writer passes bytes on to [`Self::maybe_flush`] only once it holds [`WRITE_BUFFER_SIZE`]
+    /// bytes or is flushed or dropped. Dropping it on an error thus still passes on the bytes
+    /// serialized before the error.
+    pub fn writer(&self) -> BufWriter<SharedBuffer> {
+        BufWriter::with_capacity(WRITE_BUFFER_SIZE, self.buffer())
+    }
+
+    /// The unbuffered writer behind [`Self::writer`].
+    fn buffer(&self) -> SharedBuffer {
         self.buffer.clone()
     }
 
-    /// The number of bytes that have been serialized since the last [`Self::flush`].
-    pub fn buffered_len(&self) -> usize {
-        self.buffer.len()
-    }
-
-    /// Sends the bytes serialized since the last flush as one chunk of the response body.
+    /// Sends the bytes passed on since the last flush as one chunk of the response body.
     ///
+    /// Does nothing if there are none, so it can be called after every serialized item.
     /// Fails if the client has gone away, which ends the producer early.
-    pub async fn flush(&self) -> anyhow::Result<()> {
+    pub async fn maybe_flush(&self) -> anyhow::Result<()> {
         if let Some(chunk) = self.buffer.take_bytes() {
             self.tx
                 .send(Ok(chunk))
@@ -89,13 +97,13 @@ impl ChunkSender {
     /// Sends the remaining bytes, followed by `error` if the producer failed.
     async fn finish(&self, result: anyhow::Result<()>) {
         let result = match result {
-            Ok(()) => self.flush().await,
+            Ok(()) => self.maybe_flush().await,
             Err(error) => Err(error),
         };
         if let Err(error) = result {
             // Once the response has started, the bytes serialized before the error precede it.
             // Before that, they are dropped, as the error replaces the response.
-            if self.started.load(Ordering::Relaxed) && self.flush().await.is_err() {
+            if self.started.load(Ordering::Relaxed) && self.maybe_flush().await.is_err() {
                 return;
             }
             let _ = self.tx.send(Err(error)).await;
@@ -105,8 +113,9 @@ impl ChunkSender {
 
 /// Streams the bytes that `produce` serializes as the body of a response.
 ///
-/// The status is only decided once the first chunk arrives: if `produce` fails before it flushes
-/// any bytes, the result is an error (a 500) instead of a `200 OK`. An error that occurs after
+/// The status is only decided once the first chunk arrives: if `produce` fails before a chunk is
+/// sent (i.e., within the first [`WRITE_BUFFER_SIZE`] bytes when using [`ChunkSender::writer`]),
+/// the result is an error (a 500) instead of a `200 OK`. An error that occurs after
 /// the first chunk is logged, appended to the body as `\n\n<error>`, and then aborts the body, so
 /// that clients notice that the response is incomplete.
 pub async fn stream_response<F, Fut>(
@@ -188,7 +197,7 @@ mod tests {
     async fn test_stream_response_streams_chunks() {
         let response = stream_response("text/plain", |sender| async move {
             sender.buffer().write_all(b"a")?;
-            sender.flush().await?;
+            sender.maybe_flush().await?;
             sender.buffer().write_all(b"b")?;
             Ok(())
         })
@@ -236,7 +245,7 @@ mod tests {
     async fn test_stream_response_error_after_first_chunk_is_appended() {
         let response = stream_response("text/plain", |sender| async move {
             sender.buffer().write_all(b"a")?;
-            sender.flush().await?;
+            sender.maybe_flush().await?;
             sender.buffer().write_all(b"b")?;
             bail!("boom")
         })

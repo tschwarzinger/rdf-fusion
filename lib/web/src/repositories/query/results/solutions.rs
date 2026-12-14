@@ -12,6 +12,7 @@ use rdf_fusion::execution::results::{
     WriterSolutionsSerializer,
 };
 use rdf_fusion::execution::sparql::QueryEvaluationError;
+use std::io::Write;
 use std::sync::Arc;
 
 /// Serializes `solutions` according to `format` into a streamed response.
@@ -24,21 +25,21 @@ pub async fn serialize_solutions(
     stream_response(format.media_type(), move |sender| async move {
         let variables = solutions.variables().to_vec();
         let mut serializer = QueryResultsSerializer::from_format(format)
-            .serialize_solutions_to_writer(sender.buffer(), variables.clone())?;
+            .serialize_solutions_to_writer(sender.writer(), variables.clone())?;
 
         let mut stream = solutions.into_record_batch_stream()?;
         while let Some(batch) = stream.next().await {
             handle_record_batch(&mut serializer, &variables, batch?)?;
-            sender.flush().await?;
+            sender.maybe_flush().await?;
         }
 
-        serializer.finish()?;
+        serializer.finish()?.flush()?;
         Ok(())
     })
     .await
 }
 
-fn handle_record_batch<W: std::io::Write>(
+fn handle_record_batch<W: Write>(
     serializer: &mut WriterSolutionsSerializer<W>,
     variables: &[Variable],
     record_batch: RecordBatch,
@@ -103,6 +104,7 @@ fn get_term_iterators(
 mod tests {
     use super::*;
     use crate::error::error_message;
+    use crate::repositories::query::results::streaming::WRITE_BUFFER_SIZE;
     use crate::repositories::query::results::test_utils::{
         body_frames, failing_solutions,
     };
@@ -120,19 +122,38 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_error_after_first_batch_is_appended() {
+    async fn test_error_after_small_first_batch_is_internal() {
+        // The rows of the first batch are still buffered when the error occurs.
         let solutions = failing_solutions(&[&["http://example.org/a"]]);
+        let result = serialize_solutions(solutions, QueryResultsFormat::Csv).await;
+
+        let Err(RdfFusionServerError::Internal(error)) = result else {
+            panic!("Expected an internal error");
+        };
+        assert!(error_message(&error).contains("boom"));
+    }
+
+    #[tokio::test]
+    async fn test_error_after_first_chunk_is_appended() {
+        let iris = (0..WRITE_BUFFER_SIZE / 20)
+            .map(|i| format!("http://example.org/{i}"))
+            .collect::<Vec<_>>();
+        let iris = iris.iter().map(String::as_str).collect::<Vec<_>>();
+        let solutions = failing_solutions(&[&iris]);
         let response = serialize_solutions(solutions, QueryResultsFormat::Csv)
             .await
             .unwrap();
 
         assert_eq!(response.status(), StatusCode::OK);
         let frames = body_frames(response).await;
-        let [rows, trailer, error] = frames.as_slice() else {
+        let [first, .., trailer, error] = frames.as_slice() else {
             panic!("Unexpected frames: {frames:?}");
         };
-        assert_eq!(rows, "s\r\nhttp://example.org/a\r\n");
+        assert!(first.starts_with("s\r\nhttp://example.org/0\r\n"));
         assert!(trailer.starts_with("\n\n") && trailer.contains("boom"));
         assert!(error.starts_with("<error:") && error.contains("boom"));
+        // All rows precede the error.
+        let rows = frames[..frames.len() - 2].concat();
+        assert_eq!(rows.lines().count(), iris.len() + 1);
     }
 }

@@ -4,11 +4,7 @@ use axum::response::Response;
 use futures::StreamExt;
 use oxrdfio::{RdfFormat, RdfSerializer};
 use rdf_fusion::execution::results::QueryTripleStream;
-
-/// The number of serialized bytes after which a chunk of a graph result is sent.
-///
-/// Triples arrive one by one, so they are collected into chunks of about this size.
-const CHUNK_SIZE: usize = 64 * 1024;
+use std::io::Write;
 
 /// Serializes `triples` according to `format` into a streamed response.
 ///
@@ -19,16 +15,14 @@ pub async fn serialize_triples(
 ) -> Result<Response, RdfFusionServerError> {
     stream_response(format.media_type(), move |sender| async move {
         let mut serializer =
-            RdfSerializer::from_format(format).for_writer(sender.buffer());
+            RdfSerializer::from_format(format).for_writer(sender.writer());
 
         while let Some(triple) = triples.next().await {
             serializer.serialize_triple(triple?.as_ref())?;
-            if sender.buffered_len() >= CHUNK_SIZE {
-                sender.flush().await?;
-            }
+            sender.maybe_flush().await?;
         }
 
-        serializer.finish()?;
+        serializer.finish()?.flush()?;
         Ok(())
     })
     .await
@@ -38,6 +32,7 @@ pub async fn serialize_triples(
 mod tests {
     use super::*;
     use crate::error::error_message;
+    use crate::repositories::query::results::streaming::WRITE_BUFFER_SIZE;
     use crate::repositories::query::results::test_utils::{
         body_frames, failing_solutions,
     };
@@ -73,7 +68,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_error_after_first_chunk_is_appended() {
-        let iris = (0..CHUNK_SIZE / 50)
+        let iris = (0..WRITE_BUFFER_SIZE / 50)
             .map(|i| format!("http://example.org/{i}"))
             .collect::<Vec<_>>();
         let iris = iris.iter().map(String::as_str).collect::<Vec<_>>();
