@@ -5,8 +5,8 @@ use datafusion::datasource::physical_plan::parquet::{
     CachedParquetFileReaderFactory, ParquetFileReaderFactory,
 };
 use datafusion::error::Result as DFResult;
-use datafusion::execution::SessionState;
 use datafusion::execution::cache::cache_manager::FileMetadataCache;
+use datafusion::execution::{SessionState, TaskContext};
 use datafusion::parquet::arrow::arrow_reader::ArrowReaderOptions;
 use datafusion::parquet::arrow::async_reader::AsyncFileReader;
 use datafusion::parquet::errors::ParquetError;
@@ -49,6 +49,24 @@ impl ParquetMetadataFetcher {
             store,
             metadata_cache: state.runtime_env().cache_manager.get_file_metadata_cache(),
             metadata_size_hint: state.table_options().parquet.global.metadata_size_hint,
+        }
+    }
+
+    /// Creates a new [`ParquetMetadataFetcher`] that uses the file metadata cache and the metadata
+    /// size hint of the `context`.
+    pub fn from_task_context(context: &TaskContext, store: Arc<dyn ObjectStore>) -> Self {
+        Self {
+            store,
+            metadata_cache: context
+                .runtime_env()
+                .cache_manager
+                .get_file_metadata_cache(),
+            metadata_size_hint: context
+                .session_config()
+                .options()
+                .execution
+                .parquet
+                .metadata_size_hint,
         }
     }
 

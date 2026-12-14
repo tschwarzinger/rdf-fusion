@@ -98,6 +98,7 @@ pub struct ParquetQuadScanBuilder<'a> {
     block_cache: Option<Arc<BlockCache>>,
     pushdown_projection: PushdownProjection,
     eager_pruning: bool,
+    key_refinement: bool,
     split_file_groups: Option<usize>,
     additional_filter: Option<Expr>,
     quad_table_switch: Option<QuadTableSwitch>,
@@ -119,6 +120,7 @@ impl<'a> ParquetQuadScanBuilder<'a> {
             block_cache: None,
             pushdown_projection: PushdownProjection::No,
             eager_pruning: false,
+            key_refinement: true,
             split_file_groups: None,
             additional_filter: None,
             quad_table_switch: None,
@@ -144,6 +146,18 @@ impl<'a> ParquetQuadScanBuilder<'a> {
     /// query planner.
     pub fn with_eager_pruning(mut self, eager_pruning: bool) -> Self {
         self.eager_pruning = eager_pruning;
+        self
+    }
+
+    /// Defines whether eager pruning decodes border data pages to narrow the row selection to exact
+    /// matches of the sort key (enabled by default).
+    ///
+    /// Disabling key refinement avoids reading data pages during planning, which is useful when
+    /// planning an alternative scan at execution time (e.g., for [`QuadTableSwitch`]): page-index
+    /// pruning still skips non-matching pages, and the pushed-down filter evaluates the remaining
+    /// rows when the scan executes.
+    pub fn with_key_refinement(mut self, key_refinement: bool) -> Self {
+        self.key_refinement = key_refinement;
         self
     }
 
@@ -722,6 +736,7 @@ impl<'a> ParquetQuadScanBuilder<'a> {
             base_schema,
             execution_props: self.session_state.execution_props().clone(),
             enable_page_index: parquet_options.enable_page_index,
+            key_refinement: self.key_refinement,
             datafusion: OnceLock::new(),
         })
     }
@@ -919,7 +934,7 @@ async fn prune_pages_phase<'a>(
     };
 
     let proven = match &row_groups.simple_pruning {
-        Some(pruning) => {
+        Some(pruning) if ctx.filters.key_refinement => {
             refine_key(
                 ctx,
                 metadata_size_hint,
@@ -1088,6 +1103,8 @@ struct PruningFilters {
     execution_props: ExecutionProps,
     /// Whether the page index is used for pruning (`enable_page_index`).
     enable_page_index: bool,
+    /// Whether border data pages are decoded to refine the row selection to exact key matches.
+    key_refinement: bool,
     /// DataFusion's pruning predicates. They are only built if a file requires them, as building
     /// them is more expensive than pruning a file with the simple filter.
     datafusion: OnceLock<DataFusionFilters>,

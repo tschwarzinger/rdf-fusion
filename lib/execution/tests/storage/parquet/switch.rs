@@ -51,6 +51,22 @@ async fn test_switch_selective_join_switches_probe_scan() {
     );
     assert!(run.result.switch_bytes_scanned_planning > 0);
     assert_eq!(baseline.switch_bytes_scanned_planning, 0);
+
+    // Once the page index of the alternative table is cached, planning the alternative scan must
+    // not read any data pages (key refinement is skipped during switching).
+    let warmup = env
+        .query("SELECT ?author ?name WHERE { ex:pub3 ex:authoredBy ?author . ?author ex:name ?name }")
+        .reuse_metadata_cache()
+        .run()
+        .await;
+    assert!(warmup.result.switch_bytes_scanned_planning > 0);
+    let cached_run = env
+        .query("SELECT ?author ?name WHERE { ex:pub3 ex:authoredBy ?author . ?author ex:name ?name }")
+        .reuse_metadata_cache()
+        .run()
+        .await;
+    assert_eq!(cached_run.result.solutions, run.result.solutions);
+    assert_eq!(cached_run.result.switch_bytes_scanned_planning, 0);
     insta::with_settings!({filters => vec![(r"/[A-Za-z0-9]{16}_", "/[WRITE_ID]_")]}, {
         assert_snapshot!(run.result.plan_without_metrics, @"
         ProjectionExec: expr=[ENC_PT(author@0) as author, ENC_PT(name@1) as name]

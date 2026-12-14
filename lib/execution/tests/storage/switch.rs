@@ -71,6 +71,7 @@ pub(super) struct Scenario<'a> {
     sparql: String,
     options: Vec<(&'static str, &'static str)>,
     compare_baseline: bool,
+    reuse_metadata_cache: bool,
 }
 
 impl<'a> Scenario<'a> {
@@ -87,14 +88,26 @@ impl<'a> Scenario<'a> {
         self
     }
 
+    /// Reuses the shared `RuntimeEnv` (and its metadata cache) instead of creating a fresh one.
+    pub(super) fn reuse_metadata_cache(mut self) -> Self {
+        self.reuse_metadata_cache = true;
+        self
+    }
+
     /// Executes the scenario and returns its [`ScenarioRun`].
     pub(super) async fn run(self) -> ScenarioRun {
         let query = format!("{PREFIX} {}", self.sparql);
-        let result = self.test.run(&query, &self.options).await;
+        let result = self
+            .test
+            .run_inner(&query, &self.options, self.reuse_metadata_cache)
+            .await;
         let baseline = if self.compare_baseline {
             let mut baseline_options = self.options.clone();
             baseline_options.push(DISABLE_SWITCHING);
-            let baseline = self.test.run(&query, &baseline_options).await;
+            let baseline = self
+                .test
+                .run_inner(&query, &baseline_options, self.reuse_metadata_cache)
+                .await;
             assert_eq!(
                 result.solutions, baseline.solutions,
                 "Switched solutions differed from baseline.\nPlan:\n{}",
@@ -224,24 +237,36 @@ impl SwitchTest {
             sparql: sparql.to_owned(),
             options: Vec::new(),
             compare_baseline: false,
+            reuse_metadata_cache: false,
         }
     }
 
-    /// Runs the query in a new context (with an empty metadata cache) with the given options.
-    pub(super) async fn run(&self, query: &str, options: &[(&str, &str)]) -> QueryResult {
-        let runtime_env = SessionContext::new().runtime_env();
-        runtime_env.object_store_registry.register_store(
-            &Url::parse("memory:///").unwrap(),
-            self.context
-                .runtime_env()
-                .object_store(
-                    datafusion::datasource::object_store::ObjectStoreUrl::parse(
-                        "memory://",
+    /// Runs the query with the given options, either in a new context (with an empty metadata
+    /// cache) or reusing the shared `RuntimeEnv` of this test.
+    async fn run_inner(
+        &self,
+        query: &str,
+        options: &[(&str, &str)],
+        reuse_metadata_cache: bool,
+    ) -> QueryResult {
+        let runtime_env = if reuse_metadata_cache {
+            self.context.runtime_env()
+        } else {
+            let runtime_env = SessionContext::new().runtime_env();
+            runtime_env.object_store_registry.register_store(
+                &Url::parse("memory:///").unwrap(),
+                self.context
+                    .runtime_env()
+                    .object_store(
+                        datafusion::datasource::object_store::ObjectStoreUrl::parse(
+                            "memory://",
+                        )
+                        .unwrap(),
                     )
                     .unwrap(),
-                )
-                .unwrap(),
-        );
+            );
+            runtime_env
+        };
         let context =
             SessionContext::new_with_config_rt(self.context.copied_config(), runtime_env);
         let rdf_context =

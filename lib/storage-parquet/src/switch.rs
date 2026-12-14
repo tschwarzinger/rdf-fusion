@@ -50,7 +50,8 @@ pub trait SwitchableQuadTables: Debug + Send + Sync {
 
     /// Builds the scan of the `pattern` from the quad table at `idx`, applying the `filter` in
     /// addition to the filters of the pattern. The files are split into (at most)
-    /// `num_partitions` groups. The scan must not switch itself, and it must be pruned eagerly.
+    /// `num_partitions` groups. The scan must not switch itself, and it must be pruned eagerly
+    /// (without key refinement, as counting pages only needs page-index pruning).
     async fn build_scan(
         &self,
         idx: usize,
@@ -252,10 +253,9 @@ impl QuadTableSwitch {
     ) -> DFResult<SwitchDecision> {
         let num_values = lookup.num_values;
         let column = lookup.component.column_name();
-        let state = session_state(context);
 
         // Step 2: Count the planned pages.
-        let planned_pages = count_pages(&state, planned.inner_scan(), column).await?;
+        let planned_pages = count_pages(context, planned.inner_scan(), column).await?;
         if planned_pages < SWITCH_FACTOR {
             return Ok(SwitchDecision::kept(format!(
                 "the planned scan reads only {planned_pages} pages"
@@ -263,6 +263,7 @@ impl QuadTableSwitch {
         }
 
         // Step 3: Count the alternative pages.
+        let state = session_state(context);
         let Some(alternative) = self
             .plan_alternative(planned, &state, lookup.table, filter)
             .await?
@@ -271,7 +272,7 @@ impl QuadTableSwitch {
                 "the alternative scan cannot push down the pattern or the pushdowns of the planned scan",
             ));
         };
-        let pages = count_pages(&state, alternative.inner_scan(), column).await?;
+        let pages = count_pages(context, alternative.inner_scan(), column).await?;
 
         // Step 4: Compare.
         // Only natively sorted quad tables support lookups (see `lookup_table`).
@@ -495,13 +496,14 @@ impl SwitchedScan {
     }
 }
 
-/// Creates a [`SessionState`] for planning the alternative scan during execution. The state has
-/// the scalar functions of the `context`, as the filters of the pattern may refer to them.
+/// Creates a lightweight [`SessionState`] for planning the alternative scan during execution.
+///
+/// Scalar functions are omitted because quad pattern filters and lookup filters only use built-in
+/// expressions (column comparisons, `IN` lists, and `get_field`).
 fn session_state(context: &TaskContext) -> SessionState {
     SessionStateBuilder::new()
         .with_config(context.session_config().clone())
         .with_runtime_env(context.runtime_env())
-        .with_scalar_functions(context.scalar_functions().values().cloned().collect())
         .build()
 }
 
@@ -733,7 +735,7 @@ fn component_of_column(column: &str) -> Option<QuadComponent> {
 /// from the metadata cache. The rows of each file are restricted by the access plan of its eager
 /// pruning, if any.
 async fn count_pages(
-    state: &SessionState,
+    context: &TaskContext,
     scan: &DataSourceExec,
     column: &str,
 ) -> DFResult<usize> {
@@ -741,8 +743,10 @@ async fn count_pages(
         .data_source()
         .downcast_ref::<FileScanConfig>()
         .ok_or_else(|| internal_datafusion_err!("Expected a FileScanConfig"))?;
-    let store = state.runtime_env().object_store(&config.object_store_url)?;
-    let fetcher = ParquetMetadataFetcher::new(state, store);
+    let store = context
+        .runtime_env()
+        .object_store(&config.object_store_url)?;
+    let fetcher = ParquetMetadataFetcher::from_task_context(context, store);
     let schema = Arc::clone(config.file_schema());
 
     let mut pages = 0;

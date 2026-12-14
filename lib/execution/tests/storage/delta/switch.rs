@@ -30,6 +30,22 @@ async fn test_switch_selective_join_switches_probe_scan() {
     ");
     // The scanned bytes are not compared, as the Delta storage caches the data across queries.
     run.assert_decoded_fewer_rows_by(4);
+
+    // Once the page index of the alternative table is cached, planning the alternative scan must
+    // not read any data pages (key refinement is skipped during switching).
+    let warmup = env
+        .query("SELECT ?author ?name WHERE { ex:pub3 ex:authoredBy ?author . ?author ex:name ?name }")
+        .reuse_metadata_cache()
+        .run()
+        .await;
+    assert_eq!(warmup.result.solutions, run.result.solutions);
+    let cached_run = env
+        .query("SELECT ?author ?name WHERE { ex:pub3 ex:authoredBy ?author . ?author ex:name ?name }")
+        .reuse_metadata_cache()
+        .run()
+        .await;
+    assert_eq!(cached_run.result.solutions, run.result.solutions);
+    assert_eq!(cached_run.result.switch_bytes_scanned_planning, 0);
 }
 
 #[tokio::test]
