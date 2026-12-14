@@ -13,7 +13,7 @@ export const OFFICIAL_VERSIONS = [
         jsUrl: "https://rdf-fusion-public.b-cdn.net/rdf-fusion-public/wasm/0.3.1/rdf_fusion_wasm.js",
         wasmUrl: "https://rdf-fusion-public.b-cdn.net/rdf-fusion-public/wasm/0.3.1/rdf_fusion_wasm_bg.wasm",
         supportedStorage: [{ type: "parquet", version: "0.1" }],
-        capabilities: ["rdf-conversion"]
+        capabilities: ["rdf-conversion", "small-scan-buffering-threshold"]
     },
     {
         id: "0.3.0",
@@ -21,7 +21,7 @@ export const OFFICIAL_VERSIONS = [
         jsUrl: "https://rdf-fusion-public.b-cdn.net/rdf-fusion-public/wasm/0.3.0/rdf_fusion_wasm.js",
         wasmUrl: "https://rdf-fusion-public.b-cdn.net/rdf-fusion-public/wasm/0.3.0/rdf_fusion_wasm_bg.wasm",
         supportedStorage: [{ type: "parquet", version: "0.1" }],
-        capabilities: ["rdf-conversion"]
+        capabilities: ["rdf-conversion", "small-scan-buffering-threshold"]
     },
     {
         id: "initial",

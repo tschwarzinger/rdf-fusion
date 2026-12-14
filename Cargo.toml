@@ -72,7 +72,10 @@ datafusion-common = "55.3"
 datafusion-expr = "55.3"
 datafusion-datasource = "55.3"
 deltalake = { version = "1.1", features = ["datafusion", "datafusion-ext"] }
-reqwest = { version = "0.13", features = ["stream"] }
+reqwest = { version = "0.12", default-features = false, features = [
+  "stream",
+  "rustls-tls-native-roots",
+] }
 tokio = { version = "1.54", features = ["rt", "sync", "macros"] }
 
 # Logging / Tracing

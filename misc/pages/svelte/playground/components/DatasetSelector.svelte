@@ -542,11 +542,12 @@
 
         if ($engineSettings.rdfFusion) {
             const smallScanThresholdKb = $engineSettings.rdfFusion.smallScanThresholdKb || 0;
-            // Older engine versions reject unknown options and only know the previous name.
+            // Older engine versions reject unknown options: 0.3.x uses the previous name,
+            // while pre-0.3 builds (e.g. initial ~v0.2.1) predate the option altogether.
             const caps = $activeVersionMetadata?.capabilities || [];
             if (caps.includes('small-scan-threshold')) {
                 dfConfigObj["rdf_fusion.execution.small_scan_threshold"] = String(smallScanThresholdKb) + "K";
-            } else {
+            } else if (caps.includes('small-scan-buffering-threshold')) {
                 dfConfigObj["rdf_fusion.execution.small_scan_buffering_threshold"] = String(smallScanThresholdKb) + "K";
             }
 
