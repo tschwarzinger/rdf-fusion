@@ -17,17 +17,16 @@ Projection: feature, ENC_PT(priceRatio) AS priceRatio
           SubqueryAlias: rhs
             Aggregate: groupBy=[[feature]], aggr=[[AVG(xsd:float(xsd:string(ENC_TF(price)))) AS withoutFeaturePrice]]
               Projection: feature, price
-                DecodeObjectIds: columns=[price]
-                  LeftAnti Join: feature = __correlated_sq_1.__inner__feature, product = __correlated_sq_1.__inner__product
-                    Cross Join:
-                      Aggregate: groupBy=[[feature]], aggr=[[]]
-                        BasicGraphPattern: projection=[feature], 
-                          QuadPattern: triple_pattern=[?p <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/instances/ProductType48>]
-                          QuadPattern: triple_pattern=[?p <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/productFeature> ?feature]
-                      BasicGraphPattern: 
-                        QuadPattern: triple_pattern=[?product <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/instances/ProductType48>]
-                        QuadPattern: triple_pattern=[?offer <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/product> ?product]
-                        QuadPattern: triple_pattern=[?offer <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/price> ?price]
-                    SubqueryAlias: __correlated_sq_1
-                      Projection: product AS __inner__product, feature AS __inner__feature
-                        QuadPattern: triple_pattern=[?product <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/productFeature> ?feature]
+                LeftAnti Join: feature = __correlated_sq_1.__inner__feature, product = __correlated_sq_1.__inner__product
+                  Cross Join:
+                    Aggregate: groupBy=[[feature]], aggr=[[]]
+                      BasicGraphPattern: projection=[feature], 
+                        QuadPattern: triple_pattern=[?p <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/instances/ProductType48>]
+                        QuadPattern: triple_pattern=[?p <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/productFeature> ?feature]
+                    BasicGraphPattern: projection=[product, price], columns_to_decode=[price], 
+                      QuadPattern: triple_pattern=[?product <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/instances/ProductType48>]
+                      QuadPattern: triple_pattern=[?offer <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/product> ?product]
+                      QuadPattern: triple_pattern=[?offer <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/price> ?price]
+                  SubqueryAlias: __correlated_sq_1
+                    Projection: product AS __inner__product, feature AS __inner__feature
+                      QuadPattern: triple_pattern=[?product <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/productFeature> ?feature]

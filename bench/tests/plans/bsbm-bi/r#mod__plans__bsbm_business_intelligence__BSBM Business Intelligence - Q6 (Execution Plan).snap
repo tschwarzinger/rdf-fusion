@@ -3,8 +3,8 @@ source: bench/tests/plans/bsbm_business_intelligence.rs
 expression: "&string"
 ---
 ProjectionExec: expr=[reviewer@0 as reviewer, ENC_PT(reviewerAvgScore@1) as reviewerAvgScore]
-  DecodeObjectIdsExec: projections=[decode(reviewer) as reviewer, reviewerAvgScore]
-    FilterExec: EBV(GT(<uuid>@1, MUL(<uuid>@2, 5:2:1.500000000000000000))), projection=[reviewer@0, reviewerAvgScore@3]
+  FilterExec: EBV(GT(<uuid>@1, MUL(<uuid>@2, 5:2:1.500000000000000000))), projection=[reviewer@0, reviewerAvgScore@3]
+    DecodeObjectIdsExec: projections=[decode(reviewer) as reviewer, <uuid>, <uuid>, reviewerAvgScore]
       AggregateExec: mode=Final, gby=[reviewer@0 as reviewer], aggr=[AVG(xsd:float(ENC_TF(score))) as <uuid>, MIN(avgScore) as <uuid>, AVG(xsd:float(ENC_TF(score))) as reviewerAvgScore]
         CoalescePartitionsExec
           AggregateExec: mode=Partial, gby=[reviewer@1 as reviewer], aggr=[AVG(xsd:float(ENC_TF(score))) as <uuid>, MIN(avgScore) as <uuid>, AVG(xsd:float(ENC_TF(score))) as reviewerAvgScore]

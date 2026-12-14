@@ -367,4 +367,79 @@ mod tests {
 
         assert_eq!(plan_str(&optimized), plan_str(&reference));
     }
+
+    #[test]
+    fn fast_join_selection_keeps_smaller_side_as_build_side_through_decode_exec() {
+        let join = hash_join(
+            decode_passthrough_exec(mem_exec("a", (0..100).collect()), "a"),
+            mem_exec("a", vec![1, 2]),
+            JoinType::LeftAnti,
+            None,
+            PartitionMode::Auto,
+        );
+
+        let config = single_partition_config(false);
+        let optimized = FastJoinSelection::new().optimize(join, &config).unwrap();
+
+        let swapped = optimized.downcast_ref::<HashJoinExec>().unwrap();
+        assert_eq!(*swapped.join_type(), JoinType::RightAnti);
+        assert_eq!(*swapped.partition_mode(), PartitionMode::CollectLeft);
+    }
+
+    fn decode_passthrough_exec(
+        input: Arc<dyn ExecutionPlan>,
+        column: &str,
+    ) -> Arc<dyn ExecutionPlan> {
+        use datafusion::arrow::datatypes::DataType;
+        use datafusion::logical_expr::{
+            ColumnarValue, ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl, Signature,
+            Volatility,
+        };
+        use rdf_fusion_encoding::TermEncoding;
+        use rdf_fusion_encoding::plain_term::PLAIN_TERM_ENCODING;
+        use rdf_fusion_physical::object_id::exec::{
+            DecodeObjectIdsExec, ObjectIdDecodingExecProjection,
+        };
+
+        #[derive(Debug, PartialEq, Eq, Hash)]
+        struct DummyDecodeUdf {
+            signature: Signature,
+        }
+
+        impl ScalarUDFImpl for DummyDecodeUdf {
+            fn name(&self) -> &str {
+                "dummy_decode"
+            }
+
+            fn signature(&self) -> &Signature {
+                &self.signature
+            }
+
+            fn return_type(&self, _arg_types: &[DataType]) -> DFResult<DataType> {
+                Ok(PLAIN_TERM_ENCODING.data_type().clone())
+            }
+
+            fn invoke_with_args(
+                &self,
+                _args: ScalarFunctionArgs,
+            ) -> DFResult<ColumnarValue> {
+                unreachable!("not invoked in optimizer test")
+            }
+        }
+
+        let udf = Arc::new(ScalarUDF::from(DummyDecodeUdf {
+            signature: Signature::any(1, Volatility::Immutable),
+        }));
+        Arc::new(
+            DecodeObjectIdsExec::try_new(
+                input,
+                vec![ObjectIdDecodingExecProjection::Column {
+                    source_column: column.to_owned(),
+                    target_column: column.to_owned(),
+                }],
+                udf,
+            )
+            .unwrap(),
+        )
+    }
 }
