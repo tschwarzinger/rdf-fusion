@@ -360,15 +360,41 @@ impl<'a> ParquetQuadScanBuilder<'a> {
     }
 
     /// Returns the factory for the readers of the Parquet files that read from `store`. The
-    /// metadata is served from the session's file metadata cache and the byte reads are cached in
-    /// the block cache.
-    fn reader_factory(&self, store: Arc<dyn ObjectStore>) -> BlockCachedReaderFactory {
+    /// metadata is served from the session's file metadata cache.
+    ///
+    /// On Unix, files on the local file system (i.e., `file://` URLs) are read directly and cached
+    /// by the page cache of the operating system (see [`OsPageCacheReaderFactory`]). As these
+    /// reads bypass `store`, they are additionally recorded in `bytes_read`, if given. Otherwise,
+    /// the byte reads are cached in the block cache.
+    ///
+    /// [`OsPageCacheReaderFactory`]: crate::os_page_cache_reader::OsPageCacheReaderFactory
+    fn reader_factory(
+        &self,
+        store: Arc<dyn ObjectStore>,
+        #[cfg_attr(not(unix), expect(unused_variables))] bytes_read: Option<&Count>,
+    ) -> Arc<dyn ParquetFileReaderFactory> {
         let metadata_cache = self
             .session_state
             .runtime_env()
             .cache_manager
             .get_file_metadata_cache();
-        BlockCachedReaderFactory::new(store, metadata_cache, self.block_cache.clone())
+
+        #[cfg(unix)]
+        if self.object_store_url.as_str().starts_with("file://") {
+            return Arc::new(
+                crate::os_page_cache_reader::OsPageCacheReaderFactory::new(
+                    store,
+                    metadata_cache,
+                )
+                .with_bytes_read(bytes_read.cloned()),
+            );
+        }
+
+        Arc::new(BlockCachedReaderFactory::new(
+            store,
+            metadata_cache,
+            self.block_cache.clone(),
+        ))
     }
 
     /// Returns the metadata size hint from the session's Parquet options.
@@ -394,7 +420,7 @@ impl<'a> ParquetQuadScanBuilder<'a> {
         let table_schema =
             TableSchemaBuilder::new(Arc::clone(base_schema.inner())).build();
 
-        let reader_factory = Arc::new(self.reader_factory(self.object_store()?));
+        let reader_factory = self.reader_factory(self.object_store()?, None);
 
         let mut parquet_source = ParquetSource::new(table_schema)
             .with_table_parquet_options(
@@ -475,9 +501,10 @@ impl<'a> ParquetQuadScanBuilder<'a> {
             bytes_scanned.clone(),
         ));
         let fetcher = ParquetMetadataFetcher::new(self.session_state, Arc::clone(&store));
-        let reader_factory = self.reader_factory(store);
+        let reader_factory = self.reader_factory(store, Some(bytes_scanned));
         let filters = self.create_pruning_filters(combined_logical_filter)?;
-        let (fetcher, reader_factory, filters) = (&fetcher, &reader_factory, &filters);
+        let (fetcher, reader_factory, filters) =
+            (&fetcher, reader_factory.as_ref(), &filters);
 
         // Up to `max_concurrent_files` files are pruned concurrently. Afterward, the remaining files
         // are put back into their original groups.
@@ -558,7 +585,7 @@ impl<'a> ParquetQuadScanBuilder<'a> {
     async fn prune_file(
         &self,
         fetcher: &ParquetMetadataFetcher,
-        reader_factory: &BlockCachedReaderFactory,
+        reader_factory: &dyn ParquetFileReaderFactory,
         filters: &PruningFilters,
         file: PartitionedFile,
     ) -> DFResult<Option<PrunedFile>> {
@@ -748,7 +775,7 @@ type PrunedFile = (PartitionedFile, HashSet<String>);
 /// Context bundled for pruning a single partitioned file across phases.
 struct FilePruningContext<'a> {
     fetcher: &'a ParquetMetadataFetcher,
-    reader_factory: &'a BlockCachedReaderFactory,
+    reader_factory: &'a dyn ParquetFileReaderFactory,
     filters: &'a PruningFilters,
     schema: &'a Schema,
     metrics_set: ExecutionPlanMetricsSet,
