@@ -293,7 +293,14 @@ pub const DEFAULT_DATA_PAGE_ROW_COUNT_LIMIT: usize = 4 * 1024;
 /// The default number of rows of a row group in Parquet files.
 pub const DEFAULT_MAX_ROW_GROUP_SIZE: usize = 256 * 1024;
 
-/// Applies RDF Fusion's defaults for writing Parquet files to the `session_config`.
+/// The default maximum number of values in an `IN` list that DataFusion's Parquet pruning uses.
+///
+/// DataFusion's default (`20`) is small for selective join lookups whose dynamic `IN` lists often
+/// contain dozens of keys. Raising it lets the Parquet reader prune row groups and pages directly
+/// on open without falling back to range-only pruning or a second planning step.
+pub const DEFAULT_MAX_IN_LIST_SIZE: usize = 150;
+
+/// Applies RDF Fusion's defaults for reading and writing Parquet files to the `session_config`.
 ///
 /// An option is only changed if it has not been set via its environment variable (e.g.,
 /// `DATAFUSION_EXECUTION_PARQUET_MAX_ROW_GROUP_SIZE`). The defaults differ from DataFusion's
@@ -303,6 +310,8 @@ pub const DEFAULT_MAX_ROW_GROUP_SIZE: usize = 256 * 1024;
 ///   [`DEFAULT_DATA_PAGE_ROW_COUNT_LIMIT`] and [`DEFAULT_MAX_ROW_GROUP_SIZE`]).
 /// - Longer statistics, as IRIs often share long prefixes.
 /// - Bloom filters are written, with a number of distinct values that fits the row group size.
+/// - Larger `max_in_list_size` ([`DEFAULT_MAX_IN_LIST_SIZE`]) so DataFusion's Parquet pruning can
+///   prune larger dynamic `IN` lists directly.
 pub fn apply_rdf_fusion_parquet_defaults(session_config: &mut SessionConfig) {
     let is_unset = |name: &str| {
         std::env::var(format!("DATAFUSION_EXECUTION_PARQUET_{name}")).is_err()
@@ -326,5 +335,37 @@ pub fn apply_rdf_fusion_parquet_defaults(session_config: &mut SessionConfig) {
     }
     if is_unset("BLOOM_FILTER_NDV") && parquet.bloom_filter_on_write {
         parquet.bloom_filter_ndv = Some((parquet.max_row_group_size / 4) as u64);
+    }
+    if is_unset("MAX_IN_LIST_SIZE") {
+        parquet.max_in_list_size = DEFAULT_MAX_IN_LIST_SIZE;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_max_in_list_size_is_applied_to_both_session_configs() {
+        let single = RdfFusionContextBuilder::default()
+            .build()
+            .expect("builds default context");
+        assert_eq!(
+            single
+                .session_context()
+                .copied_config()
+                .options()
+                .execution
+                .parquet
+                .max_in_list_size,
+            DEFAULT_MAX_IN_LIST_SIZE
+        );
+
+        let from_env = session_config_from_env_for_rdf_fusion()
+            .expect("builds session config from env");
+        assert_eq!(
+            from_env.options().execution.parquet.max_in_list_size,
+            DEFAULT_MAX_IN_LIST_SIZE
+        );
     }
 }
