@@ -127,6 +127,23 @@ fn pushdown_decode(plan: &LogicalPlan) -> DFResult<Option<LogicalPlan>> {
         return Ok(None);
     };
 
+    // Do not absorb a decode for a column that is referenced in `bgp.filters` as an ObjectId
+    // (i.e., not already in `bgp.columns_to_decode`). Absorbing it would cause `BgpPlanner` to
+    // decode the column before evaluating the ObjectId-typed filter.
+    if !bgp.filters.is_empty() {
+        let mut filter_cols = HashSet::new();
+        for filter in &bgp.filters {
+            expr_to_columns(filter, &mut filter_cols)?;
+        }
+        let conflicts_with_oid_filter = decode_node
+            .columns_to_decode()
+            .iter()
+            .any(|c| filter_cols.contains(c) && !bgp.columns_to_decode.contains(c));
+        if conflicts_with_oid_filter {
+            return Ok(None);
+        }
+    }
+
     let mut new_columns_to_decode = bgp.columns_to_decode.clone();
     for col in decode_node.columns_to_decode() {
         if !new_columns_to_decode.contains(col) {
@@ -232,7 +249,7 @@ fn pushdown_projection(plan: &LogicalPlan) -> DFResult<Option<LogicalPlan>> {
     let new_columns_to_decode: Vec<_> = bgp
         .columns_to_decode
         .iter()
-        .filter(|c| proj_required_columns.contains(*c))
+        .filter(|c| required_columns.contains(*c))
         .cloned()
         .collect();
 

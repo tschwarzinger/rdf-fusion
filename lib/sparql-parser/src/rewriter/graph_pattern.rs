@@ -2108,6 +2108,12 @@ impl<'a, 'm> GraphPatternVisitor<'a> for FilterVariableCollection<'a, 'm> {
     fn visit_expression(&mut self, expr: &'a ast::Expression<'a>) {
         match expr {
             ast::Expression::Exists(_) | ast::Expression::NotExists(_) => {}
+            ast::Expression::Equal(lhs, rhs) | ast::Expression::NotEqual(lhs, rhs)
+                if matches!(
+                    (&lhs.value, &rhs.value),
+                    (ast::Expression::Var(_), ast::Expression::Iri(_))
+                        | (ast::Expression::Iri(_), ast::Expression::Var(_))
+                ) => {}
             _ => walk_expression(self, expr),
         }
     }

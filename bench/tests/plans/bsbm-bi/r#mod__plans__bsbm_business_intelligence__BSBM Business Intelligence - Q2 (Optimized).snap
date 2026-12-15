@@ -4,14 +4,14 @@ expression: "&explanation.optimized_logical_plan.to_string()"
 ---
 Projection: otherProduct AS otherProduct, ENC_PT(sameFeatures) AS sameFeatures
   Sort: AS_SORTABLE_BYTES(sameFeatures) DESC NULLS FIRST, AS_SORTABLE_BYTES(ENC_TF(otherProduct)) ASC NULLS FIRST, fetch=10
-    Filter: otherProduct != Struct({term_type:0,value:http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/instances/dataFromProducer13/Product636,data_type:,language_tag:})
-      DecodeObjectIds: columns=[otherProduct]
-        Projection: lhs.otherProduct AS otherProduct, rhs.sameFeatures AS sameFeatures
-          Inner Join: lhs.otherProduct = rhs.otherProduct
-            SubqueryAlias: lhs
+    DecodeObjectIds: columns=[otherProduct]
+      Projection: lhs.otherProduct AS otherProduct, rhs.sameFeatures AS sameFeatures
+        Inner Join: lhs.otherProduct = rhs.otherProduct
+          SubqueryAlias: lhs
+            Filter: otherProduct != Int64(21212)
               QuadPattern: triple_pattern=[?otherProduct <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/Product>]
-            SubqueryAlias: rhs
-              Aggregate: groupBy=[[otherProduct]], aggr=[[COUNT(otherFeature) AS sameFeatures]]
-                BasicGraphPattern: projection=[otherProduct, otherFeature], columns_to_decode=[feature, otherFeature], filters=[EBV(EQ(ENC_TF(feature), ENC_TF(otherFeature)))]
-                  QuadPattern: triple_pattern=[<http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/instances/dataFromProducer13/Product636> <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/productFeature> ?feature]
-                  QuadPattern: triple_pattern=[?otherProduct <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/productFeature> ?otherFeature]
+          SubqueryAlias: rhs
+            Aggregate: groupBy=[[otherProduct]], aggr=[[COUNT(otherFeature) AS sameFeatures]]
+              BasicGraphPattern: projection=[otherProduct, otherFeature], columns_to_decode=[feature, otherFeature], filters=[EBV(EQ(ENC_TF(feature), ENC_TF(otherFeature))), otherProduct != Int64(21212)]
+                QuadPattern: triple_pattern=[<http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/instances/dataFromProducer13/Product636> <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/productFeature> ?feature]
+                QuadPattern: triple_pattern=[?otherProduct <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/productFeature> ?otherFeature]

@@ -164,16 +164,16 @@ async fn test_bgp_planner_filter_pushdown_with_object_id() {
 
     let (logical, physical) = ctx.get_query_plans(query).await;
     assert_plan_snapshot!(logical, @"
-    BasicGraphPattern: projection=[city], columns_to_decode=[city], filters=[city = Struct({term_type:0,value:http://www.wikidata.org/entity/Q90,data_type:,language_tag:})]
-      QuadPattern: triple_pattern=[?city <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://schema.org/City>]
-      QuadPattern: triple_pattern=[?city <http://schema.org/population> ?pop], projection=[0]
+    DecodeObjectIds: columns=[city]
+      BasicGraphPattern: projection=[city], filters=[city = Int64(0)]
+        QuadPattern: triple_pattern=[?city <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://schema.org/City>]
+        QuadPattern: triple_pattern=[?city <http://schema.org/population> ?pop], projection=[0]
     ");
     assert_plan_snapshot!(physical, @"
-    FilterExec: city@0 = {term_type:0,value:http://www.wikidata.org/entity/Q90,data_type:,language_tag:}
-      DecodeObjectIdsExec: projections=[decode(city) as city]
-        HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(city@0, city@0)], projection=[city@0]
-          ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[?city <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://schema.org/City>], blank_node_mode=Variable, file_groups={1 group: [[quad-tables/GPOS/<file>.parquet]]}, projection=[subject@1 as city], file_type=parquet
-          ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[?city <http://schema.org/population> ?pop], blank_node_mode=Variable, file_groups={1 group: [[quad-tables/GPOS/<file>.parquet]]}, projection=[subject@1 as city], file_type=parquet, predicate=DynamicFilter [ empty ], dynamic_rg_pruning=eligible
+    DecodeObjectIdsExec: projections=[decode(city) as city]
+      HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(city@0, city@0)], projection=[city@0]
+        ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[?city <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://schema.org/City>], blank_node_mode=Variable, file_groups={1 group: [[quad-tables/GPOS/<file>.parquet]]}, projection=[subject@1 as city], file_type=parquet, predicate=subject@1 = 0, pruning_predicate=subject_null_count@2 != row_count@3 AND subject_min@0 <= 0 AND 0 <= subject_max@1, required_guarantees=[subject in (0)]
+        ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[?city <http://schema.org/population> ?pop], blank_node_mode=Variable, file_groups={1 group: [[quad-tables/GPOS/<file>.parquet]]}, projection=[subject@1 as city], file_type=parquet, predicate=DynamicFilter [ empty ], dynamic_rg_pruning=eligible
     ");
 }
 
@@ -195,20 +195,22 @@ async fn test_bgp_planner_not_using_one_column() {
 
     let (logical, physical) = ctx.get_query_plans(query).await;
     assert_plan_snapshot!(logical, @"
-        Sort: AS_SORTABLE_BYTES(ENC_TF(code)) ASC NULLS FIRST
-          BasicGraphPattern: projection=[city, code], columns_to_decode=[city, code],
-            QuadPattern: triple_pattern=[?city <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://schema.org/City>]
-            QuadPattern: triple_pattern=[?city <http://schema.org/population> ?pop], projection=[0]
-            QuadPattern: triple_pattern=[?city <http://schema.org/postalCode> ?code]
-        ");
+    DecodeObjectIds: columns=[city]
+      Sort: AS_SORTABLE_BYTES(ENC_TF(code)) ASC NULLS FIRST
+        BasicGraphPattern: projection=[city, code], columns_to_decode=[code],
+          QuadPattern: triple_pattern=[?city <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://schema.org/City>]
+          QuadPattern: triple_pattern=[?city <http://schema.org/population> ?pop], projection=[0]
+          QuadPattern: triple_pattern=[?city <http://schema.org/postalCode> ?code]
+    ");
     assert_plan_snapshot!(physical, @"
-    SortExec: expr=[AS_SORTABLE_BYTES(ENC_TF(code@1)) ASC], preserve_partitioning=[false]
-      DecodeObjectIdsExec: projections=[decode(city) as city, decode(code) as code]
-        HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(city@0, city@0)], projection=[city@0, code@2]
-          HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(city@0, city@0)], projection=[city@0]
-            ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[?city <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://schema.org/City>], blank_node_mode=Variable, file_groups={1 group: [[quad-tables/GPOS/<file>.parquet]]}, projection=[subject@1 as city], file_type=parquet
-            ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[?city <http://schema.org/population> ?pop], blank_node_mode=Variable, file_groups={1 group: [[quad-tables/GPOS/<file>.parquet]]}, projection=[subject@1 as city], file_type=parquet, predicate=DynamicFilter [ empty ], dynamic_rg_pruning=eligible
-          ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[?city <http://schema.org/postalCode> ?code], blank_node_mode=Variable, file_groups={1 group: [[quad-tables/GPOS/<file>.parquet]]}, projection=[subject@1 as city, object@3 as code], file_type=parquet, predicate=DynamicFilter [ empty ], dynamic_rg_pruning=eligible
+    DecodeObjectIdsExec: projections=[decode(city) as city, code]
+      SortExec: expr=[AS_SORTABLE_BYTES(ENC_TF(code@1)) ASC], preserve_partitioning=[false]
+        DecodeObjectIdsExec: projections=[city, decode(code) as code]
+          HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(city@0, city@0)], projection=[city@0, code@2]
+            HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(city@0, city@0)], projection=[city@0]
+              ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[?city <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://schema.org/City>], blank_node_mode=Variable, file_groups={1 group: [[quad-tables/GPOS/<file>.parquet]]}, projection=[subject@1 as city], file_type=parquet
+              ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[?city <http://schema.org/population> ?pop], blank_node_mode=Variable, file_groups={1 group: [[quad-tables/GPOS/<file>.parquet]]}, projection=[subject@1 as city], file_type=parquet, predicate=DynamicFilter [ empty ], dynamic_rg_pruning=eligible
+            ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[?city <http://schema.org/postalCode> ?code], blank_node_mode=Variable, file_groups={1 group: [[quad-tables/GPOS/<file>.parquet]]}, projection=[subject@1 as city, object@3 as code], file_type=parquet, predicate=DynamicFilter [ empty ], dynamic_rg_pruning=eligible
     ");
 }
 
@@ -226,4 +228,135 @@ async fn test_bgp_planner_cross_join_filter_does_not_decode_join_columns() {
     }";
 
     assert_eq!(ctx.count_solutions(query).await, 1);
+}
+
+#[tokio::test]
+async fn test_oid_comparison_absent_iri_and_optional_nulls() {
+    let ctx = StoreTestContext::setup_with_ttl_str(
+        r#"
+        @prefix ex: <http://example.org/> .
+        ex:s1 ex:p ex:o1 .
+        ex:s2 ex:p ex:o2 .
+        ex:s2 ex:opt ex:v2 .
+        "#,
+    )
+    .await;
+
+    // Equality against an IRI not in the dictionary returns 0 rows.
+    ctx.assert_solution_count(
+        "SELECT ?s WHERE { ?s <http://example.org/p> ?o . FILTER(?s = <http://example.org/missing>) }",
+        0,
+    )
+    .await;
+
+    // Inequality against an IRI not in the dictionary keeps all bound rows.
+    ctx.assert_solution_count(
+        "SELECT ?s WHERE { ?s <http://example.org/p> ?o . FILTER(?s != <http://example.org/missing>) }",
+        2,
+    )
+    .await;
+
+    // Unbound OPTIONAL variable must not match either `=` or `!=` (SPARQL 3-valued logic),
+    // both for an existing IRI and for an absent IRI.
+    ctx.assert_solution_count(
+        "SELECT ?s WHERE { ?s <http://example.org/p> ?o . OPTIONAL { ?s <http://example.org/opt> ?v } FILTER(?v != <http://example.org/missing>) }",
+        1,
+    )
+    .await;
+    ctx.assert_solution_count(
+        "SELECT ?s WHERE { ?s <http://example.org/p> ?o . OPTIONAL { ?s <http://example.org/opt> ?v } FILTER(?v = <http://example.org/missing>) }",
+        0,
+    )
+    .await;
+    ctx.assert_solution_count(
+        "SELECT ?s WHERE { ?s <http://example.org/p> ?o . OPTIONAL { ?s <http://example.org/opt> ?v } FILTER(?v != <http://example.org/o1>) }",
+        1,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn test_oid_comparison_combined_with_decoded_filter_and_topk() {
+    let ctx = StoreTestContext::setup_with_ttl_str(
+        r#"
+        @prefix ex: <http://example.org/> .
+        ex:p1 ex:label "B" ; ex:score 10 .
+        ex:p2 ex:label "A" ; ex:score 20 .
+        ex:p3 ex:label "C" ; ex:score 30 .
+        "#,
+    )
+    .await;
+
+    // `?p` is compared by ID and only decoded after TopK (`LIMIT 1`), while `?label` is decoded
+    // for ORDER BY.
+    let topk_query = r#"
+        PREFIX ex: <http://example.org/>
+        SELECT DISTINCT ?p ?label
+        WHERE {
+            ?p ex:label ?label .
+            ?p ex:score ?score .
+            FILTER(?p != ex:p2 && ?score >= 10)
+        }
+        ORDER BY ASC(?label)
+        LIMIT 1
+    "#;
+    let (logical, physical) = ctx.get_query_plans(topk_query).await;
+    assert!(
+        logical.starts_with("DecodeObjectIds: columns=[p]"),
+        "Expected `p` to be decoded at the top of the plan:\n{logical}"
+    );
+    assert!(
+        physical.starts_with("DecodeObjectIdsExec: projections=[decode(p) as p, label]"),
+        "Expected `p` to be decoded after TopK:\n{physical}"
+    );
+    ctx.assert_solution_count(topk_query, 1).await;
+
+    // Disjunction mixing an ObjectId comparison and a decoded filter must execute cleanly.
+    ctx.assert_solution_count(
+        r#"
+        PREFIX ex: <http://example.org/>
+        SELECT ?p WHERE {
+            ?p ex:score ?score .
+            FILTER(?p = ex:p1 || ?score > 25)
+        }
+        "#,
+        2,
+    )
+    .await;
+
+    // When `?p` is also used in a function requiring decoding in the same filter, both work.
+    ctx.assert_solution_count(
+        r#"
+        PREFIX ex: <http://example.org/>
+        SELECT ?p WHERE {
+            ?p ex:label ?label .
+            FILTER(?p != ex:p2 && STR(?p) != "http://example.org/p3")
+        }
+        "#,
+        1,
+    )
+    .await;
+
+    // Ordering by a projected-out column must keep `SortExec` even when the projected column is
+    // decoded after `Projection -> Sort`.
+    let solutions = ctx
+        .query_solutions(
+            r#"
+            PREFIX ex: <http://example.org/>
+            SELECT ?p WHERE { ?p ex:label ?label } ORDER BY STR(?label)
+            "#,
+        )
+        .await;
+    let ordered: Vec<String> = solutions
+        .into_iter()
+        .map(|s| s.get("p").unwrap().to_string())
+        .collect();
+    assert_eq!(
+        ordered,
+        vec![
+            "<http://example.org/p2>",
+            "<http://example.org/p1>",
+            "<http://example.org/p3>",
+        ]
+    );
 }

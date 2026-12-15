@@ -1,7 +1,6 @@
 use crate::encoding::object_id::{
     InvalidDecodingColumnError, validate_columns_to_decode,
 };
-use datafusion::arrow::datatypes::DataType;
 use datafusion::common::tree_node::{TreeNode, TreeNodeRecursion};
 use datafusion::common::{Column, DFSchema, DFSchemaRef, ExprSchema};
 use datafusion::error::DataFusionError;
@@ -9,6 +8,7 @@ use datafusion::logical_expr::{Expr, LogicalPlan, UserDefinedLogicalNodeCore};
 use itertools::Itertools;
 use rdf_fusion_common::DFResult;
 use rdf_fusion_encoding::TermEncoding;
+use rdf_fusion_encoding::object_id::is_object_id_data_type;
 use rdf_fusion_encoding::plain_term::PLAIN_TERM_ENCODING;
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
@@ -48,8 +48,6 @@ impl std::hash::Hash for BgpNode {
 
 impl BgpNode {
     /// Creates a new [BgpNode].
-    ///
-    /// Columns referenced in the filters will be automatically added to `columns_to_decode`.
     pub fn try_new(
         patterns: Vec<LogicalPlan>,
         filters: Vec<Expr>,
@@ -59,23 +57,15 @@ impl BgpNode {
         let merged_schema =
             crate::schema::merge_schemas(patterns.iter().map(|p| p.schema().as_ref()));
 
-        let has_object_id_columns = merged_schema
-            .fields()
-            .iter()
-            .any(|f| is_object_id_data_type(f.data_type()));
-        let columns_to_decode = if columns_to_decode.is_empty()
-            && (filters.is_empty() || !has_object_id_columns)
-        {
+        if !filters.is_empty() {
+            validate_filter_columns(&merged_schema, &filters)?;
+        }
+
+        let columns_to_decode = if columns_to_decode.is_empty() {
             Vec::new()
         } else {
-            let mut dedup_columns_to_decode = BTreeSet::new();
-            dedup_columns_to_decode.extend(columns_to_decode);
-            if has_object_id_columns && !filters.is_empty() {
-                dedup_columns_to_decode.extend(extract_referenced_columns_if_object_id(
-                    &merged_schema,
-                    &filters,
-                )?);
-            }
+            let dedup_columns_to_decode: BTreeSet<_> =
+                columns_to_decode.into_iter().collect();
             dedup_columns_to_decode.into_iter().collect::<Vec<_>>()
         };
 
@@ -96,48 +86,28 @@ impl BgpNode {
     }
 }
 
-fn is_object_id_data_type(data_type: &DataType) -> bool {
-    matches!(
-        data_type,
-        DataType::Int32 | DataType::Int64 | DataType::FixedSizeBinary(_)
-    )
-}
-
-/// Finds all columns that are referenced in the given expressions.
-fn extract_referenced_columns_if_object_id(
+/// Validates that all columns referenced in `exprs` exist in `schema`.
+fn validate_filter_columns(
     schema: &DFSchema,
     exprs: &[Expr],
-) -> Result<Vec<Column>, BgpNodeCreationError> {
-    let mut columns = BTreeSet::new();
-
+) -> Result<(), BgpNodeCreationError> {
     for expr in exprs {
+        let mut invalid = None;
         let _ = expr.apply(|e| {
-            if let Expr::Column(c) = e {
-                columns.insert(c.clone());
+            if let Expr::Column(c) = e
+                && schema.field_from_column(c).is_err()
+                && !c.name.ends_with("__oid")
+            {
+                invalid = Some(c.clone());
+                return Ok::<_, DataFusionError>(TreeNodeRecursion::Stop);
             }
             Ok::<_, DataFusionError>(TreeNodeRecursion::Continue)
         });
+        if let Some(c) = invalid {
+            return Err(BgpNodeCreationError::InvalidFilterExpr(c));
+        }
     }
-
-    columns
-        .into_iter()
-        .flat_map(|c| match schema.field_from_column(&c) {
-            Ok(field) => {
-                if is_object_id_data_type(field.data_type()) {
-                    Some(Ok(c))
-                } else {
-                    None
-                }
-            }
-            Err(_) => {
-                if c.name.ends_with("__oid") {
-                    None
-                } else {
-                    Some(Err(BgpNodeCreationError::InvalidFilterExpr(c)))
-                }
-            }
-        })
-        .collect()
+    Ok(())
 }
 
 impl fmt::Debug for BgpNode {
@@ -328,52 +298,25 @@ mod tests {
     }
 
     #[test]
-    fn test_filter_columns_are_extracted_for_decoding() -> DFResult<()> {
+    fn test_filter_columns_are_not_forcibly_decoded() -> DFResult<()> {
         let lp1 = create_pattern("s", "http://example.org/p1", "o1");
-        let filters = vec![col("s").eq(lit("test_subject")), col("o1").gt(lit(10))];
+        let filters = vec![col("s").eq(lit(1i64)), col("o1").gt(lit(10i64))];
         let bgp = BgpNode::try_new(vec![lp1], filters, None, vec![])?;
 
-        let decoded_names: Vec<_> = bgp
-            .columns_to_decode
-            .iter()
-            .map(|c| c.name.as_str())
-            .collect();
-
-        assert_eq!(decoded_names.len(), 2);
-        assert!(decoded_names.contains(&"s"));
-        assert!(decoded_names.contains(&"o1"));
+        assert!(bgp.columns_to_decode.is_empty());
 
         Ok(())
     }
 
     #[test]
-    fn test_filter_column_extraction_deduplicates() -> DFResult<()> {
-        let lp1 = create_pattern("s", "http://example.org/p1", "o1");
-        let filters = vec![col("o1").gt(lit(10)), col("o1").lt(lit(50))];
-        let bgp = BgpNode::try_new(vec![lp1], filters, None, vec![])?;
-
-        let decoded_names: Vec<_> = bgp
-            .columns_to_decode
-            .iter()
-            .map(|c| c.name.as_str())
-            .collect();
-
-        assert_eq!(decoded_names.len(), 1);
-        assert!(decoded_names.contains(&"o1"));
-
-        Ok(())
-    }
-
-    #[test]
-    fn test_filter_column_extraction_deduplicates_with_given_column_to_decode()
-    -> DFResult<()> {
+    fn test_columns_to_decode_deduplicates() -> DFResult<()> {
         let lp1 = create_pattern("s", "http://example.org/p1", "o1");
         let filters = vec![col("o1").gt(lit(10))];
         let bgp = BgpNode::try_new(
             vec![lp1],
             filters,
             None,
-            vec![Column::new_unqualified("o1")],
+            vec![Column::new_unqualified("o1"), Column::new_unqualified("o1")],
         )?;
 
         let decoded_names: Vec<_> = bgp
@@ -382,8 +325,7 @@ mod tests {
             .map(|c| c.name.as_str())
             .collect();
 
-        assert_eq!(decoded_names.len(), 1);
-        assert!(decoded_names.contains(&"o1"));
+        assert_eq!(decoded_names, vec!["o1"]);
 
         Ok(())
     }

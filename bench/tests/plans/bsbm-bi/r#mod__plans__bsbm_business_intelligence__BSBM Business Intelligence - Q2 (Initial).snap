@@ -5,8 +5,8 @@ expression: "&explanation.initial_logical_plan.to_string()"
 Projection: otherProduct AS otherProduct, ENC_PT(sameFeatures) AS sameFeatures
   Limit: skip=0, fetch=10
     Sort: AS_SORTABLE_BYTES(sameFeatures) DESC NULLS FIRST, AS_SORTABLE_BYTES(ENC_TF(otherProduct)) ASC NULLS FIRST
-      Filter: NOT otherProduct = Struct({term_type:0,value:http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/instances/dataFromProducer13/Product636,data_type:,language_tag:})
-        DecodeObjectIds: columns=[otherProduct]
+      DecodeObjectIds: columns=[otherProduct]
+        Filter: NOT otherProduct = ENCODE_OID(Struct({term_type:0,value:http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/instances/dataFromProducer13/Product636,data_type:,language_tag:}))
           SparqlJoin: Inner 
             QuadPattern: triple_pattern=[?otherProduct <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/Product>]
             Aggregate: groupBy=[[otherProduct]], aggr=[[COUNT(otherFeature) AS sameFeatures]]

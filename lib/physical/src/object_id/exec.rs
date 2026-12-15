@@ -8,11 +8,15 @@ use datafusion::execution::{RecordBatchStream, SendableRecordBatchStream, TaskCo
 use datafusion::logical_expr::{
     ColumnarValue, ReturnFieldArgs, ScalarFunctionArgs, ScalarUDF,
 };
-use datafusion::physical_expr::{EquivalenceProperties, Partitioning, PhysicalExpr};
+use datafusion::physical_expr::equivalence::ProjectionMapping;
+use datafusion::physical_expr::expressions::Column as PhysicalColumn;
+use datafusion::physical_expr::{PhysicalExpr, ScalarFunctionExpr};
 use datafusion::physical_plan::execution_plan::CardinalityEffect;
 use datafusion::physical_plan::metrics::{
     BaselineMetrics, ExecutionPlanMetricsSet, MetricsSet, Time,
 };
+use datafusion::physical_plan::sorts::sort::SortExec;
+use datafusion::physical_plan::sorts::sort_preserving_merge::SortPreservingMergeExec;
 use datafusion::physical_plan::{
     DisplayAs, DisplayFormatType, ExecutionPlan, ExecutionPlanProperties, PlanProperties,
 };
@@ -22,6 +26,23 @@ use rdf_fusion_common::DFResult;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, ready};
+
+fn has_sort_below(plan: &Arc<dyn ExecutionPlan>) -> bool {
+    if plan.is::<SortExec>() || plan.is::<SortPreservingMergeExec>() {
+        return true;
+    }
+    let children = plan.children();
+    if children.len() == 1
+        && plan
+            .maintains_input_order()
+            .first()
+            .copied()
+            .unwrap_or(false)
+    {
+        return has_sort_below(children[0]);
+    }
+    false
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ObjectIdDecodingExecProjection {
@@ -64,6 +85,9 @@ impl DecodeObjectIdsExec {
     ) -> DFResult<Self> {
         let input_schema = input.schema();
         let mut fields = Vec::with_capacity(projections.len());
+        let mut mapping_exprs: Vec<(Arc<dyn PhysicalExpr>, String)> =
+            Vec::with_capacity(projections.len());
+        let default_config = Arc::new(ConfigOptions::default());
 
         for proj in &projections {
             match proj {
@@ -77,6 +101,10 @@ impl DecodeObjectIdsExec {
                         field = field.with_name(target_column_name.clone());
                     }
                     fields.push(Arc::new(field));
+                    mapping_exprs.push((
+                        Arc::new(PhysicalColumn::new(source_column_name, src_idx)),
+                        target_column_name.clone(),
+                    ));
                 }
                 ObjectIdDecodingExecProjection::Decode {
                     source_column: source_column_name,
@@ -89,26 +117,46 @@ impl DecodeObjectIdsExec {
                             arg_fields: &[Arc::new(input_field.clone())],
                             scalar_arguments: &[],
                         })?;
-                    fields.push(Arc::new(
+                    let dest_field = Arc::new(
                         return_type
                             .as_ref()
                             .clone()
                             .with_name(target_column_name.clone()),
+                    );
+                    fields.push(Arc::clone(&dest_field));
+                    mapping_exprs.push((
+                        Arc::new(ScalarFunctionExpr::new(
+                            decoding_udf.name(),
+                            Arc::clone(&decoding_udf),
+                            vec![Arc::new(PhysicalColumn::new(
+                                source_column_name,
+                                src_idx,
+                            ))],
+                            dest_field,
+                            Arc::clone(&default_config),
+                        )),
+                        target_column_name.clone(),
                     ));
                 }
             }
         }
         let schema = Arc::new(Schema::new(fields));
 
-        // Build custom properties based on the input
+        // Project input equivalence properties and partitioning so non-decoded columns retain
+        // their ordering/equivalences through decoding.
         let input_props = input.properties();
-        let eq_properties = EquivalenceProperties::new(Arc::clone(&schema));
+        let projection_mapping =
+            ProjectionMapping::try_new(mapping_exprs, &input_schema)?;
+        let eq_properties = input_props
+            .eq_properties
+            .project(&projection_mapping, Arc::clone(&schema));
+        let output_partitioning = input
+            .output_partitioning()
+            .project(&projection_mapping, &input_props.eq_properties);
 
         let properties = Arc::new(PlanProperties::new(
             eq_properties,
-            Partitioning::UnknownPartitioning(
-                input.output_partitioning().partition_count(),
-            ),
+            output_partitioning,
             input_props.emission_type,
             input.boundedness(),
         ));
@@ -167,6 +215,15 @@ impl ExecutionPlan for DecodeObjectIdsExec {
 
     fn children(&self) -> Vec<&Arc<dyn ExecutionPlan>> {
         vec![&self.input]
+    }
+
+    fn maintains_input_order(&self) -> Vec<bool> {
+        // Work around DataFusion 55's `handle_custom_pushdown`, which blindly pushes a parent
+        // `SortExec` through any custom operator reporting `maintains_input_order() == [true]`
+        // without checking whether the operator changes the sort key's type. Report `true` only
+        // when there is a `SortExec` below us in an order-maintaining chain (including when a
+        // `ProjectionExec` between us and the sort projected away the sort key).
+        vec![has_sort_below(&self.input)]
     }
 
     fn apply_expressions(

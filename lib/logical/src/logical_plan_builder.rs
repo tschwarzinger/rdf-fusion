@@ -1,4 +1,7 @@
-use crate::encoding::object_id::{DecodeObjectIdsNode, EncodeAsObjectIdNode};
+use crate::encoding::object_id::{
+    DecodeObjectIdsNode, EncodeAsObjectIdNode, encode_object_id_constant,
+    try_extract_encode_object_id_constant,
+};
 use crate::expr::expr_data_type;
 use crate::extend::ExtendNode;
 use crate::join::{SparqlJoinNode, SparqlJoinType, compute_sparql_join_columns};
@@ -7,12 +10,12 @@ use crate::minus::MinusNode;
 use crate::patterns::PatternNode;
 use crate::{RdfFusionExprBuilder, RdfFusionExprBuilderContext};
 use datafusion::arrow::datatypes::DataType;
-use datafusion::common::tree_node::{TreeNode, TreeNodeRecursion};
+use datafusion::common::tree_node::{Transformed, TreeNode, TreeNodeRecursion};
 use datafusion::common::{Column, DFSchema, DFSchemaRef, plan_datafusion_err, plan_err};
 use datafusion::common::{ExprSchema, ScalarValue};
 use datafusion::logical_expr::{
-    Expr, Extension, LogicalPlan, LogicalPlanBuilder, Sort, SortExpr,
-    UserDefinedLogicalNode, col,
+    BinaryExpr, Expr, Extension, LogicalPlan, LogicalPlanBuilder, Operator, Sort,
+    SortExpr, UserDefinedLogicalNode, col,
 };
 use datafusion::logical_expr::{Projection, Union, lit};
 use itertools::Itertools;
@@ -133,7 +136,7 @@ impl RdfFusionLogicalPlanBuilder {
     /// # Relevant Resources
     /// - [SPARQL 1.1 - Effective Boolean Value (EBV)](https://www.w3.org/TR/sparql11-query/#ebv)
     pub fn filter(self, expression: Expr) -> DFResult<RdfFusionLogicalPlanBuilder> {
-        let decoded = self.decode_for_exprs(std::slice::from_ref(&expression))?;
+        let (decoded, expression) = self.decode_for_filter(expression)?;
         let data_type = expr_data_type(&expression, decoded.schema())?;
         let expression = match data_type {
             DataType::Boolean => expression,
@@ -217,8 +220,8 @@ impl RdfFusionLogicalPlanBuilder {
 
     /// Sorts the current plan by a given set of expressions.
     pub fn sort(self, expr: Vec<SortExpr>) -> DFResult<RdfFusionLogicalPlanBuilder> {
-        let all_columns: Vec<_> = self.schema().columns().into_iter().map(col).collect();
-        let decoded = self.decode_for_exprs(&all_columns)?;
+        let sort_exprs: Vec<_> = expr.iter().map(|se| se.expr.clone()).collect();
+        let decoded = self.decode_for_exprs(&sort_exprs)?;
 
         let context = decoded.context.clone();
         let plan = LogicalPlan::Sort(Sort {
@@ -319,9 +322,8 @@ impl RdfFusionLogicalPlanBuilder {
         let input = if sorts.is_empty() {
             self
         } else {
-            let all_columns: Vec<_> =
-                self.schema().columns().into_iter().map(col).collect();
-            self.decode_for_exprs(&all_columns)?
+            let sort_exprs: Vec<_> = sorts.iter().map(|se| se.expr.clone()).collect();
+            self.decode_for_exprs(&sort_exprs)?
         };
 
         if sorts.is_empty() {
@@ -610,6 +612,76 @@ impl RdfFusionLogicalPlanBuilder {
     /// Decodes all columns that are still Object IDs if they are needed in `exprs`,
     /// and returns the updated plan builder.
     pub fn decode_for_exprs(self, exprs: &[Expr]) -> DFResult<Self> {
+        self.decode_for_exprs_inner(exprs, false)
+    }
+
+    /// Decodes columns needed by a filter `expression`, keeping columns that are only compared
+    /// for term equality against constant `PlainTerm` literals as `ObjectId`s and rewriting those
+    /// literals to `ENCODE_OID(...)` placeholders.
+    fn decode_for_filter(self, expression: Expr) -> DFResult<(Self, Expr)> {
+        let decoded =
+            self.decode_for_exprs_inner(std::slice::from_ref(&expression), true)?;
+        let Some(encoding) = decoded.context.encodings().object_id() else {
+            return Ok((decoded, expression));
+        };
+        let oid_type = encoding.data_type().clone();
+        let schema = Arc::clone(decoded.schema());
+        let rewritten = expression
+            .transform_up(|expr| {
+                let Expr::BinaryExpr(BinaryExpr {
+                    left,
+                    op: op @ (Operator::Eq | Operator::NotEq),
+                    right,
+                }) = expr
+                else {
+                    return Ok(Transformed::no(expr));
+                };
+
+                if let (Expr::Column(c), Expr::Literal(scalar, _)) =
+                    (left.as_ref(), right.as_ref())
+                    && is_non_null_plain_term_scalar(scalar)
+                    && schema
+                        .field_from_column(c)
+                        .is_ok_and(|f| f.data_type() == &oid_type)
+                {
+                    let placeholder =
+                        encode_object_id_constant(oid_type.clone(), scalar.clone());
+                    return Ok(Transformed::yes(Expr::BinaryExpr(BinaryExpr::new(
+                        left,
+                        op,
+                        Box::new(placeholder),
+                    ))));
+                }
+
+                if let (Expr::Literal(scalar, _), Expr::Column(c)) =
+                    (left.as_ref(), right.as_ref())
+                    && is_non_null_plain_term_scalar(scalar)
+                    && schema
+                        .field_from_column(c)
+                        .is_ok_and(|f| f.data_type() == &oid_type)
+                {
+                    let placeholder =
+                        encode_object_id_constant(oid_type.clone(), scalar.clone());
+                    return Ok(Transformed::yes(Expr::BinaryExpr(BinaryExpr::new(
+                        Box::new(placeholder),
+                        op,
+                        right,
+                    ))));
+                }
+
+                Ok(Transformed::no(Expr::BinaryExpr(BinaryExpr::new(
+                    left, op, right,
+                ))))
+            })?
+            .data;
+        Ok((decoded, rewritten))
+    }
+
+    fn decode_for_exprs_inner(
+        self,
+        exprs: &[Expr],
+        allow_oid_constant_eq: bool,
+    ) -> DFResult<Self> {
         let Some(encoding) = self.context.encodings().object_id() else {
             return Ok(self);
         };
@@ -628,6 +700,7 @@ impl RdfFusionLogicalPlanBuilder {
             collect_referenced_columns(
                 expr,
                 encoding.data_type(),
+                allow_oid_constant_eq,
                 &mut referenced_columns,
             )?;
         }
@@ -819,13 +892,34 @@ fn create_decoded_schema(
 /// not collected because `COUNT` only depends on nullness and term equality, both of which are
 /// preserved by object IDs. Complex expressions inside `COUNT` (e.g., `COUNT(STR(?x))`) still
 /// collect their referenced columns.
+fn is_non_null_plain_term_scalar(scalar: &ScalarValue) -> bool {
+    !scalar.is_null() && scalar.data_type() == *PLAIN_TERM_ENCODING.data_type()
+}
+
 fn collect_referenced_columns(
     expr: &Expr,
     object_id_type: &DataType,
+    allow_oid_constant_eq: bool,
     columns: &mut BTreeSet<Column>,
 ) -> DFResult<()> {
     expr.apply(|e| {
         match e {
+            Expr::BinaryExpr(bin)
+                if allow_oid_constant_eq
+                    && matches!(bin.op, Operator::Eq | Operator::NotEq)
+                    && (matches!(
+                        (bin.left.as_ref(), bin.right.as_ref()),
+                        (Expr::Column(_), Expr::Literal(s, _)) if is_non_null_plain_term_scalar(s)
+                    ) || matches!(
+                        (bin.left.as_ref(), bin.right.as_ref()),
+                        (Expr::Literal(s, _), Expr::Column(_)) if is_non_null_plain_term_scalar(s)
+                    ) || (matches!(bin.left.as_ref(), Expr::Column(_))
+                        && try_extract_encode_object_id_constant(&bin.right).is_some())
+                        || (try_extract_encode_object_id_constant(&bin.left).is_some()
+                            && matches!(bin.right.as_ref(), Expr::Column(_)))) =>
+            {
+                return Ok(TreeNodeRecursion::Jump);
+            }
             Expr::Column(c) => {
                 columns.insert(c.clone());
             }
@@ -847,19 +941,35 @@ fn collect_referenced_columns(
                                     collect_referenced_columns(
                                         field_arg,
                                         object_id_type,
+                                        allow_oid_constant_eq,
                                         columns,
                                     )?;
                                 }
                             }
                         }
-                        _ => collect_referenced_columns(arg, object_id_type, columns)?,
+                        _ => collect_referenced_columns(
+                            arg,
+                            object_id_type,
+                            allow_oid_constant_eq,
+                            columns,
+                        )?,
                     }
                 }
                 if let Some(filter) = &agg.params.filter {
-                    collect_referenced_columns(filter, object_id_type, columns)?;
+                    collect_referenced_columns(
+                        filter,
+                        object_id_type,
+                        allow_oid_constant_eq,
+                        columns,
+                    )?;
                 }
                 for sort_expr in &agg.params.order_by {
-                    collect_referenced_columns(&sort_expr.expr, object_id_type, columns)?;
+                    collect_referenced_columns(
+                        &sort_expr.expr,
+                        object_id_type,
+                        allow_oid_constant_eq,
+                        columns,
+                    )?;
                 }
                 return Ok(TreeNodeRecursion::Jump);
             }
@@ -875,7 +985,12 @@ fn collect_referenced_columns(
             Expr::InSubquery(datafusion::logical_expr::expr::InSubquery {
                 expr, ..
             }) => {
-                collect_referenced_columns(expr, object_id_type, columns)?;
+                collect_referenced_columns(
+                    expr,
+                    object_id_type,
+                    allow_oid_constant_eq,
+                    columns,
+                )?;
             }
             Expr::ScalarSubquery(_) => {}
             _ => {}

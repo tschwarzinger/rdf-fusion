@@ -2,20 +2,17 @@
 source: bench/tests/plans/bsbm_business_intelligence.rs
 expression: "&string"
 ---
-HashJoinExec: mode=CollectLeft, join_type=LeftAnti, on=[(product@0, __inner__product@0)]
-  ProjectionExec: expr=[product@0 as product]
-    SortExec: TopK(fetch=1000), expr=[AS_SORTABLE_BYTES(offerCount@1) DESC], preserve_partitioning=[false]
-      DecodeObjectIdsExec: projections=[decode(product) as product, offerCount]
+DecodeObjectIdsExec: projections=[decode(product) as product]
+  HashJoinExec: mode=CollectLeft, join_type=RightAnti, on=[(__inner__product@0, product@0)]
+    ProjectionExec: expr=[product@0 as __inner__product]
+      HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(offer@1, offer@0)], projection=[product@3, country@0]
+        HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(vendor@0, vendor@1)], projection=[country@1, offer@2]
+          ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[?vendor <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/country> ?country], blank_node_mode=Variable, file_groups={1 group: [[databases/bsbm-1000/quad-tables/GPOS/delta-parquet-file.zstd.parquet]]}, projection=[subject@1 as vendor, object@3 as country], file_type=parquet, predicate=object@3 = 15597, pruning_predicate=object_null_count@2 != row_count@3 AND object_min@0 <= 15597 AND 15597 <= object_max@1, required_guarantees=[object in (15597)]
+          ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[?offer <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/vendor> ?vendor], blank_node_mode=Variable, file_groups={1 group: [[databases/bsbm-1000/quad-tables/GPOS/delta-parquet-file.zstd.parquet]]}, projection=[subject@1 as offer, object@3 as vendor], file_type=parquet, predicate=DynamicFilter [ empty ], dynamic_rg_pruning=eligible
+        ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[?offer <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/product> ?product], blank_node_mode=Variable, file_groups={1 group: [[databases/bsbm-1000/quad-tables/GPOS/delta-parquet-file.zstd.parquet]]}, projection=[subject@1 as offer, object@3 as product], file_type=parquet, predicate=DynamicFilter [ empty ], dynamic_rg_pruning=eligible
+    ProjectionExec: expr=[product@0 as product]
+      SortExec: TopK(fetch=1000), expr=[AS_SORTABLE_BYTES(offerCount@1) DESC], preserve_partitioning=[false]
         AggregateExec: mode=Single, gby=[product@0 as product], aggr=[COUNT(offer) as offerCount]
           HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(product@0, product@1)], projection=[product@0, offer@1]
             ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[?product <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/instances/ProductType1>], blank_node_mode=Variable, file_groups={1 group: [[databases/bsbm-1000/quad-tables/GPOS/delta-parquet-file.zstd.parquet]]}, projection=[subject@1 as product], file_type=parquet
-            ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[?offer <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/product> ?product], blank_node_mode=Variable, file_groups={1 group: [[databases/bsbm-1000/quad-tables/GPOS/delta-parquet-file.zstd.parquet]]}, projection=[subject@1 as offer, object@3 as product], file_type=parquet, predicate=DynamicFilter [ empty ], dynamic_rg_pruning=eligible
-  ProjectionExec: expr=[product@3 as __inner__product]
-    DecodeObjectIdsExec: projections=[vendor, country, offer, decode(product) as product]
-      FilterExec: country@1 = {term_type:0,value:http://downlode.org/rdf/iso-3166/countries#US,data_type:,language_tag:}
-        DecodeObjectIdsExec: projections=[vendor, decode(country) as country, offer, product]
-          HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(offer@2, offer@0)], projection=[vendor@0, country@1, offer@2, product@4]
-            HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(vendor@0, vendor@1)], projection=[vendor@0, country@1, offer@2]
-              ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[?vendor <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/country> ?country], blank_node_mode=Variable, file_groups={1 group: [[databases/bsbm-1000/quad-tables/GPOS/delta-parquet-file.zstd.parquet]]}, projection=[subject@1 as vendor, object@3 as country], file_type=parquet
-              ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[?offer <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/vendor> ?vendor], blank_node_mode=Variable, file_groups={1 group: [[databases/bsbm-1000/quad-tables/GPOS/delta-parquet-file.zstd.parquet]]}, projection=[subject@1 as offer, object@3 as vendor], file_type=parquet, predicate=DynamicFilter [ empty ], dynamic_rg_pruning=eligible
             ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[?offer <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/product> ?product], blank_node_mode=Variable, file_groups={1 group: [[databases/bsbm-1000/quad-tables/GPOS/delta-parquet-file.zstd.parquet]]}, projection=[subject@1 as offer, object@3 as product], file_type=parquet, predicate=DynamicFilter [ empty ], dynamic_rg_pruning=eligible

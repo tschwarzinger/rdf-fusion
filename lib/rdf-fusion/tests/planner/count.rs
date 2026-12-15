@@ -129,8 +129,7 @@ async fn test_count_bsbm_bi_q7_does_not_decode_offer() {
         }
     ";
 
-    ctx.assert_decoded_columns(query, &["country", "product"])
-        .await;
+    ctx.assert_decoded_columns(query, &["product"]).await;
     ctx.assert_solution_count(query, 1).await;
 }
 

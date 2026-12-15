@@ -1,4 +1,5 @@
 use crate::RdfFusionExprBuilderContext;
+use crate::encoding::object_id::encode_object_id_constant;
 use crate::expr::scalars::try_extract_scalar_term;
 use crate::expr::{expr_data_type, expr_data_type_and_nullable};
 use crate::expr_builder_context::decide_input_encoding;
@@ -705,14 +706,18 @@ impl<'root> RdfFusionExprBuilder<'root> {
                 let other_encoding = Self::infer_encoding(&self.context, &rhs)?;
                 matches!(
                     other_encoding,
-                    EncodingName::PlainTerm | EncodingName::String
+                    EncodingName::PlainTerm
+                        | EncodingName::String
+                        | EncodingName::ObjectId
                 )
                 .then_some((term, true, other_encoding))
             }
             (None, Some(term)) if term.is_named_node() || term.is_blank_node() => {
                 matches!(
                     self.encoding,
-                    EncodingName::PlainTerm | EncodingName::String
+                    EncodingName::PlainTerm
+                        | EncodingName::String
+                        | EncodingName::ObjectId
                 )
                 .then_some((term, false, self.encoding))
             }
@@ -720,23 +725,37 @@ impl<'root> RdfFusionExprBuilder<'root> {
         };
 
         if let Some((term, lhs_is_literal, other_encoding)) = rewrite {
-            let scalar = match other_encoding {
-                EncodingName::PlainTerm => encodings
+            let other_expr = if lhs_is_literal { rhs } else { self.expr };
+            let rhs_expr = match other_encoding {
+                EncodingName::PlainTerm => lit(encodings
                     .plain_term()
                     .encode_term(Ok(term.as_ref()))?
-                    .into_scalar_value(),
-                EncodingName::String => encodings
+                    .into_scalar_value()),
+                EncodingName::String => lit(encodings
                     .string_encoding()
                     .encode_term(Ok(term.as_ref()))?
-                    .into_scalar_value(),
-                EncodingName::TypedFamily | EncodingName::ObjectId => {
+                    .into_scalar_value()),
+                EncodingName::ObjectId => {
+                    let oid_type = encodings
+                        .object_id()
+                        .ok_or_else(|| {
+                            plan_datafusion_err!("ObjectId encoding not configured")
+                        })?
+                        .data_type()
+                        .clone();
+                    let pt_scalar = encodings
+                        .plain_term()
+                        .encode_term(Ok(term.as_ref()))?
+                        .into_scalar_value();
+                    encode_object_id_constant(oid_type, pt_scalar)
+                }
+                EncodingName::TypedFamily => {
                     unreachable!("Filtered above")
                 }
             };
-            let other_expr = if lhs_is_literal { rhs } else { self.expr };
             return self
                 .context
-                .wrap_native_boolean_as_term(other_expr.eq(lit(scalar)));
+                .wrap_native_boolean_as_term(other_expr.eq(rhs_expr));
         }
 
         self.apply_builtin(BuiltinName::Equal, vec![rhs])

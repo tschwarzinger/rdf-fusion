@@ -14,7 +14,9 @@ use datafusion::physical_expr_common::metrics::Time;
 use datafusion::physical_plan::execute_stream;
 use futures::StreamExt;
 use rdf_fusion_common::{DFResult, MeasurePoll, Variable, is_blank_node_column_name};
+use rdf_fusion_encoding::object_id::ObjectIdEncodingRef;
 use rdf_fusion_extensions::storage::QuadStorageSnapshot;
+use rdf_fusion_logical::encoding::object_id::resolve_object_id_constants;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -42,6 +44,7 @@ pub async fn evaluate_query_with_snapshot(
     let session_state = QueryPlanningState {
         state: ctx.session_context().state(),
         planner: RdfFusionPlanner::new_with_snapshot(ctx.create_view(), snapshot),
+        object_id_encoding: ctx.encodings().object_id().cloned(),
     };
 
     match query.variant() {
@@ -103,6 +106,8 @@ struct QueryPlanningState {
     state: SessionState,
     /// The planner that uses the snapshot of the query.
     planner: RdfFusionPlanner,
+    /// Optional object ID encoding for resolving constant term comparisons.
+    object_id_encoding: Option<ObjectIdEncodingRef>,
 }
 
 /// Plans and executes a LogicalPlan into a raw DataFusion [`SendableRecordBatchStream`].
@@ -110,7 +115,11 @@ async fn logical_plan_to_record_batch_stream(
     planning_state: QueryPlanningState,
     logical_plan: LogicalPlan,
 ) -> Result<(SendableRecordBatchStream, QueryExplanation), QueryEvaluationError> {
-    let QueryPlanningState { state, planner } = planning_state;
+    let QueryPlanningState {
+        state,
+        planner,
+        object_id_encoding,
+    } = planning_state;
     let task = state.task_ctx();
 
     let planning_compute = Time::new();
@@ -118,9 +127,23 @@ async fn logical_plan_to_record_batch_stream(
 
     let planning_time_start = Instant::now();
     let analyzed_plan = analyze(&state, logical_plan.clone())?;
+    drop(handle); // Add synchronous computation to the planning time
+
+    let resolved_plan = if let Some(encoding) = object_id_encoding.as_deref() {
+        let resolve_future = resolve_object_id_constants(analyzed_plan, encoding);
+        MeasurePoll {
+            inner: Box::pin(resolve_future),
+            time_metric: planning_compute.clone(),
+        }
+        .await?
+    } else {
+        analyzed_plan
+    };
+
+    let handle = planning_compute.timer();
     let optimized_plan = state
         .optimizer()
-        .optimize(analyzed_plan, &state, |_, _| {})?;
+        .optimize(resolved_plan, &state, |_, _| {})?;
     drop(handle); // Add synchronous computation to the planning time
 
     let physical_plan_future = planner.create_physical_plan(&optimized_plan, &state);
