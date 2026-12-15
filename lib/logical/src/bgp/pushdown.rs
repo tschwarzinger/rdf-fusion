@@ -107,7 +107,7 @@ fn has_pushdown_candidate(plan: &LogicalPlan) -> DFResult<bool> {
 }
 
 /// Absorbs a [DecodeObjectIdsNode] into a [BgpNode].
-pub(crate) fn pushdown_decode(plan: &LogicalPlan) -> DFResult<Option<LogicalPlan>> {
+fn pushdown_decode(plan: &LogicalPlan) -> DFResult<Option<LogicalPlan>> {
     let LogicalPlan::Extension(Extension { node }) = plan else {
         return Ok(None);
     };

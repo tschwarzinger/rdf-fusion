@@ -2,8 +2,8 @@
 source: bench/tests/plans/bsbm_explore.rs
 expression: "&string"
 ---
-NestedLoopJoinExec: join_type=Left, projection=[productLabel@0, offer@1, price@2, vendor@3, vendorTitle@4, review@5, revTitle@8, reviewer@6, revName@7, rating1@9, rating2@10]
-  DecodeObjectIdsExec: projections=[decode(productLabel) as productLabel, decode(offer) as offer, decode(price) as price, decode(vendor) as vendor, decode(vendorTitle) as vendorTitle]
+DecodeObjectIdsExec: projections=[decode(productLabel) as productLabel, decode(offer) as offer, decode(price) as price, decode(vendor) as vendor, decode(vendorTitle) as vendorTitle, decode(review) as review, decode(revTitle) as revTitle, decode(reviewer) as reviewer, decode(revName) as revName, decode(rating1) as rating1, decode(rating2) as rating2]
+  NestedLoopJoinExec: join_type=Left, projection=[productLabel@0, offer@1, price@2, vendor@3, vendorTitle@4, review@5, revTitle@8, reviewer@6, revName@7, rating1@9, rating2@10]
     NestedLoopJoinExec: join_type=Left
       ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[<http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/instances/dataFromProducer17/Product801> <http://www.w3.org/2000/01/rdf-schema#label> ?productLabel], blank_node_mode=Variable, file_groups={1 group: [[databases/bsbm-1000/quad-tables/GSPO/delta-parquet-file.zstd.parquet]]}, projection=[object@3 as productLabel], file_type=parquet
       FilterExec: EBV(GT(ENC_TF(date@4), 6:{date_time_type:0,value:63349516800.000000000000000000,offset:})), projection=[offer@0, price@1, vendor@2, vendorTitle@3]
@@ -21,7 +21,6 @@ NestedLoopJoinExec: join_type=Left, projection=[productLabel@0, offer@1, price@2
                 ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[?vendor <http://www.w3.org/2000/01/rdf-schema#label> ?vendorTitle], blank_node_mode=Variable, file_groups={1 group: [[databases/bsbm-1000/quad-tables/GPOS/delta-parquet-file.zstd.parquet]]}, projection=[subject@1 as vendor, object@3 as vendorTitle], file_type=parquet, predicate=DynamicFilter [ empty ], dynamic_rg_pruning=eligible
               ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[?offer <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/validTo> ?date], blank_node_mode=Variable, file_groups={1 group: [[databases/bsbm-1000/quad-tables/GPOS/delta-parquet-file.zstd.parquet]]}, projection=[subject@1 as offer, object@3 as date], file_type=parquet, predicate=DynamicFilter [ empty ], dynamic_rg_pruning=eligible
             ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[?offer <http://purl.org/dc/elements/1.1/publisher> ?vendor], blank_node_mode=Variable, file_groups={1 group: [[databases/bsbm-1000/quad-tables/GPOS/delta-parquet-file.zstd.parquet]]}, projection=[subject@1 as offer, object@3 as vendor], file_type=parquet, predicate=DynamicFilter [ empty ], dynamic_rg_pruning=eligible
-  DecodeObjectIdsExec: projections=[decode(review) as review, decode(reviewer) as reviewer, decode(revName) as revName, decode(revTitle) as revTitle, decode(rating1) as rating1, decode(rating2) as rating2]
     HashJoinExec: mode=CollectLeft, join_type=Left, on=[(review@0, review@0)], projection=[review@0, reviewer@1, revName@2, revTitle@3, rating1@4, rating2@6]
       HashJoinExec: mode=CollectLeft, join_type=Left, on=[(review@0, review@0)], projection=[review@0, reviewer@1, revName@2, revTitle@3, rating1@5]
         HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(review@0, review@0)], projection=[review@0, reviewer@1, revName@2, revTitle@4]

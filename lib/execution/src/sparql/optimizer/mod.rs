@@ -46,7 +46,6 @@ use datafusion::physical_plan::ExecutionPlan;
 use rdf_fusion_common::DFResult;
 use rdf_fusion_extensions::RdfFusionContextView;
 use rdf_fusion_logical::bgp::BgpPushdownRule;
-use rdf_fusion_logical::encoding::object_id::DecodeJoinPushdownRule;
 use rdf_fusion_logical::expr::SimplifySparqlExpressionsRule;
 use rdf_fusion_logical::lowering::RdfFusionLoweringRule;
 use std::sync::Arc;
@@ -87,13 +86,11 @@ pub fn create_optimizer_rules(
             rules.push(simplify_sparql_expressions());
             rules.extend(create_default_datafusion_optimizers());
             rules.push(simplify_sparql_expressions());
-            rules.push(Arc::new(DecodeJoinPushdownRule));
         }
         OptimizationLevel::Full => {
             rules.push(simplify_sparql_expressions());
             rules.extend(Optimizer::new().rules);
             rules.push(simplify_sparql_expressions());
-            rules.push(Arc::new(DecodeJoinPushdownRule));
         }
     }
 

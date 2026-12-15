@@ -2,9 +2,9 @@
 source: bench/tests/plans/bsbm_explore.rs
 expression: "&explanation.optimized_logical_plan.to_string()"
 ---
-Projection: productLabel, offer, price, vendor, vendorTitle, review, revTitle, reviewer, revName, rating1, rating2
-  Left Join:
-    DecodeObjectIds: columns=[offer, price, productLabel, vendor, vendorTitle]
+DecodeObjectIds: columns=[offer, price, productLabel, rating1, rating2, revName, revTitle, review, reviewer, vendor, vendorTitle]
+  Projection: productLabel, offer, price, vendor, vendorTitle, review, revTitle, reviewer, revName, rating1, rating2
+    Left Join:
       Projection: lhs.productLabel AS productLabel, rhs.offer AS offer, rhs.price AS price, rhs.vendor AS vendor, rhs.vendorTitle AS vendorTitle
         Left Join:
           SubqueryAlias: lhs
@@ -18,7 +18,6 @@ Projection: productLabel, offer, price, vendor, vendorTitle, review, revTitle, r
               QuadPattern: triple_pattern=[?vendor <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/country> <http://downlode.org/rdf/iso-3166/countries#DE>]
               QuadPattern: triple_pattern=[?offer <http://purl.org/dc/elements/1.1/publisher> ?vendor]
               QuadPattern: triple_pattern=[?offer <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/validTo> ?date]
-    DecodeObjectIds: columns=[rating1, rating2, revName, revTitle, review, reviewer]
       Projection: lhs.review AS review, lhs.reviewer AS reviewer, lhs.revName AS revName, lhs.revTitle AS revTitle, lhs.rating1 AS rating1, rhs.rating2 AS rating2
         Left Join: lhs.review = rhs.review
           SubqueryAlias: lhs
