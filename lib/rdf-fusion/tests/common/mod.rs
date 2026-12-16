@@ -1,4 +1,5 @@
 use datafusion::execution::runtime_env::RuntimeEnvBuilder;
+use datafusion::prelude::SessionConfig;
 use deltalake::logstore::{IORuntime, StorageConfig, logstore_with};
 use futures::{StreamExt, TryStreamExt};
 use object_store::ObjectStore;
@@ -67,6 +68,16 @@ impl StoreTestContext {
         Self {
             store: Store::new_in_memory(),
         }
+    }
+
+    /// Bootstraps a fresh, empty Store with the simple in-memory storage and the given `config`.
+    pub fn new_in_memory_with_config(config: SessionConfig) -> Self {
+        let ctx = RdfFusionContextBuilder::new()
+            .in_memory()
+            .with_session_config(Some(config))
+            .build()
+            .unwrap();
+        Self::from_store(Store::new(ctx))
     }
 
     /// Wraps an existing [`Store`] in a [`StoreTestContext`].

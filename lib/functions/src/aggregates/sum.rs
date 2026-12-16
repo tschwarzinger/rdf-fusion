@@ -341,20 +341,31 @@ impl GroupsAccumulator for SparqlSumGroupsAccumulator {
         self.update_batch_impl::<false>(states, group_indices, None, total_num_groups)
     }
 
+    /// Converts each row of a batch to the state of a group that consists only of this row.
+    ///
+    /// DataFusion calls this instead of [`Self::update_batch`] once it skips the partial
+    /// aggregation, as there are almost as many groups as rows. The states are then combined in
+    /// [`Self::merge_batch`] of the final aggregation. Hence, the result must have one state per
+    /// row, even if the row does not contribute to the sum.
     fn convert_to_state(
         &self,
         values: &[ArrayRef],
         opt_filter: Option<&BooleanArray>,
     ) -> Result<Vec<ArrayRef>, DataFusionError> {
-        let mut out = Vec::with_capacity(values.len());
-        for value in values {
-            let array = match opt_filter {
-                Some(filter) => datafusion::arrow::compute::filter(value, filter)?,
-                None => Arc::clone(value),
-            };
-            out.push(array);
+        let array = self.encoding.try_new_array(Arc::clone(&values[0]))?;
+        let null_type_id = self.encoding.null_family_type_id();
+        if opt_filter.is_none() && !array.type_ids().contains(&null_type_id) {
+            return Ok(vec![Arc::clone(&values[0])]);
         }
-        Ok(out)
+
+        // Values are valid states, except for unbound values: they must be ignored, while a null
+        // state represents an error. Hence, let `update_batch` compute the states, with a separate
+        // group for each row.
+        let num_rows = array.len();
+        let group_indices = (0..num_rows).collect::<Vec<_>>();
+        let mut groups = Self::new(Arc::clone(&self.encoding));
+        groups.update_batch(values, &group_indices, opt_filter, num_rows)?;
+        groups.state(EmitTo::All)
     }
 
     fn size(&self) -> usize {
