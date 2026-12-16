@@ -19,7 +19,7 @@ use rdf_fusion::common::memory::available_memory;
 use rdf_fusion::encoding::QuadStorageEncodingName;
 use rdf_fusion::execution::{
     RdfFusionContext, RdfFusionContextBuilder, default_metadata_cache_limit,
-    session_config_from_env_for_rdf_fusion,
+    default_runtime_env_builder, session_config_from_env_for_rdf_fusion,
 };
 use rdf_fusion::storage::delta::{DeltaQuadsStorageBuilder, LoadMode};
 use rdf_fusion::storage::parquet::ParquetQuadStorage;
@@ -445,7 +445,7 @@ fn runtime_env_builder_from_env(
         disk_manager = disk_manager.with_max_temp_directory_size(size as u64);
     }
 
-    let mut builder = RuntimeEnvBuilder::new()
+    let mut builder = default_runtime_env_builder()
         .with_disk_manager_builder(disk_manager)
         .with_cache_manager(cache_config);
 

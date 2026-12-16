@@ -24,6 +24,17 @@ lint-rust profile="dev":
 lint-wasm:
     cargo clippy --package rdf-fusion-wasm --target wasm32-unknown-unknown -- -D warnings -D clippy::all
 
+# Lint the CLI and the library crates for Windows and macOS (requires the Rust targets). Used by the
+# os CI workflow and the release.
+# As nothing is linked, the C dependencies are not compiled: their build scripts run `true` instead of
+# a C compiler and CMake. Hence, no cross-compilation tools are required.
+lint-os: (lint-target "x86_64-pc-windows-gnu") (lint-target "aarch64-apple-darwin")
+
+[private]
+lint-target target suffix=replace(target, "-", "_"):
+    CMAKE=true CC_{{ suffix }}=true CXX_{{ suffix }}=true AR_{{ suffix }}=true \
+        cargo clippy --package rdf-fusion-cli --target {{ target }} -- -D warnings -D clippy::all
+
 # Lint the web app / playground frontend (no Rust toolchain required; needs `npm ci` in misc/pages first).
 # Only used by the web CI workflow.
 lint-web:

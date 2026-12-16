@@ -73,7 +73,8 @@ impl RdfFusionContextBuilder {
     }
 
     /// Sets the [`RuntimeEnv`] for this RDF Fusion instance. This can be used to limit the amount
-    /// of memory used by the instance.
+    /// of memory used by the instance. Use [`default_runtime_env_builder`] as a starting point to
+    /// keep RDF Fusion's defaults.
     pub fn with_runtime_env(mut self, query_runtime: Option<Arc<RuntimeEnv>>) -> Self {
         self.query_runtime = query_runtime;
         self
@@ -275,11 +276,22 @@ pub fn default_metadata_cache_limit() -> usize {
 ///
 /// Compared to DataFusion's defaults, the metadata cache is larger (see
 /// [`default_metadata_cache_limit`]), such that the metadata of large graphs stays cached.
+/// Furthermore, on Unix, local files are read with the [`OsPageCacheObjectStore`].
+///
+/// [`OsPageCacheObjectStore`]: rdf_fusion_storage::os_page_cache::OsPageCacheObjectStore
 pub fn default_runtime_env_builder() -> RuntimeEnvBuilder {
-    RuntimeEnvBuilder::new().with_cache_manager(
+    let builder = RuntimeEnvBuilder::new().with_cache_manager(
         CacheManagerConfig::default()
             .with_metadata_cache_limit(default_metadata_cache_limit()),
-    )
+    );
+
+    #[cfg(unix)]
+    builder.object_store_registry.register_store(
+        &Url::parse("file:///").expect("Valid URL"),
+        Arc::new(rdf_fusion_storage::os_page_cache::OsPageCacheObjectStore::default()),
+    );
+
+    builder
 }
 
 /// The default number of rows of a data page in Parquet files.

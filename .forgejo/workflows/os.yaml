@@ -1,0 +1,27 @@
+name: OS
+
+on:
+  pull_request:
+    branches: [ main ]
+    types: [ opened, synchronize, reopened, labeled, unlabeled ]
+
+jobs:
+  # Checks that the code compiles for Windows and macOS. Runs only when the PR carries the `os` label.
+  # The release workflow always runs this check.
+  lint:
+    name: Lint Windows and macOS
+    runs-on: tuw-runner
+    if: contains(github.event.pull_request.labels.*.name, 'os')
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Rust Environment
+        uses: ./.forgejo/actions/setup-rust
+        with:
+          targets: x86_64-pc-windows-gnu, aarch64-apple-darwin
+          tools: 'just'
+
+      - name: Lint Windows and macOS
+        run: just lint-os

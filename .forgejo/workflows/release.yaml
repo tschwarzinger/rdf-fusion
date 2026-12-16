@@ -25,12 +25,14 @@ jobs:
       - name: Setup Rust Environment
         uses: ./.forgejo/actions/setup-rust
         with:
+          targets: x86_64-pc-windows-gnu, aarch64-apple-darwin
           extra-system-packages: 'python3'
           tools: 'just taplo-cli'
 
       - name: Run Tests
         run: |
           just lint
+          just lint-os
           just bench::prepare-benches-tests
           just test
           # Uses the binary that `just test` built for the CLI tests.

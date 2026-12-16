@@ -101,7 +101,8 @@ impl ParquetQuadStorageBuilder {
 
         let cache = if let Some(cache) = self.cache {
             Some(cache)
-        } else if self.options.data_cache_enabled {
+        } else if self.options.data_cache_enabled && self.url.scheme() != "file" {
+            // The operating system already caches local files in its page cache.
             Some(Arc::new(BlockCache::new(
                 self.options.data_cache_block_size,
                 self.options.data_cache_num_blocks,

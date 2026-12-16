@@ -360,36 +360,17 @@ impl<'a> ParquetQuadScanBuilder<'a> {
     }
 
     /// Returns the factory for the readers of the Parquet files that read from `store`. The
-    /// metadata is served from the session's file metadata cache.
-    ///
-    /// On Unix, files on the local file system (i.e., `file://` URLs) are read directly and cached
-    /// by the page cache of the operating system (see [`OsPageCacheReaderFactory`]). As these
-    /// reads bypass `store`, they are additionally recorded in `bytes_read`, if given. Otherwise,
-    /// the byte reads are cached in the block cache.
-    ///
-    /// [`OsPageCacheReaderFactory`]: crate::os_page_cache_reader::OsPageCacheReaderFactory
+    /// metadata is served from the session's file metadata cache, while the byte reads are cached
+    /// in the block cache, if there is one.
     fn reader_factory(
         &self,
         store: Arc<dyn ObjectStore>,
-        #[cfg_attr(not(unix), expect(unused_variables))] bytes_read: Option<&Count>,
     ) -> Arc<dyn ParquetFileReaderFactory> {
         let metadata_cache = self
             .session_state
             .runtime_env()
             .cache_manager
             .get_file_metadata_cache();
-
-        #[cfg(unix)]
-        if self.object_store_url.as_str().starts_with("file://") {
-            return Arc::new(
-                crate::os_page_cache_reader::OsPageCacheReaderFactory::new(
-                    store,
-                    metadata_cache,
-                )
-                .with_bytes_read(bytes_read.cloned()),
-            );
-        }
-
         Arc::new(BlockCachedReaderFactory::new(
             store,
             metadata_cache,
@@ -420,7 +401,7 @@ impl<'a> ParquetQuadScanBuilder<'a> {
         let table_schema =
             TableSchemaBuilder::new(Arc::clone(base_schema.inner())).build();
 
-        let reader_factory = self.reader_factory(self.object_store()?, None);
+        let reader_factory = self.reader_factory(self.object_store()?);
 
         let mut parquet_source = ParquetSource::new(table_schema)
             .with_table_parquet_options(
@@ -501,7 +482,7 @@ impl<'a> ParquetQuadScanBuilder<'a> {
             bytes_scanned.clone(),
         ));
         let fetcher = ParquetMetadataFetcher::new(self.session_state, Arc::clone(&store));
-        let reader_factory = self.reader_factory(store, Some(bytes_scanned));
+        let reader_factory = self.reader_factory(store);
         let filters = self.create_pruning_filters(combined_logical_filter)?;
         let (fetcher, reader_factory, filters) =
             (&fetcher, reader_factory.as_ref(), &filters);

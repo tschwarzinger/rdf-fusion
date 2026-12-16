@@ -12,8 +12,6 @@ mod bytes_estimator;
 mod counting_store;
 pub mod dataset;
 mod loader;
-#[cfg(unix)]
-mod os_page_cache_reader;
 mod parquet_sink;
 mod pruned_predicate;
 mod reader;
@@ -27,8 +25,6 @@ mod writer_properties;
 
 pub use dataset::*;
 pub use loader::*;
-#[cfg(unix)]
-pub use os_page_cache_reader::*;
 pub use parquet_sink::*;
 pub use reader::*;
 pub use scan::ParquetQuadScanExec;

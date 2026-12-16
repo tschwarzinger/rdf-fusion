@@ -10,5 +10,7 @@
 
 pub mod block_cache;
 pub mod memory;
+#[cfg(unix)]
+pub mod os_page_cache;
 pub mod quad_tables;
 pub mod rdf_files;
