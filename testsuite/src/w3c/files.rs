@@ -57,10 +57,10 @@ impl TestSuiteObjectStore {
     fn map_path(&self, location: &object_store::path::Path) -> object_store::path::Path {
         let p = location.as_ref();
         if p.starts_with(
-            "tschwarzinger/rdf-fusion/raw/branch/main/testsuite/rdf-fusion-tests/",
+            "rdf-fusion/rdf-fusion/raw/branch/main/testsuite/rdf-fusion-tests/",
         ) {
             object_store::path::Path::from(p.replace(
-                "tschwarzinger/rdf-fusion/raw/branch/main/testsuite/rdf-fusion-tests/",
+                "rdf-fusion/rdf-fusion/raw/branch/main/testsuite/rdf-fusion-tests/",
                 "rdf-fusion-tests/",
             ))
         } else if p.starts_with("2001/sw/DataAccess/tests/data-r2/") {

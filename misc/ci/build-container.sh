@@ -20,7 +20,7 @@ VERSION="$2"
 
 REGISTRY="codeberg.org"
 REGISTRY_USERNAME="tschwarzinger"
-IMAGE="$REGISTRY/tschwarzinger/rdf-fusion"
+IMAGE="$REGISTRY/rdf-fusion/rdf-fusion"
 CONTAINERFILE="$(cd "$(dirname "$0")/../.." && pwd)/Containerfile"
 
 if [[ ! "$VERSION" =~ ^([0-9]+)\.([0-9]+)\.[0-9]+$ ]]; then

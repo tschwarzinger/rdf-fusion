@@ -1,9 +1,9 @@
 #![doc(test(attr(deny(warnings))))]
 #![doc(
-    html_favicon_url = "https://codeberg.org/tschwarzinger/rdf-fusion/raw/branch/main/misc/logo/logo-thumbnail.png"
+    html_favicon_url = "https://codeberg.org/rdf-fusion/rdf-fusion/raw/branch/main/misc/logo/logo-thumbnail.png"
 )]
 #![doc(
-    html_logo_url = "https://codeberg.org/tschwarzinger/rdf-fusion/raw/branch/main/misc/logo/logo.png"
+    html_logo_url = "https://codeberg.org/rdf-fusion/rdf-fusion/raw/branch/main/misc/logo/logo.png"
 )]
 
 //! RDF Fusion is an experimental columnar [SPARQL](https://www.w3.org/TR/sparql11-overview/) engine.
@@ -28,7 +28,7 @@
 //! For instance, users can register custom SPARQL functions, similar to those found in other SPARQL engines.
 //! Additional extension points are planned for future releases.
 //!
-//! See the [examples](https://codeberg.org/tschwarzinger/rdf-fusion/src/branch/main/examples) directory for
+//! See the [examples](https://codeberg.org/rdf-fusion/rdf-fusion/src/branch/main/examples) directory for
 //! demonstrations of the `Store` API in action.
 //!
 //! ## Library Use
@@ -41,7 +41,7 @@
 //! a single query.
 //! Users who want to *build new systems* using RDF Fusion's SPARQL implementation are encouraged to use this API.
 //!
-//! See the [examples](https://codeberg.org/tschwarzinger/rdf-fusion/src/branch/main/examples) directory for more
+//! See the [examples](https://codeberg.org/rdf-fusion/rdf-fusion/src/branch/main/examples) directory for more
 //! details.
 //!
 //! # Background

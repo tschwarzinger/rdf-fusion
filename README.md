@@ -36,7 +36,7 @@ You can use `cargo` to interact with the codebase or use [Just](https://github.c
 commands, also used for continuous integration builds.
 
 ```bash
-git clone --recursive https://codeberg.org/tschwarzinger/rdf-fusion.git # Clone Repository
+git clone --recursive https://codeberg.org/rdf-fusion/rdf-fusion.git # Clone Repository
 git submodule update --init # Initialize submodules
 just test # Run tests 
 ```
@@ -91,11 +91,11 @@ rdf-fusion --storage-type delta-quads --location file:///tmp/my-db dump ./dump.n
 
 ### Using the Container Image
 
-Each release is published as a container image (`linux/amd64`) to `codeberg.org/tschwarzinger/rdf-fusion`.
+Each release is published as a container image (`linux/amd64`) to `codeberg.org/rdf-fusion/rdf-fusion`.
 By default, the image serves a read-write `delta-quads` database stored in `/data` on port 7878.
 
 ```bash
-podman run --rm -p 7878:7878 -v rdf-fusion-data:/data codeberg.org/tschwarzinger/rdf-fusion:latest
+podman run --rm -p 7878:7878 -v rdf-fusion-data:/data codeberg.org/rdf-fusion/rdf-fusion:latest
 ```
 
 The examples use Podman, but `docker` accepts the same arguments.
@@ -106,7 +106,7 @@ Pass your own arguments to run other commands, for example:
 
 ```bash
 podman run --rm -v "$PWD/examples/data:/input:ro" -v rdf-fusion-data:/data \
-  codeberg.org/tschwarzinger/rdf-fusion:latest \
+  codeberg.org/rdf-fusion/rdf-fusion:latest \
   --storage-type delta-quads --location file:///data/ load /input/spiderman.ttl
 ```
 
@@ -118,7 +118,7 @@ Credentials and other settings are passed as `AWS_*` environment variables.
 ```bash
 podman run --rm -p 7878:7878 \
   -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_REGION=eu-central-1 \
-  codeberg.org/tschwarzinger/rdf-fusion:latest \
+  codeberg.org/rdf-fusion/rdf-fusion:latest \
   --storage-type delta-quads --location s3a://my-bucket/my-db/ serve
 ```
 
@@ -133,7 +133,7 @@ Examples of using RDF Fusion can be found in the [examples](./examples) director
 
 ## Missing Feature?
 
-As mentioned above, RDF Fusion is still in an early stage, please open an [issue]([issue](https://codeberg.org/tschwarzinger/rdf-fusion/issues)).
+As mentioned above, RDF Fusion is still in an early stage, please open an [issue](https://codeberg.org/rdf-fusion/rdf-fusion/issues).
 If you are looking to implement some of these features, please comment on an issue to get in touch with us.
 We are more than happy to help you with your first steps and welcome all kinds of contributions!
 

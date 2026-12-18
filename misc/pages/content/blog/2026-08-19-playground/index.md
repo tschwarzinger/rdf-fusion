@@ -38,14 +38,14 @@ Your browser will store the files in an [IndexedDb](https://developer.mozilla.or
 We do have a few open issues related to our WebAssembly build and the Playground.
 If you want to move any of these forward, feel free to let us know in the relevant issue!
 
-- [Support Querying Triple Pattern Fragments #322](https://codeberg.org/tschwarzinger/rdf-fusion/issues/322)
-- [Support Querying Multiple QuadStorages #323](https://codeberg.org/tschwarzinger/rdf-fusion/issues/323)
-- [Support Querying DeltaQuads Tables in Wasm #324](https://codeberg.org/tschwarzinger/rdf-fusion/issues/324)
-- [Allow UNION Queries in Playground #325](https://codeberg.org/tschwarzinger/rdf-fusion/issues/325)
-- [Allow Converting Traditional RDF Files to Parquet in the Playground ](https://codeberg.org/tschwarzinger/rdf-fusion/issues/326)
-- [Allow Users to Download Locally-Available Parquet Files in the Browser #327](https://codeberg.org/tschwarzinger/rdf-fusion/issues/327)
-- [Enable Spilling in Playground #329](https://codeberg.org/tschwarzinger/rdf-fusion/issues/329)
+- [Support Querying Triple Pattern Fragments #322](https://codeberg.org/rdf-fusion/rdf-fusion/issues/322)
+- [Support Querying Multiple QuadStorages #323](https://codeberg.org/rdf-fusion/rdf-fusion/issues/323)
+- [Support Querying DeltaQuads Tables in Wasm #324](https://codeberg.org/rdf-fusion/rdf-fusion/issues/324)
+- [Allow UNION Queries in Playground #325](https://codeberg.org/rdf-fusion/rdf-fusion/issues/325)
+- [Allow Converting Traditional RDF Files to Parquet in the Playground ](https://codeberg.org/rdf-fusion/rdf-fusion/issues/326)
+- [Allow Users to Download Locally-Available Parquet Files in the Browser #327](https://codeberg.org/rdf-fusion/rdf-fusion/issues/327)
+- [Enable Spilling in Playground #329](https://codeberg.org/rdf-fusion/rdf-fusion/issues/329)
 
 # Feedback or Found a Bug?
 
-Please open an [issue](https://codeberg.org/tschwarzinger/rdf-fusion/issues) and we can discuss how we can improve RDF Fusion and its playground.
+Please open an [issue](https://codeberg.org/rdf-fusion/rdf-fusion/issues) and we can discuss how we can improve RDF Fusion and its playground.

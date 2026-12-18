@@ -10,7 +10,7 @@ FROM gcr.io/distroless/cc-debian13:nonroot
 ARG RDF_FUSION_VERSION
 LABEL org.opencontainers.image.title="rdf-fusion" \
       org.opencontainers.image.version="${RDF_FUSION_VERSION}" \
-      org.opencontainers.image.source="https://codeberg.org/tschwarzinger/rdf-fusion" \
+      org.opencontainers.image.source="https://codeberg.org/rdf-fusion/rdf-fusion" \
       org.opencontainers.image.licenses="Apache-2.0"
 
 COPY rdf-fusion /usr/local/bin/rdf-fusion

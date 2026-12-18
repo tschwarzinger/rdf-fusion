@@ -76,7 +76,7 @@ async fn w3c_sparql_update_parser_negative() -> anyhow::Result<()> {
 #[tokio::test]
 async fn rdf_fusion_sparql() -> anyhow::Result<()> {
     run_positive_parser_tests(
-        "https://codeberg.org/tschwarzinger/rdf-fusion/raw/branch/main/testsuite/rdf-fusion-tests/sparql/manifest.ttl",
+        "https://codeberg.org/rdf-fusion/rdf-fusion/raw/branch/main/testsuite/rdf-fusion-tests/sparql/manifest.ttl",
         "rdf-fusion-sparql",
     )
     .await?

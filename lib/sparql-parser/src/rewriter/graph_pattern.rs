@@ -959,7 +959,7 @@ impl GraphPatternRewriter {
                 Ok(plan)
             }
             ast::GraphPatternElement::Service { .. } => {
-                Err(SparqlParseError::new_without_span("SPARQL federated queries are not yet supported in RDF Fusion. See https://codeberg.org/tschwarzinger/rdf-fusion/issues/131".to_string()))
+                Err(SparqlParseError::new_without_span("SPARQL federated queries are not yet supported in RDF Fusion. See https://codeberg.org/rdf-fusion/rdf-fusion/issues/131".to_string()))
             }
             _ => Err(SparqlParseError::new_without_span("Graph pattern element not yet implemented".to_string())),
         }

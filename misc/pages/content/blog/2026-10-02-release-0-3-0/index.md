@@ -6,8 +6,8 @@ tags: ["Release"]
 abstract: "RDF Fusion 0.3.0 brings a new tailored SPARQL parser with rich error diagnostics, redb dictionary storage, query planning optimizations, and in-browser RDF-to-Parquet conversion."
 ---
 
-Today we've released [RDF Fusion 0.3.0](https://codeberg.org/tschwarzinger/rdf-fusion/releases)!
-While the immediate trigger for this release was fixing an [issue](https://codeberg.org/tschwarzinger/rdf-fusion/issues/376)
+Today we've released [RDF Fusion 0.3.0](https://codeberg.org/rdf-fusion/rdf-fusion/releases)!
+While the immediate trigger for this release was fixing an [issue](https://codeberg.org/rdf-fusion/rdf-fusion/issues/376)
 regarding compiling RDF Fusion from [crates.io](https://crates.io), the release bundles a few new features and
 improvements developed over the past two months.
 
@@ -51,7 +51,7 @@ error: expected `.` between triples, found `FILTER`
 ```
 
 The parser has been validated against the official W3C SPARQL 1.0 and SPARQL 1.1 query and update syntax test suites. If
-you encounter an unhelpful error message or believe a query was rejected incorrectly, please open an [issue](https://codeberg.org/tschwarzinger/rdf-fusion/issues)!
+you encounter an unhelpful error message or believe a query was rejected incorrectly, please open an [issue](https://codeberg.org/rdf-fusion/rdf-fusion/issues)!
 
 ## Object ID Storage: Switching from LMDB to redb
 
@@ -65,6 +65,6 @@ This switch enables use to use B-Trees for a triple store inside the playground 
 
 ## Other Changes
 
-For the complete list of changes, please check out the [0.3.0 changelog](https://codeberg.org/tschwarzinger/rdf-fusion/src/branch/main/misc/changelog/0.3.0.md).
+For the complete list of changes, please check out the [0.3.0 changelog](https://codeberg.org/rdf-fusion/rdf-fusion/src/branch/main/misc/changelog/0.3.0.md).
 
-If you want to discuss or collaborate on anything we're doing here, don't hesitate to drop me an [e-mail](mailto:tobias.schwarzinger@tuwien.ac.at) or open an [issue](https://codeberg.org/tschwarzinger/rdf-fusion/issues).
+If you want to discuss or collaborate on anything we're doing here, don't hesitate to drop me an [e-mail](mailto:tobias.schwarzinger@tuwien.ac.at) or open an [issue](https://codeberg.org/rdf-fusion/rdf-fusion/issues).

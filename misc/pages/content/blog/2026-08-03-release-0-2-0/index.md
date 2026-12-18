@@ -6,7 +6,7 @@ tags: ["Release"]
 abstract: "The new features in RDF Fusion 0.2, the first blog post, and things you can expect for 0.3.0."
 ---
 
-Today we've released [RDF Fusion 0.2.0](https://codeberg.org/tschwarzinger/rdf-fusion/releases) and our first blog post!
+Today we've released [RDF Fusion 0.2.0](https://codeberg.org/rdf-fusion/rdf-fusion/releases) and our first blog post!
 More than 10 months after our first release.
 There are many changes included and some exciting things that lay groundwork for future features.
 This blog post presents some highlights of the last months.
@@ -132,4 +132,4 @@ Furthermore, we hope that we can also improve upon the support for storing and q
 However, these improvements might need to wait until I've done the more urgent things surrounding my dissertation project.
 We hope to release RDF Fusion 0.3 at the end of 2026 / beginning of 2027 (no promises).
 
-If you want to discuss or collaborate anything of what we're doing here, don't hesitate to drop me an [e-mail](mailto:tobias.schwarzinger@tuwien.ac.at) or open an [issue](https://codeberg.org/tschwarzinger/rdf-fusion/issues).
+If you want to discuss or collaborate anything of what we're doing here, don't hesitate to drop me an [e-mail](mailto:tobias.schwarzinger@tuwien.ac.at) or open an [issue](https://codeberg.org/rdf-fusion/rdf-fusion/issues).

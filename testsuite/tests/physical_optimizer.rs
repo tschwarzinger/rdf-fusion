@@ -39,7 +39,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 const MANIFESTS: &[&str] = &[
     "https://w3c.github.io/rdf-tests/sparql/sparql10/manifest-evaluation.ttl",
     "https://w3c.github.io/rdf-tests/sparql/sparql11/manifest-sparql11-query.ttl",
-    "https://codeberg.org/tschwarzinger/rdf-fusion/raw/branch/main/testsuite/rdf-fusion-tests/sparql/manifest.ttl",
+    "https://codeberg.org/rdf-fusion/rdf-fusion/raw/branch/main/testsuite/rdf-fusion-tests/sparql/manifest.ttl",
 ];
 
 const CONFIGS: &[(OptimizationLevel, usize)] = &[
