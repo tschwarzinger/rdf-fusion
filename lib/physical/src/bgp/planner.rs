@@ -138,33 +138,91 @@ impl ExtensionPlanner for BgpPlanner {
         };
 
         // 3. Build the Join Tree
-        let mut exec = patterns.remove(0);
-        // Track how many unjoined patterns still expose each column name, avoiding per-join
-        // `HashSet<String>` clones and allocations.
+        //
+        // Build a join tree per connected component first, then join the resulting
+        // components. This avoids creating a CrossJoinExec mid-plan whose Cartesian
+        // product would be fed into the build side of subsequent HashJoinExecs.
         let mut remaining_counts: HashMap<String, usize> = HashMap::new();
         for pattern in &patterns {
             for field in pattern.schema().fields() {
                 *remaining_counts.entry(field.name().clone()).or_default() += 1;
             }
         }
+
+        let decrement_remaining =
+            |plan: &Arc<dyn ExecutionPlan>, counts: &mut HashMap<String, usize>| {
+                for field in plan.schema().fields() {
+                    if let Some(count) = counts.get_mut(field.name()) {
+                        *count -= 1;
+                        if *count == 0 {
+                            counts.remove(field.name());
+                        }
+                    }
+                }
+            };
+
+        let mut components: Vec<Arc<dyn ExecutionPlan>> = Vec::new();
         while !patterns.is_empty() {
-            let next_idx = self.find_next_join_pattern(
+            let mut exec = patterns.remove(0);
+            decrement_remaining(&exec, &mut remaining_counts);
+
+            while let Some(next_idx) = self.find_next_join_pattern(
                 &exec,
                 &patterns,
                 &pending_filters,
                 &bgp.columns_to_decode,
-            );
-            let next = patterns.remove(next_idx);
-            for field in next.schema().fields() {
-                if let Some(count) = remaining_counts.get_mut(field.name()) {
-                    *count -= 1;
-                    if *count == 0 {
-                        remaining_counts.remove(field.name());
-                    }
-                }
+            ) {
+                let next = patterns.remove(next_idx);
+                decrement_remaining(&next, &mut remaining_counts);
+
+                let final_schema = if components.is_empty()
+                    && patterns.is_empty()
+                    && pending_filters.is_empty()
+                {
+                    Some(bgp.schema.as_ref())
+                } else {
+                    None
+                };
+
+                exec = self.join_execs(
+                    planner,
+                    exec,
+                    next,
+                    &top_level_needs,
+                    &remaining_counts,
+                    final_schema,
+                    &bgp.columns_to_decode,
+                    &mut pending_filters,
+                    session,
+                    planning_ctx,
+                )?;
+
+                // Apply cross-column filters post-join
+                exec = self.apply_ready_filters(
+                    planner,
+                    exec,
+                    &mut pending_filters,
+                    &bgp.columns_to_decode,
+                    session,
+                    planning_ctx,
+                )?;
             }
 
-            let final_schema = if patterns.is_empty() && pending_filters.is_empty() {
+            components.push(exec);
+        }
+
+        // Join the disconnected components.
+        let mut exec = components.remove(0);
+        while !components.is_empty() {
+            let next_idx = components
+                .iter()
+                .position(|comp| {
+                    enables_filter(&exec.schema(), &comp.schema(), &pending_filters)
+                })
+                .unwrap_or(0);
+            let next = components.remove(next_idx);
+
+            let final_schema = if components.is_empty() && pending_filters.is_empty() {
                 Some(bgp.schema.as_ref())
             } else {
                 None
@@ -559,7 +617,7 @@ impl BgpPlanner {
     }
 
     /// Returns the index of the pattern in `patterns` that should be joined next with
-    /// `current_exec`.
+    /// `current_exec`, or `None` if no remaining pattern is connected to `current_exec`.
     ///
     /// 1. A small pattern that is only connected to `current_exec` via a pending filter (e.g.,
     ///    `FILTER(?a < ?b)`) is joined as soon as the filter can be evaluated. Joining it early
@@ -568,14 +626,14 @@ impl BgpPlanner {
     /// 2. Otherwise, the first pattern that shares a column with `current_exec` and enables
     ///    joining such a small pattern in the next step is chosen.
     /// 3. Otherwise, the first pattern that shares a column with `current_exec` is chosen.
-    /// 4. Otherwise, the first pattern is chosen (cross join).
+    /// 4. Otherwise, `None` is returned so the caller can finish the current connected component.
     fn find_next_join_pattern(
         &self,
         current_exec: &Arc<dyn ExecutionPlan>,
         patterns: &[Arc<dyn ExecutionPlan>],
         pending_filters: &[Expr],
         columns_to_decode: &[Column],
-    ) -> usize {
+    ) -> Option<usize> {
         let current_schema = current_exec.schema();
         let shares_column = |pattern: &Arc<dyn ExecutionPlan>| {
             pattern
@@ -586,7 +644,7 @@ impl BgpPlanner {
         };
 
         if pending_filters.is_empty() {
-            return patterns.iter().position(shares_column).unwrap_or(0);
+            return patterns.iter().position(shares_column);
         }
 
         // Evaluating a filter on columns that must be decoded (object ids) decodes the columns in
@@ -599,7 +657,7 @@ impl BgpPlanner {
             .collect::<Vec<_>>();
         let pending_filters = pending_filters.as_slice();
         if pending_filters.is_empty() {
-            return patterns.iter().position(shares_column).unwrap_or(0);
+            return patterns.iter().position(shares_column);
         }
 
         let small_patterns = patterns
@@ -611,7 +669,7 @@ impl BgpPlanner {
         if let Some((idx, _)) = small_patterns.iter().find(|(_, pattern)| {
             enables_filter(&current_schema, &pattern.schema(), pending_filters)
         }) {
-            return *idx;
+            return Some(*idx);
         }
 
         // Prefer patterns that allow joining a small pattern in the next step.
@@ -633,10 +691,10 @@ impl BgpPlanner {
                 })
             })
         {
-            return idx;
+            return Some(idx);
         }
 
-        patterns.iter().position(shares_column).unwrap_or(0)
+        patterns.iter().position(shares_column)
     }
 
     #[allow(clippy::too_many_arguments)]

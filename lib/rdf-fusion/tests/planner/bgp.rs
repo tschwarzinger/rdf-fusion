@@ -360,3 +360,148 @@ async fn test_oid_comparison_combined_with_decoded_filter_and_topk() {
         ]
     );
 }
+
+/// Disconnected BGP components must each be joined into their own subtree before being combined
+/// with a `CrossJoinExec`, avoiding feeding a Cartesian product into a `HashJoinExec` build side.
+#[tokio::test]
+async fn test_bgp_planner_disconnected_components_cross_join() {
+    let ctx = StoreTestContext::setup_with_ttl_str(
+        r#"
+        @prefix ex: <http://example.org/> .
+        ex:l1 a ex:Lake ; ex:hasGeometry ex:lg1 .
+        ex:lg1 ex:asWKT "WKT_A" .
+        ex:l2 a ex:Lake ; ex:hasGeometry ex:lg2 .
+        ex:lg2 ex:asWKT "WKT_B" .
+        ex:p1 a ex:Park ; ex:hasGeometry ex:pg1 .
+        ex:pg1 ex:asWKT "WKT_A" .
+        ex:p2 a ex:Park ; ex:hasGeometry ex:pg2 .
+        ex:pg2 ex:asWKT "WKT_C" .
+        "#,
+    )
+    .await;
+
+    let query = r#"
+        PREFIX ex: <http://example.org/>
+        SELECT ?s1 ?s2 WHERE {
+            ?s1 a ex:Lake ; ex:hasGeometry ?g1 .
+            ?g1 ex:asWKT ?w1 .
+            ?s2 a ex:Park ; ex:hasGeometry ?g2 .
+            ?g2 ex:asWKT ?w2 .
+        }
+    "#;
+
+    let (_logical, physical) = ctx.get_query_plans(query).await;
+    assert_plan_snapshot!(physical, @"
+    DecodeObjectIdsExec: projections=[decode(s1) as s1, decode(s2) as s2]
+      CrossJoinExec
+        HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(g1@1, g1@0)], projection=[s1@0]
+          HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(s1@0, s1@0)], projection=[s1@0, g1@2]
+            ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[?s1 <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/Lake>], blank_node_mode=Variable, file_groups={1 group: [[quad-tables/GPOS/<file>.parquet]]}, projection=[subject@1 as s1], file_type=parquet
+            ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[?s1 <http://example.org/hasGeometry> ?g1], blank_node_mode=Variable, file_groups={1 group: [[quad-tables/GPOS/<file>.parquet]]}, projection=[subject@1 as s1, object@3 as g1], file_type=parquet, predicate=DynamicFilter [ empty ], dynamic_rg_pruning=eligible
+          ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[?g1 <http://example.org/asWKT> ?w1], blank_node_mode=Variable, file_groups={1 group: [[quad-tables/GPOS/<file>.parquet]]}, projection=[subject@1 as g1], file_type=parquet, predicate=DynamicFilter [ empty ], dynamic_rg_pruning=eligible
+        HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(g2@1, g2@0)], projection=[s2@0]
+          HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(s2@0, s2@0)], projection=[s2@0, g2@2]
+            ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[?s2 <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/Park>], blank_node_mode=Variable, file_groups={1 group: [[quad-tables/GPOS/<file>.parquet]]}, projection=[subject@1 as s2], file_type=parquet
+            ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[?s2 <http://example.org/hasGeometry> ?g2], blank_node_mode=Variable, file_groups={1 group: [[quad-tables/GPOS/<file>.parquet]]}, projection=[subject@1 as s2, object@3 as g2], file_type=parquet, predicate=DynamicFilter [ empty ], dynamic_rg_pruning=eligible
+          ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[?g2 <http://example.org/asWKT> ?w2], blank_node_mode=Variable, file_groups={1 group: [[quad-tables/GPOS/<file>.parquet]]}, projection=[subject@1 as g2], file_type=parquet, predicate=DynamicFilter [ empty ], dynamic_rg_pruning=eligible
+    ");
+    ctx.assert_solution_count(query, 4).await;
+}
+
+/// Disconnected BGP components connected by a decoded filter (like GeoSPARQL `sfOverlaps`) must
+/// be joined per component first so `optimize_cross_join` can decode per side and promote the
+/// top-level cross join to a `NestedLoopJoinExec`.
+#[tokio::test]
+async fn test_bgp_planner_disconnected_components_with_filter() {
+    let ctx = StoreTestContext::setup_with_ttl_str(
+        r#"
+        @prefix ex: <http://example.org/> .
+        ex:l1 a ex:Lake ; ex:hasGeometry ex:lg1 .
+        ex:lg1 ex:asWKT "WKT_A" .
+        ex:l2 a ex:Lake ; ex:hasGeometry ex:lg2 .
+        ex:lg2 ex:asWKT "WKT_B" .
+        ex:p1 a ex:Park ; ex:hasGeometry ex:pg1 .
+        ex:pg1 ex:asWKT "WKT_A" .
+        ex:p2 a ex:Park ; ex:hasGeometry ex:pg2 .
+        ex:pg2 ex:asWKT "WKT_C" .
+        "#,
+    )
+    .await;
+
+    let query = r#"
+        PREFIX ex: <http://example.org/>
+        SELECT ?s1 ?s2 WHERE {
+            ?s1 a ex:Lake ; ex:hasGeometry ?g1 .
+            ?g1 ex:asWKT ?w1 .
+            ?s2 a ex:Park ; ex:hasGeometry ?g2 .
+            ?g2 ex:asWKT ?w2 .
+            FILTER(STR(?w1) = STR(?w2))
+        }
+    "#;
+
+    let (_logical, physical) = ctx.get_query_plans(query).await;
+    assert_plan_snapshot!(physical, @"
+    ProjectionExec: expr=[s1@0 as s1, s2@2 as s2]
+      DecodeObjectIdsExec: projections=[decode(s1) as s1, w1, decode(s2) as s2, w2]
+        NestedLoopJoinExec: join_type=Inner, filter=EBV(EQ(join_proj_push_down_1@0, join_proj_push_down_2@1)), projection=[s1@0, w1@1, s2@3, w2@4]
+          ProjectionExec: expr=[s1@0 as s1, w1@1 as w1, ENC_TF(STR(w1@1)) as join_proj_push_down_1]
+            DecodeObjectIdsExec: projections=[s1, decode(w1) as w1]
+              HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(g1@1, g1@0)], projection=[s1@0, w1@3]
+                HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(s1@0, s1@0)], projection=[s1@0, g1@2]
+                  ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[?s1 <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/Lake>], blank_node_mode=Variable, file_groups={1 group: [[quad-tables/GPOS/<file>.parquet]]}, projection=[subject@1 as s1], file_type=parquet
+                  ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[?s1 <http://example.org/hasGeometry> ?g1], blank_node_mode=Variable, file_groups={1 group: [[quad-tables/GPOS/<file>.parquet]]}, projection=[subject@1 as s1, object@3 as g1], file_type=parquet, predicate=DynamicFilter [ empty ], dynamic_rg_pruning=eligible
+                ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[?g1 <http://example.org/asWKT> ?w1], blank_node_mode=Variable, file_groups={1 group: [[quad-tables/GPOS/<file>.parquet]]}, projection=[subject@1 as g1, object@3 as w1], file_type=parquet, predicate=DynamicFilter [ empty ], dynamic_rg_pruning=eligible
+          ProjectionExec: expr=[s2@0 as s2, w2@1 as w2, ENC_TF(STR(w2@1)) as join_proj_push_down_2]
+            DecodeObjectIdsExec: projections=[s2, decode(w2) as w2]
+              HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(g2@1, g2@0)], projection=[s2@0, w2@3]
+                HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(s2@0, s2@0)], projection=[s2@0, g2@2]
+                  ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[?s2 <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/Park>], blank_node_mode=Variable, file_groups={1 group: [[quad-tables/GPOS/<file>.parquet]]}, projection=[subject@1 as s2], file_type=parquet
+                  ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[?s2 <http://example.org/hasGeometry> ?g2], blank_node_mode=Variable, file_groups={1 group: [[quad-tables/GPOS/<file>.parquet]]}, projection=[subject@1 as s2, object@3 as g2], file_type=parquet, predicate=DynamicFilter [ empty ], dynamic_rg_pruning=eligible
+                ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[?g2 <http://example.org/asWKT> ?w2], blank_node_mode=Variable, file_groups={1 group: [[quad-tables/GPOS/<file>.parquet]]}, projection=[subject@1 as g2, object@3 as w2], file_type=parquet, predicate=DynamicFilter [ empty ], dynamic_rg_pruning=eligible
+    ");
+    ctx.assert_solution_count(query, 1).await;
+}
+
+/// When joining three disconnected components, a component pair connected by a pending filter is
+/// joined before an unrelated component.
+#[tokio::test]
+async fn test_bgp_planner_three_disconnected_components_prefers_filter_pair() {
+    let ctx = StoreTestContext::setup_with_ttl_str(
+        r#"
+        @prefix ex: <http://example.org/> .
+        ex:a1 ex:pA "1" .
+        ex:a2 ex:pA "2" .
+        ex:b1 ex:pB "x" .
+        ex:b2 ex:pB "y" .
+        ex:c1 ex:pC "1" .
+        ex:c2 ex:pC "3" .
+        "#,
+    )
+    .await;
+
+    let query = r#"
+        PREFIX ex: <http://example.org/>
+        SELECT ?a ?b ?vb ?c WHERE {
+            ?a ex:pA ?va .
+            ?b ex:pB ?vb .
+            ?c ex:pC ?vc .
+            FILTER(STR(?va) = STR(?vc))
+        }
+    "#;
+
+    let (_logical, physical) = ctx.get_query_plans(query).await;
+    assert_plan_snapshot!(physical, @"
+    ProjectionExec: expr=[a@0 as a, b@4 as b, vb@5 as vb, c@2 as c]
+      DecodeObjectIdsExec: projections=[decode(a) as a, va, decode(c) as c, vc, decode(b) as b, decode(vb) as vb]
+        CrossJoinExec
+          NestedLoopJoinExec: join_type=Inner, filter=EBV(EQ(join_proj_push_down_1@0, join_proj_push_down_2@1)), projection=[a@0, va@1, c@3, vc@4]
+            ProjectionExec: expr=[a@0 as a, va@1 as va, ENC_TF(STR(va@1)) as join_proj_push_down_1]
+              DecodeObjectIdsExec: projections=[a, decode(va) as va]
+                ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[?a <http://example.org/pA> ?va], blank_node_mode=Variable, file_groups={1 group: [[quad-tables/GPOS/<file>.parquet]]}, projection=[subject@1 as a, object@3 as va], file_type=parquet
+            ProjectionExec: expr=[c@0 as c, vc@1 as vc, ENC_TF(STR(vc@1)) as join_proj_push_down_2]
+              DecodeObjectIdsExec: projections=[c, decode(vc) as vc]
+                ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[?c <http://example.org/pC> ?vc], blank_node_mode=Variable, file_groups={1 group: [[quad-tables/GPOS/<file>.parquet]]}, projection=[subject@1 as c, object@3 as vc], file_type=parquet
+          ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[?b <http://example.org/pB> ?vb], blank_node_mode=Variable, file_groups={1 group: [[quad-tables/GPOS/<file>.parquet]]}, projection=[subject@1 as b, object@3 as vb], file_type=parquet
+    ");
+    ctx.assert_solution_count(query, 2).await;
+}
