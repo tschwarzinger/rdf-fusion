@@ -59,7 +59,7 @@ impl RdfFusionContextBuilder {
     /// Sets the DataFusion [`SessionConfig`] for this RDF Fusion instance.
     pub fn with_single_partition_session_config(self) -> Self {
         let mut session_config = SessionConfig::new()
-            .with_batch_size(8192)
+            .with_batch_size(DEFAULT_BATCH_SIZE)
             .with_target_partitions(1);
         apply_rdf_fusion_parquet_defaults(&mut session_config);
         let options = session_config.options_mut();
@@ -235,6 +235,9 @@ pub fn session_config_from_env_for_rdf_fusion() -> DFResult<SessionConfig> {
     // The BGP planner orders the joins (and chooses their build sides) itself. Swapping the
     // inputs of all joins based on DataFusion's statistics is disabled by default. The inputs of
     // non-inner joins are still swapped (see `FastJoinSelection`).
+    if std::env::var("DATAFUSION_EXECUTION_BATCH_SIZE").is_err() {
+        session_config = session_config.with_batch_size(DEFAULT_BATCH_SIZE);
+    }
     if std::env::var("DATAFUSION_OPTIMIZER_JOIN_REORDERING").is_err() {
         session_config.options_mut().optimizer.join_reordering = false;
     }
@@ -301,6 +304,12 @@ pub fn default_runtime_env_builder() -> RuntimeEnvBuilder {
 /// the default metadata cache of machines with 8 GiB of memory or more. Compared to pages of 1024
 /// rows, the point lookups of BSBM Explore (10k products) need about 40% more instructions.
 pub const DEFAULT_DATA_PAGE_ROW_COUNT_LIMIT: usize = 4 * 1024;
+
+/// The default target batch size for query execution.
+///
+/// Matches [`DEFAULT_DATA_PAGE_ROW_COUNT_LIMIT`] (`4096`) so Parquet scans align with data page
+/// boundaries, which is important for effective predicate caching.
+pub const DEFAULT_BATCH_SIZE: usize = DEFAULT_DATA_PAGE_ROW_COUNT_LIMIT;
 
 /// The default number of rows of a row group in Parquet files.
 pub const DEFAULT_MAX_ROW_GROUP_SIZE: usize = 256 * 1024;
@@ -379,5 +388,20 @@ mod tests {
             from_env.options().execution.parquet.max_in_list_size,
             DEFAULT_MAX_IN_LIST_SIZE
         );
+    }
+
+    #[test]
+    fn default_batch_size_is_applied_to_both_session_configs() {
+        let single = RdfFusionContextBuilder::default()
+            .build()
+            .expect("builds default context");
+        assert_eq!(
+            single.session_context().copied_config().batch_size(),
+            DEFAULT_BATCH_SIZE
+        );
+
+        let from_env = session_config_from_env_for_rdf_fusion()
+            .expect("builds session config from env");
+        assert_eq!(from_env.batch_size(), DEFAULT_BATCH_SIZE);
     }
 }

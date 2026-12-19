@@ -12,7 +12,7 @@ DecodeObjectIds: columns=[product]
             QuadPattern: triple_pattern=[?offer <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/product> ?product]
     SubqueryAlias: __correlated_sq_1
       Projection: product AS __inner__product
-        BasicGraphPattern: projection=[product, country], filters=[country = Int64(15597)]
+        BasicGraphPattern: projection=[product, country], filters=[country = Int64(15489)]
           QuadPattern: triple_pattern=[?offer <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/product> ?product]
           QuadPattern: triple_pattern=[?offer <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/vendor> ?vendor]
           QuadPattern: triple_pattern=[?vendor <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/country> ?country]

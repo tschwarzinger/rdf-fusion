@@ -41,7 +41,7 @@ pub mod sparql;
 
 pub use builder::RdfFusionContextBuilder;
 pub use builder::{
-    DEFAULT_DATA_PAGE_ROW_COUNT_LIMIT, DEFAULT_MAX_IN_LIST_SIZE,
+    DEFAULT_BATCH_SIZE, DEFAULT_DATA_PAGE_ROW_COUNT_LIMIT, DEFAULT_MAX_IN_LIST_SIZE,
     DEFAULT_MAX_ROW_GROUP_SIZE, apply_rdf_fusion_parquet_defaults,
     default_metadata_cache_limit, default_runtime_env_builder,
     session_config_from_env_for_rdf_fusion,

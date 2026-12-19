@@ -17,7 +17,9 @@ use rdf_fusion::common::config::RdfFusionOptions;
 use rdf_fusion::common::{GraphName, QuadPattern, RdfInput, RdfSortOrder, StorageError};
 use rdf_fusion::encoding::QuadStorageEncodingName;
 use rdf_fusion::encoding::object_id::ObjectIdDictionary;
-use rdf_fusion::execution::{RdfFusionContext, RdfFusionContextBuilder};
+use rdf_fusion::execution::{
+    DEFAULT_BATCH_SIZE, RdfFusionContext, RdfFusionContextBuilder,
+};
 use rdf_fusion::extensions::RdfFusionContextView;
 use rdf_fusion::extensions::storage::{
     QuadStorage, QuadStorageSnapshot, QuadStorageTransaction,
@@ -372,7 +374,7 @@ async fn create_parquet_context(
         let mut session_config = SessionConfig::new()
             .with_option_extension(RdfFusionOptions::default())
             .with_target_partitions(1)
-            .with_batch_size(8192);
+            .with_batch_size(DEFAULT_BATCH_SIZE);
 
         for (k, v) in &settings.custom_config {
             session_config
