@@ -96,7 +96,7 @@ impl EagerChangeset {
         // ordered) to the existing ones (which have version 0).
         let compute_plan = ComputeLogChangesetExec::try_new(combined_plan)?;
         let raw_stream = execute_stream(Arc::new(compute_plan), state.task_ctx())?;
-        let stream = OperationsChangesetStream::try_new(raw_stream);
+        let stream = OperationsChangesetStream::try_new(raw_stream)?;
 
         let new_range = DeltaStorageLogVersionRange::new_unchecked(
             self.version_range.starting_version(),
@@ -252,14 +252,7 @@ async fn partition_changeset_operations(
             .column(OperationsChangesetStream::OP_IDX)
             .as_primitive::<Int8Type>();
         for row in 0..batch.num_rows() {
-            let op = DeltaStorageLogOperation::from_stored(ops.value(row)).ok_or_else(
-                || {
-                    DeltaQuadsStorageError::Other(format!(
-                        "Invalid operation: {}",
-                        ops.value(row)
-                    ))
-                },
-            )?;
+            let op = DeltaStorageLogOperation::try_from_stored(ops.value(row))?;
 
             let graph_valid = !graph_col.is_null(row);
             let quad_valid =
@@ -551,7 +544,7 @@ mod tests {
         let changeset = EagerChangeset::partition_operations(
             &state,
             DeltaStorageLogVersionRange::new_unchecked(0, 1),
-            OperationsChangesetStream::try_new(stream1),
+            OperationsChangesetStream::try_new(stream1).unwrap(),
         )
         .await
         .unwrap();
@@ -644,7 +637,7 @@ mod tests {
         let changeset = EagerChangeset::partition_operations(
             &state,
             DeltaStorageLogVersionRange::new_unchecked(0, 1),
-            OperationsChangesetStream::try_new(stream1),
+            OperationsChangesetStream::try_new(stream1).unwrap(),
         )
         .await
         .unwrap();
@@ -832,7 +825,7 @@ mod tests {
         let changeset = EagerChangeset::partition_operations(
             &state,
             DeltaStorageLogVersionRange::new_unchecked(0, 5),
-            OperationsChangesetStream::try_new(stream),
+            OperationsChangesetStream::try_new(stream).unwrap(),
         )
         .await
         .unwrap();

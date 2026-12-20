@@ -225,8 +225,8 @@ struct ComputeLogChangesetStream {
     graph_converter: RowConverter,
     /// The batch coalescer used to split the result into multiple batches.
     batch_coalescer: BatchCoalescer,
-    /// Mapping of the converted quads/graph-ops to their final (operation, seq_id, version).
-    state: BTreeMap<Box<[u8]>, i8>,
+    /// Mapping of the converted quads/graph-ops to their final operation.
+    state: BTreeMap<Box<[u8]>, DeltaStorageLogOperation>,
     /// Whether the stream has finished.
     finished: bool,
 }
@@ -277,8 +277,8 @@ impl ComputeLogChangesetStream {
         for (i, _version_val) in versions.iter().enumerate().take(batch.num_rows()) {
             let op_val = operations.value(i);
             let _seq_id_val = seq_ids.value(i);
-            let operation =
-                DeltaStorageLogOperation::from_stored(op_val).expect("stored op valid");
+            let operation = DeltaStorageLogOperation::try_from_stored(op_val)
+                .map_err(|e| DataFusionError::External(Box::new(e)))?;
 
             let quad_row = quad_rows.row(i);
             let graph_row = graph_rows.row(i);
@@ -288,22 +288,22 @@ impl ComputeLogChangesetStream {
                     self.remove_entries_for_graph(graph_row.as_ref(), true);
                     let mut key = quad_row.as_ref().to_vec();
                     key.push(op_val as u8);
-                    self.state.insert(key.into_boxed_slice(), op_val);
+                    self.state.insert(key.into_boxed_slice(), operation);
                 }
                 DeltaStorageLogOperation::ClearGraph => {
                     self.remove_entries_for_graph(graph_row.as_ref(), false);
                     let mut key = quad_row.as_ref().to_vec();
                     key.push(op_val as u8);
-                    self.state.insert(key.into_boxed_slice(), op_val);
+                    self.state.insert(key.into_boxed_slice(), operation);
                 }
                 DeltaStorageLogOperation::CreateGraph => {
                     let mut key = quad_row.as_ref().to_vec();
                     key.push(op_val as u8);
-                    self.state.insert(key.into_boxed_slice(), op_val);
+                    self.state.insert(key.into_boxed_slice(), operation);
                 }
                 DeltaStorageLogOperation::InsertQuad
                 | DeltaStorageLogOperation::RemoveQuad => {
-                    self.state.insert(quad_row.as_ref().into(), op_val);
+                    self.state.insert(quad_row.as_ref().into(), operation);
                 }
             }
         }
@@ -344,8 +344,7 @@ impl ComputeLogChangesetStream {
             ))
             .take_while(|(k, _)| k.starts_with(graph_bytes))
             .filter_map(|(k, op)| {
-                let op_type = DeltaStorageLogOperation::from_stored(*op).unwrap();
-                if remove_all || !op_type.is_graph_operation() {
+                if remove_all || !op.is_graph_operation() {
                     Some(k.clone())
                 } else {
                     None
@@ -364,16 +363,14 @@ impl ComputeLogChangesetStream {
         let mut rows_to_convert = Vec::with_capacity(state.len());
         let mut operation_builder = Int8Builder::with_capacity(state.len());
 
-        for (row_bytes, op_val) in state {
-            let operation =
-                DeltaStorageLogOperation::from_stored(op_val).expect("valid op");
+        for (row_bytes, operation) in state {
             let row_bytes = if operation.is_graph_operation() {
                 row_bytes[..row_bytes.len() - 1].into()
             } else {
                 row_bytes
             };
             rows_to_convert.push(row_bytes);
-            operation_builder.append_value(op_val);
+            operation_builder.append_value(operation.as_stored());
         }
 
         // Parse bytes back into Arrow format
@@ -705,6 +702,18 @@ mod tests {
         ");
     }
 
+    /// For example, a newer version may have written the log.
+    #[tokio::test]
+    async fn test_compute_change_log_rejects_unknown_operations() {
+        let mut builder = TestChangesetBuilder::new();
+        builder.add_clear_graph("https://g1", 1);
+        builder.rows[0].4 = 99;
+
+        let error = builder.try_execute().await.unwrap_err();
+
+        assert_snapshot!(error, @"External error: An invariant was violated in the storage layer. Unknown operation in the log: 99");
+    }
+
     type TestRow = (
         Option<String>,
         Option<String>,
@@ -798,7 +807,11 @@ mod tests {
             ));
         }
 
-        async fn execute(mut self) -> RecordBatch {
+        async fn execute(self) -> RecordBatch {
+            self.try_execute().await.unwrap()
+        }
+
+        async fn try_execute(mut self) -> DFResult<RecordBatch> {
             // Sort rows by version ASC and then seq_id ASC to simulate what CDF scan + SortExec does
             self.rows.sort_by(|a, b| a.6.cmp(&b.6).then(a.5.cmp(&b.5)));
 
@@ -872,11 +885,9 @@ mod tests {
 
             let compute_exec: Arc<dyn ExecutionPlan> =
                 Arc::new(ComputeLogChangesetExec::try_new(merged_exec).unwrap());
-            let results = collect(Arc::clone(&compute_exec), ctx.task_ctx())
-                .await
-                .unwrap();
+            let results = collect(Arc::clone(&compute_exec), ctx.task_ctx()).await?;
 
-            concat_batches(&compute_exec.schema(), &results).unwrap()
+            Ok(concat_batches(&compute_exec.schema(), &results)?)
         }
     }
 }

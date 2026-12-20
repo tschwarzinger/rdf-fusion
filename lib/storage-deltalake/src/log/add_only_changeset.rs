@@ -259,7 +259,7 @@ impl DeltaQuadsStorageLogChangeset for LazyInsertionOnlyChangeset {
             operations,
         )?;
         let stream = execute_stream(Arc::new(with_operation_type), state.task_ctx())?;
-        let stream = OperationsChangesetStream::try_new(stream);
+        let stream = OperationsChangesetStream::try_new(stream)?;
         EagerChangeset::partition_operations(state, self.version_range, stream).await
     }
 

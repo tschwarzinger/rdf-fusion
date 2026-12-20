@@ -1,5 +1,7 @@
-use datafusion::arrow::datatypes::Schema;
+use crate::error::DeltaQuadsStorageError;
+use crate::log::COL_OPERATION;
 use datafusion::execution::SendableRecordBatchStream;
+use rdf_fusion_common::quads::{COL_GRAPH, COL_OBJECT, COL_PREDICATE, COL_SUBJECT};
 
 /// A wrapper around a [`SendableRecordBatchStream`] that represents entries in the operations log
 /// table.
@@ -14,12 +16,23 @@ impl OperationsChangesetStream {
     pub const PREDICATE_IDX: usize = 3;
     pub const OBJECT_IDX: usize = 4;
 
-    /// Creates a new [`OperationsChangesetStream`] or returns an error.
-    ///
-    /// TODO: replace panic with error
-    pub fn try_new(inner: SendableRecordBatchStream) -> Self {
-        validate_schema(inner.schema().as_ref());
-        Self { inner }
+    /// Creates a new [`OperationsChangesetStream`] or returns an error if `inner` does not have the
+    /// columns `operation`, `graph`, `subject`, `predicate`, and `object`.
+    pub fn try_new(
+        inner: SendableRecordBatchStream,
+    ) -> Result<Self, DeltaQuadsStorageError> {
+        let schema = inner.schema();
+        let columns = schema.fields().iter().map(|f| f.name().as_str());
+        if !columns.eq([
+            COL_OPERATION,
+            COL_GRAPH,
+            COL_SUBJECT,
+            COL_PREDICATE,
+            COL_OBJECT,
+        ]) {
+            return Err(DeltaQuadsStorageError::InvalidSchema(schema));
+        }
+        Ok(Self { inner })
     }
 
     /// Returns a reference to the inner stream.
@@ -31,18 +44,4 @@ impl OperationsChangesetStream {
     pub fn into_inner(self) -> SendableRecordBatchStream {
         self.inner
     }
-}
-
-/// Validates the operation log schema:
-/// - `operation`
-/// - `graph`
-/// - `subject`
-/// - `predicate`
-/// - `object`
-fn validate_schema(schema: &Schema) {
-    assert_eq!(
-        schema.fields().len(),
-        5,
-        "Operations changeset stream should have 5 fields"
-    );
 }

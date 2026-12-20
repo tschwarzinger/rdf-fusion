@@ -5,7 +5,6 @@ mod changeset_manager;
 mod compute_log_changes;
 mod operation_log_file;
 mod operations_changeset_stream;
-mod operations_log_stream;
 
 pub(crate) use changeset::*;
 pub(crate) use changeset_eager::*;
@@ -146,16 +145,18 @@ impl DeltaStorageLogOperation {
         }
     }
 
-    /// Returns the operation from its stored value. Returns [`None`] if the value is not a valid
-    /// operation.
-    pub fn from_stored(value: i8) -> Option<Self> {
+    /// Returns the operation from its stored value or an error if the value is not a valid operation
+    /// (e.g., because a newer version has written the log).
+    pub fn try_from_stored(value: i8) -> Result<Self, DeltaQuadsStorageError> {
         match value {
-            10 => Some(DeltaStorageLogOperation::DropGraph),
-            11 => Some(DeltaStorageLogOperation::ClearGraph),
-            12 => Some(DeltaStorageLogOperation::CreateGraph),
-            20 => Some(DeltaStorageLogOperation::RemoveQuad),
-            21 => Some(DeltaStorageLogOperation::InsertQuad),
-            _ => None,
+            10 => Ok(DeltaStorageLogOperation::DropGraph),
+            11 => Ok(DeltaStorageLogOperation::ClearGraph),
+            12 => Ok(DeltaStorageLogOperation::CreateGraph),
+            20 => Ok(DeltaStorageLogOperation::RemoveQuad),
+            21 => Ok(DeltaStorageLogOperation::InsertQuad),
+            _ => Err(DeltaQuadsStorageError::Corruption(format!(
+                "Unknown operation in the log: {value}"
+            ))),
         }
     }
 
@@ -353,7 +354,7 @@ impl DeltaQuadsStorageLog {
         let current_plan = create_changeset_plan(state, cdf_scan)?;
 
         let stream = execute_stream(current_plan, state.task_ctx())?;
-        let stream = OperationsChangesetStream::try_new(stream);
+        let stream = OperationsChangesetStream::try_new(stream)?;
         let changeset = Arc::new(
             EagerChangeset::partition_operations(state, version_range, stream).await?,
         );

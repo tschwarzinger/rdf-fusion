@@ -1,6 +1,7 @@
 use crate::error::DeltaQuadsStorageError;
 use crate::log::{COL_OPERATION, DeltaStorageLogOperation};
 use deltalake::kernel::Add;
+use deltalake::protocol::ColumnValueStat;
 
 /// Marks a Parquet file in the operations log that is associated with a table version.
 pub struct OperationLogFile {
@@ -45,21 +46,76 @@ impl OperationLogFile {
 
             match (min_op, max_op) {
                 (Some(min), Some(max)) => {
-                    // TODO: error handling
-                    let min = min.as_value().unwrap().as_u64().unwrap();
-                    let max = max.as_value().unwrap().as_u64().unwrap();
-
-                    let add_operation =
-                        DeltaStorageLogOperation::InsertQuad.as_stored() as u64;
-                    let is_only_sparql_adds =
-                        min == add_operation && max == add_operation;
-
-                    Ok(Some(is_only_sparql_adds))
+                    let insertion = DeltaStorageLogOperation::InsertQuad;
+                    Ok(Some(
+                        parse_operation(min)? == insertion
+                            && parse_operation(max)? == insertion,
+                    ))
                 }
                 _ => Ok(None),
             }
         } else {
             Ok(None)
         }
+    }
+}
+
+/// Parses the minimum or maximum of the operation column.
+fn parse_operation(
+    stat: &ColumnValueStat,
+) -> Result<DeltaStorageLogOperation, DeltaQuadsStorageError> {
+    let value = stat
+        .as_value()
+        .and_then(|value| i8::try_from(value.as_i64()?).ok())
+        .ok_or_else(|| {
+            DeltaQuadsStorageError::Corruption(format!(
+                "Invalid statistics for the operations in the log: {stat:?}"
+            ))
+        })?;
+    DeltaStorageLogOperation::try_from_stored(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_files_with_only_insertions() {
+        assert_eq!(
+            only_contains_quad_insertions("21", "21").unwrap(),
+            Some(true)
+        );
+        assert_eq!(
+            only_contains_quad_insertions("20", "21").unwrap(),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_operations() {
+        for operation in ["99", "1000", "\"insert\""] {
+            let error = only_contains_quad_insertions(operation, "21").unwrap_err();
+            assert!(matches!(error, DeltaQuadsStorageError::Corruption(_)));
+        }
+    }
+
+    /// Checks a file with the given minimum and maximum (as JSON) of the operation column.
+    fn only_contains_quad_insertions(
+        min: &str,
+        max: &str,
+    ) -> Result<Option<bool>, DeltaQuadsStorageError> {
+        let stats = format!(
+            r#"{{
+                "numRecords": 2,
+                "minValues": {{"operation": {min}}},
+                "maxValues": {{"operation": {max}}},
+                "nullCount": {{"operation": 0}}
+            }}"#
+        );
+        let file = Add {
+            stats: Some(stats),
+            ..Add::default()
+        };
+        OperationLogFile::new(1, file).only_contains_quad_insertions()
     }
 }
