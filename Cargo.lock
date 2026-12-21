@@ -927,6 +927,7 @@ dependencies = [
  "axum",
  "axum-core",
  "bytes",
+ "form_urlencoded",
  "futures-core",
  "futures-util",
  "headers",
@@ -935,6 +936,9 @@ dependencies = [
  "http-body-util",
  "mime",
  "pin-project-lite",
+ "serde_core",
+ "serde_html_form",
+ "serde_path_to_error",
  "tower-layer",
  "tower-service",
  "tracing",
@@ -5309,6 +5313,8 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "axum",
+ "axum-test",
  "datafusion",
  "deltalake",
  "futures",
@@ -5319,6 +5325,7 @@ dependencies = [
  "rdf-fusion",
  "rdf-fusion-common",
  "rdf-fusion-sparql-parser",
+ "rdf-fusion-web",
  "sparesults",
  "tempfile",
  "text-diff",
@@ -5373,7 +5380,7 @@ dependencies = [
  "oxrdfio",
  "rdf-fusion",
  "serde",
- "serde_urlencoded",
+ "serde_html_form",
  "thiserror 2.0.21",
  "tokio",
  "tokio-stream",
@@ -5821,6 +5828,19 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "serde_html_form"
+version = "0.2.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b2f2d7ff8a2140333718bb329f5c40fc5f0865b84c426183ce14c97d2ab8154f"
+dependencies = [
+ "form_urlencoded",
+ "indexmap",
+ "itoa",
+ "ryu",
+ "serde_core",
 ]
 
 [[package]]

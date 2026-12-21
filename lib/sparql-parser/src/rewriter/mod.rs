@@ -82,10 +82,17 @@ fn create_query_dataset(
             }
         }
     }
-    let dataset = if default.is_empty() && named.is_empty() {
-        rewriter_context.dataset().clone()
-    } else {
-        QueryDataset::new(Some(default), Some(named))
-    };
-    Ok(dataset)
+    let overrides = rewriter_context.dataset();
+    if default.is_empty() && named.is_empty() {
+        return Ok(overrides.clone());
+    }
+
+    // The SPARQL protocol requires that a dataset passed next to the query takes precedence.
+    let default = overrides
+        .default_graph_graphs()
+        .map_or(default, <[_]>::to_vec);
+    let named = overrides
+        .available_named_graphs()
+        .map_or(named, <[_]>::to_vec);
+    Ok(QueryDataset::new(Some(default), Some(named)))
 }

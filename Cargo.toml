@@ -87,7 +87,7 @@ tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 # Web Dependencies
 
 axum = "0.8"
-axum-extra = { version = "0.12", features = ["typed-header"] }
+axum-extra = { version = "0.12", features = ["query", "typed-header"] }
 axum-test = "21.1"
 console_error_panic_hook = "0.1"
 headers = "0.4"
@@ -95,7 +95,7 @@ headers-accept = "0.3"
 js-sys = "0.3"
 mediatype = "0.21"
 tower-http = { version = "0.7", features = ["cors", "trace"] }
-serde_urlencoded = "0.7"
+serde_html_form = "0.2"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 web-sys = "0.3"

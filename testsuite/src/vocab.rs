@@ -51,6 +51,47 @@ pub mod mf {
     pub const RESULT: NamedNodeRef<'_> = NamedNodeRef::new_unchecked(
         "http://www.w3.org/2001/sw/DataAccess/tests/test-manifest#result",
     );
+    pub const EXPECTED_STATUS: NamedNodeRef<'_> = NamedNodeRef::new_unchecked(
+        "http://www.w3.org/2001/sw/DataAccess/tests/test-manifest#expectedStatus",
+    );
+    pub const EXPECTED_BOOLEAN: NamedNodeRef<'_> = NamedNodeRef::new_unchecked(
+        "http://www.w3.org/2001/sw/DataAccess/tests/test-manifest#expectedBoolean",
+    );
+    pub const EXPECTED_FORMAT: NamedNodeRef<'_> = NamedNodeRef::new_unchecked(
+        "http://www.w3.org/2001/sw/DataAccess/tests/test-manifest#expectedFormat",
+    );
+}
+
+/// The HTTP vocabulary used by the protocol tests (<https://www.w3.org/TR/HTTP-in-RDF10/>).
+pub mod ht {
+    use rdf_fusion::common::NamedNodeRef;
+
+    pub const REQUESTS: NamedNodeRef<'_> =
+        NamedNodeRef::new_unchecked("http://www.w3.org/2011/http#requests");
+    pub const ABSOLUTE_PATH: NamedNodeRef<'_> =
+        NamedNodeRef::new_unchecked("http://www.w3.org/2011/http#absolutePath");
+    pub const METHOD_NAME: NamedNodeRef<'_> =
+        NamedNodeRef::new_unchecked("http://www.w3.org/2011/http#methodName");
+    pub const HEADERS: NamedNodeRef<'_> =
+        NamedNodeRef::new_unchecked("http://www.w3.org/2011/http#headers");
+    pub const FIELD_NAME: NamedNodeRef<'_> =
+        NamedNodeRef::new_unchecked("http://www.w3.org/2011/http#fieldName");
+    pub const FIELD_VALUE: NamedNodeRef<'_> =
+        NamedNodeRef::new_unchecked("http://www.w3.org/2011/http#fieldValue");
+    pub const BODY: NamedNodeRef<'_> =
+        NamedNodeRef::new_unchecked("http://www.w3.org/2011/http#body");
+    pub const RESP: NamedNodeRef<'_> =
+        NamedNodeRef::new_unchecked("http://www.w3.org/2011/http#resp");
+}
+
+/// The content vocabulary used by the protocol tests (<https://www.w3.org/TR/Content-in-RDF10/>).
+pub mod cnt {
+    use rdf_fusion::common::NamedNodeRef;
+
+    pub const CHARS: NamedNodeRef<'_> =
+        NamedNodeRef::new_unchecked("http://www.w3.org/2011/content#chars");
+    pub const CHARACTER_ENCODING: NamedNodeRef<'_> =
+        NamedNodeRef::new_unchecked("http://www.w3.org/2011/content#characterEncoding");
 }
 
 pub mod rdft {

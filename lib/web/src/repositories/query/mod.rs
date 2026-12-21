@@ -9,7 +9,7 @@ use crate::repositories::service_description::{
     EndpointKind, generate_service_description,
 };
 use crate::repositories::sparql_query_params::{SparqlQueryParams, SparqlQueryParamsRaw};
-use axum::extract::{Query, State};
+use axum::extract::State;
 use axum::http::header::CONTENT_TYPE;
 use oxrdfio::RdfFormat;
 use rdf_fusion::execution::results::QueryResultsFormat;
@@ -27,7 +27,7 @@ pub async fn handle_query_get(
 /// Implements the query POST API.
 pub async fn handle_query_post(
     State(state): State<AppState>,
-    query_params: Query<SparqlQueryParamsRaw>,
+    query_params: SparqlQueryParams,
     rdf_format: Result<RdfFormat, RdfFusionServerError>,
     query_format: Result<QueryResultsFormat, RdfFusionServerError>,
     headers: axum::http::HeaderMap,
@@ -42,7 +42,7 @@ pub async fn handle_query_post(
     if content_type.starts_with("application/x-www-form-urlencoded") {
         // Spec: Query string parameters should be "None". All data is in the body.
         // We parse the raw body string directly into our struct.
-        let form_params: SparqlQueryParamsRaw = serde_urlencoded::from_str(&body)
+        let form_params: SparqlQueryParamsRaw = serde_html_form::from_str(&body)
             .map_err(|e| {
                 RdfFusionServerError::BadRequest(format!("Invalid URL-encoded body: {e}"))
             })?;
@@ -55,13 +55,11 @@ pub async fn handle_query_post(
             ));
         }
 
-        let params = form_params.into_params_unchecked(state.union_default_graph);
+        let params = form_params.into_params(&state)?;
         handle_query(&state, &params, rdf_format, query_format).await
     } else if content_type.starts_with("application/sparql-query") {
         // Spec: default-graph-uri and named-graph-uri come from the URL.
         // The body contains the raw SPARQL query string.
-        let params = query_params.0;
-
         if body.trim().is_empty() {
             return Err(RdfFusionServerError::BadRequest(
                 "Empty SPARQL query body.".to_string(),
@@ -70,7 +68,7 @@ pub async fn handle_query_post(
 
         let params = SparqlQueryParams {
             query: Some(body),
-            ..params.into_params_unchecked(state.union_default_graph)
+            ..query_params
         };
         handle_query(&state, &params, rdf_format, query_format).await
     } else {

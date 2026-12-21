@@ -2,6 +2,7 @@ pub mod custom_functions;
 pub mod evaluation;
 pub mod files;
 pub mod manifest;
+mod protocol;
 pub mod report;
 mod syntax;
 mod update;
@@ -11,6 +12,7 @@ use crate::test::{Test, UnsupportedTest};
 use crate::testsuite::{TestSuite, TestSuiteBuilder};
 use crate::w3c::evaluation::W3CSparqlEvaluationTest;
 use crate::w3c::files::{TEST_RUNTIME_ENV, W3CTestRuntime};
+use crate::w3c::protocol::W3CSparqlProtocolTest;
 use crate::w3c::syntax::W3CSparqlSyntaxTest;
 use crate::w3c::update::W3CSparqlUpdateEvaluationTest;
 use anyhow::{Context, Result, bail};
@@ -221,6 +223,17 @@ impl W3CSparqlTestSuiteBuilder {
                         name: test.name.clone(),
                         test_data: test,
                         optimize_after_load: self.optimize_after_load,
+                        store_factory: Arc::clone(&store_factory),
+                        runtime: W3CTestRuntime::new(TEST_RUNTIME_ENV.clone()),
+                    };
+                    self.builder.add_test(Box::new(w3c_test));
+                }
+                "http://www.w3.org/2001/sw/DataAccess/tests/test-manifest#ProtocolTest" =>
+                {
+                    let w3c_test = W3CSparqlProtocolTest {
+                        id: test.id.clone().into_string(),
+                        name: test.name.clone(),
+                        test_data: test,
                         store_factory: Arc::clone(&store_factory),
                         runtime: W3CTestRuntime::new(TEST_RUNTIME_ENV.clone()),
                     };
