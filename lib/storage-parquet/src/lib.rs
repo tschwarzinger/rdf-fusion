@@ -12,6 +12,7 @@ mod bytes_estimator;
 mod counting_store;
 pub mod dataset;
 mod loader;
+mod page_selection;
 mod parquet_sink;
 mod pruned_predicate;
 mod reader;

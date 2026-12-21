@@ -1,3 +1,4 @@
+use crate::page_selection::{overlapping_pages, selected_ranges};
 use datafusion::arrow::datatypes::Schema;
 use datafusion::common::stats::Precision;
 use datafusion::common::{ColumnStatistics, Statistics};
@@ -19,8 +20,6 @@ pub fn estimate_scan_statistics(
 
     let num_columns = schema_descr.num_columns();
     let mut column_bytes = vec![0i64; num_columns];
-    let mut column_null_counts = vec![0i64; num_columns];
-    let mut has_null_stats = false;
 
     let offset_index = parquet_meta.offset_index();
 
@@ -31,62 +30,30 @@ pub fn estimate_scan_statistics(
         }
 
         let rg_offset_index = offset_index.map(|oi| &oi[i]);
+        let selected_ranges = match access {
+            RowGroupAccess::Selection(selection) => selected_ranges(selection),
+            RowGroupAccess::Scan | RowGroupAccess::Skip => Vec::new(),
+        };
         let mut rg_scanned_bytes = 0i64;
 
         for (leaf_idx, col) in rg.columns().iter().enumerate() {
             let root = schema_descr.get_column_root_idx(leaf_idx);
 
-            // Collect null statistics
-            if let Some(stats) = col.statistics()
-                && let Some(null_count) = stats.null_count_opt()
-            {
-                column_null_counts[root] += null_count as i64;
-                has_null_stats = true;
-            }
-
             // Calculate byte size based on access type and page index availability
             let col_bytes = match access {
                 RowGroupAccess::Scan => col.compressed_size(),
-                RowGroupAccess::Selection(selection) => {
+                RowGroupAccess::Selection(_) => {
                     if let Some(col_offsets) =
                         rg_offset_index.and_then(|oi| oi.get(leaf_idx))
                     {
-                        // Map row selection to page index
-                        let mut selected_bytes = 0i64;
                         let page_locations = col_offsets.page_locations();
-
-                        // Convert RowSelection to absolute row intervals
-                        let mut selected_ranges = Vec::new();
-                        let mut current_row = 0;
-                        for selector in selection.iter() {
-                            if selector.skip {
-                                current_row += selector.row_count as i64;
-                            } else {
-                                selected_ranges.push(
-                                    current_row
-                                        ..(current_row + selector.row_count as i64),
-                                );
-                                current_row += selector.row_count as i64;
-                            }
-                        }
-
-                        // Check which pages overlap with the selected row ranges
-                        for (page_idx, page) in page_locations.iter().enumerate() {
-                            let page_start = page.first_row_index;
-                            let page_end = if page_idx + 1 < page_locations.len() {
-                                page_locations[page_idx + 1].first_row_index
-                            } else {
-                                rg.num_rows()
-                            };
-
-                            let overlaps = selected_ranges.iter().any(|range| {
-                                range.start < page_end && range.end > page_start
-                            });
-
-                            if overlaps {
-                                selected_bytes += page.compressed_page_size as i64;
-                            }
-                        }
+                        let mut selected_bytes = overlapping_pages(
+                            page_locations,
+                            usize::try_from(rg.num_rows()).unwrap_or(0),
+                            &selected_ranges,
+                        )
+                        .map(|page| i64::from(page.compressed_page_size))
+                        .sum::<i64>();
 
                         // If any data pages are selected, the parquet reader must also fetch
                         // the dictionary page (if present) for this column chunk.
@@ -144,12 +111,13 @@ pub fn estimate_scan_statistics(
     let mut statistics = Statistics::default()
         .with_total_byte_size(num_bytes)
         .with_num_rows(num_rows);
-    for (i, _field) in arrow_schema.fields().iter().enumerate() {
+    for (i, field) in arrow_schema.fields().iter().enumerate() {
         statistics = statistics.add_column_statistics(ColumnStatistics {
-            null_count: if has_null_stats {
-                Precision::Exact(column_null_counts.get(i).copied().unwrap_or(0) as usize)
-            } else {
+            // The row group statistics do not tell how many of the selected rows are null.
+            null_count: if field.is_nullable() {
                 Precision::Absent
+            } else {
+                Precision::Exact(0)
             },
             distinct_count: Precision::Absent,
             min_value: Precision::Absent,
@@ -280,5 +248,20 @@ mod tests {
 
         // With no page index, it must fall back to the entire column chunk size
         assert_eq!(estimated_bytes, total_col_bytes);
+    }
+
+    /// In a quad table, only the graph can be null (for quads in the default graph).
+    #[test]
+    fn test_only_nullable_columns_may_contain_nulls() {
+        let null_count = |nullable: bool| {
+            let (metadata, _) = create_test_file(true);
+            let schema = Schema::new(vec![Field::new("val", DataType::Int64, nullable)]);
+            let access_plan = ParquetAccessPlan::new_all(metadata.num_row_groups());
+            let stats = estimate_scan_statistics(&metadata, &access_plan, &schema);
+            stats.column_statistics[0].null_count
+        };
+
+        assert_eq!(null_count(false), Precision::Exact(0));
+        assert_eq!(null_count(true), Precision::Absent);
     }
 }

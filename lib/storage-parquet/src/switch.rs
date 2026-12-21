@@ -1,4 +1,5 @@
 use crate::PushdownProjection;
+use crate::page_selection::{overlapping_pages, selected_ranges};
 use crate::reader::ParquetMetadataFetcher;
 use crate::scan::ParquetQuadScanExec;
 use async_trait::async_trait;
@@ -9,7 +10,6 @@ use datafusion::datasource::physical_plan::parquet::{ParquetAccessPlan, RowGroup
 use datafusion::datasource::source::DataSourceExec;
 use datafusion::execution::{SessionState, SessionStateBuilder, TaskContext};
 use datafusion::logical_expr::{Expr, Operator, col, lit};
-use datafusion::parquet::arrow::arrow_reader::RowSelection;
 use datafusion::parquet::arrow::parquet_column;
 use datafusion::parquet::file::metadata::{PageIndexPolicy, ParquetMetaData};
 use datafusion::physical_expr::ScalarFunctionExpr;
@@ -25,7 +25,6 @@ use rdf_fusion_storage::quad_tables::is_component_bound;
 use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::fmt::{Debug, Display, Formatter};
-use std::ops::Range;
 use std::sync::Arc;
 use tokio::sync::OnceCell;
 use tracing::debug;
@@ -797,51 +796,11 @@ fn count_file_pages(
             .map(|offset_index| offset_index.page_locations().as_slice())
             .filter(|locations| !locations.is_empty());
         pages += match locations {
-            Some(locations) => {
-                let first_rows = locations
-                    .iter()
-                    .map(|l| usize::try_from(l.first_row_index).unwrap_or(0))
-                    .collect::<Vec<_>>();
-                count_overlapping_pages(&first_rows, num_rows, &selected)
-            }
+            Some(locations) => overlapping_pages(locations, num_rows, &selected).count(),
             None => 1,
         };
     }
     pages
-}
-
-/// Returns the (sorted, non-empty) row ranges selected by the `selection`.
-fn selected_ranges(selection: &RowSelection) -> Vec<Range<usize>> {
-    let mut ranges = Vec::new();
-    let mut row = 0;
-    for selector in selection.iter() {
-        if !selector.skip && selector.row_count > 0 {
-            ranges.push(row..row + selector.row_count);
-        }
-        row += selector.row_count;
-    }
-    ranges
-}
-
-/// Returns the number of pages that overlap with the (sorted, non-empty) `ranges`. The pages start
-/// at the rows `first_rows` (sorted), and the last page ends at `num_rows`.
-fn count_overlapping_pages(
-    first_rows: &[usize],
-    num_rows: usize,
-    ranges: &[Range<usize>],
-) -> usize {
-    let mut count = 0;
-    let mut range = 0;
-    for (page, &start) in first_rows.iter().enumerate() {
-        let end = first_rows.get(page + 1).copied().unwrap_or(num_rows);
-        while range < ranges.len() && ranges[range].end <= start {
-            range += 1;
-        }
-        if range < ranges.len() && ranges[range].start < end {
-            count += 1;
-        }
-    }
-    count
 }
 
 #[cfg(test)]
@@ -852,7 +811,6 @@ mod tests {
     use datafusion::arrow::datatypes::{DataType, Field, Fields, Schema};
     use datafusion::config::ConfigOptions;
     use datafusion::functions::core::r#struct as struct_func;
-    use datafusion::parquet::arrow::arrow_reader::RowSelector;
     use datafusion::physical_expr::expressions::{col, lit};
 
     fn schema() -> Schema {
@@ -881,36 +839,6 @@ mod tests {
             values: values.iter().map(|v| ScalarValue::from(*v)).collect(),
             pruned_on_open: false,
         }
-    }
-
-    #[test]
-    fn selected_ranges_skips_unselected_rows() {
-        let selection = RowSelection::from(vec![
-            RowSelector::skip(2),
-            RowSelector::select(3),
-            RowSelector::skip(1),
-            RowSelector::select(0),
-            RowSelector::select(4),
-        ]);
-        assert_eq!(selected_ranges(&selection), vec![2..5, 6..10]);
-    }
-
-    #[test]
-    #[expect(clippy::single_range_in_vec_init)]
-    fn counts_each_overlapping_page_once() {
-        // Pages: 0..10, 10..20, 20..30, 30..35.
-        let first_rows = [0, 10, 20, 30];
-        assert_eq!(count_overlapping_pages(&first_rows, 35, &[0..35]), 4);
-        // Two ranges in the same page.
-        assert_eq!(count_overlapping_pages(&first_rows, 35, &[1..2, 5..6]), 1);
-        // A range spanning two pages, and a range in the last page.
-        assert_eq!(
-            count_overlapping_pages(&first_rows, 35, &[9..11, 34..35]),
-            3
-        );
-        // Ranges at the page boundaries.
-        assert_eq!(count_overlapping_pages(&first_rows, 35, &[10..20]), 1);
-        assert_eq!(count_overlapping_pages(&first_rows, 35, &[]), 0);
     }
 
     #[test]
