@@ -9,6 +9,7 @@
 //! A Delta Lake-based quad storage for [RDF Fusion](https://docs.rs/rdf-fusion/).
 
 mod builder;
+pub mod compaction;
 mod error;
 pub mod exec;
 pub mod local_object_ids;

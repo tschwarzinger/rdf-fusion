@@ -24,6 +24,8 @@ pub enum DeltaQuadsStorageError {
     UnsupportedArrowType(DataType),
     #[error("The quad_table '{0}' is not maintained by the delta storage.")]
     QuadTableNotFound(QuadTableName),
+    #[error("Invalid arguments: {0}")]
+    InvalidArguments(String),
     #[error("{0}")]
     VersionError(String),
     #[error("An invariant was violated in the storage layer. {0}")]
