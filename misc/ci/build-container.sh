@@ -7,66 +7,85 @@
 #   version         e.g., 0.3.1 (without the `release/` prefix)
 #
 # Environment:
-#   CODEBERG_PACKAGES_TOKEN  Codeberg access token with the `write:package` scope. If unset, the
-#                            image is only built locally (useful for testing).
-#
-# The image is also tagged `<major>.<minor>` if the version is the newest release of its minor
-# line and `latest` if it is the newest release overall. Releases are the `release/*` tags of the
-# `origin` remote, so re-publishing an old release or a backport never moves these tags backwards.
+#   CODEBERG_PACKAGES_TOKEN  Codeberg access token with the `write:package` scope.
+
 set -euo pipefail
 
 TARBALL="$1"
 VERSION="$2"
-
 REGISTRY="codeberg.org"
 REGISTRY_USERNAME="tschwarzinger"
 IMAGE="$REGISTRY/rdf-fusion/rdf-fusion"
-CONTAINERFILE="$(cd "$(dirname "$0")/../.." && pwd)/Containerfile"
 
 if [[ ! "$VERSION" =~ ^([0-9]+)\.([0-9]+)\.[0-9]+$ ]]; then
-    echo "Expected a plain version like 0.3.1, got '$VERSION'"
-    exit 1
+  echo "Invalid version: $VERSION" >&2
+  exit 1
 fi
 MINOR_VERSION="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
 
-# Plain release versions, including $VERSION in case its tag is not pushed yet.
-RELEASES=$({
+RELEASES=$(
+  {
     git ls-remote --tags --refs origin 'release/*' | sed 's|.*refs/tags/release/||'
     echo "$VERSION"
-} | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -uV)
-NEWEST=$(tail -n 1 <<<"$RELEASES")
-NEWEST_IN_MINOR=$(awk -F . -v minor="$MINOR_VERSION" '$1 "." $2 == minor' <<<"$RELEASES" | tail -n 1)
+  } | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -uV
+)
+NEWEST=$(echo "$RELEASES" | tail -n 1)
+NEWEST_IN_MINOR=$(echo "$RELEASES" | awk -F . -v minor="$MINOR_VERSION" '$1 "." $2 == minor' | tail -n 1)
 
 TAGS=("$VERSION")
 if [ "$VERSION" = "$NEWEST_IN_MINOR" ]; then
-    TAGS+=("$MINOR_VERSION")
+  TAGS+=("$MINOR_VERSION")
 fi
 if [ "$VERSION" = "$NEWEST" ]; then
-    TAGS+=("latest")
+  TAGS+=("latest")
 fi
 
-# Build context: the binary and an empty data directory.
 CONTEXT=$(mktemp -d)
 trap 'rm -rf "$CONTEXT"' EXIT
+
 tar -xzf "$TARBALL" -C "$CONTEXT" rdf-fusion
 chmod 0755 "$CONTEXT/rdf-fusion"
-mkdir "$CONTEXT/rootfs"
-# Group-writable, see the Containerfile.
+mkdir -p "$CONTEXT/rootfs"
 mkdir -m 0775 "$CONTEXT/rootfs/data"
 
-TAG_ARGS=()
-for TAG in "${TAGS[@]}"; do
-    TAG_ARGS+=(-t "$IMAGE:$TAG")
-done
-podman build --platform linux/amd64 -f "$CONTAINERFILE" \
-    --build-arg RDF_FUSION_VERSION="$VERSION" "${TAG_ARGS[@]}" "$CONTEXT"
+# 1. Create the layer tarball in userspace (no lchown needed)
+tar -cf "$CONTEXT/layer.tar" \
+  --transform='s|^rdf-fusion$|usr/local/bin/rdf-fusion|' \
+  --owner=0 --group=0 -C "$CONTEXT" rdf-fusion
 
-if [ -z "${CODEBERG_PACKAGES_TOKEN:-}" ]; then
-    echo "CODEBERG_PACKAGES_TOKEN is not set; built $IMAGE (${TAGS[*]}) without pushing"
-    exit 0
-fi
-echo "$CODEBERG_PACKAGES_TOKEN" | podman login "$REGISTRY" -u "$REGISTRY_USERNAME" --password-stdin
+# Append /data owned by 65532:0
+tar -rf "$CONTEXT/layer.tar" \
+  --owner=65532 --group=0 -C "$CONTEXT/rootfs" data
+
+# 2. Authenticate to Codeberg
+echo "$CODEBERG_PACKAGES_TOKEN" | crane auth login "$REGISTRY" -u "$REGISTRY_USERNAME" --password-stdin
+
+# 3. Append layer to distroless and push the primary tag
+crane append \
+  --platform linux/amd64 \
+  -b gcr.io/distroless/cc-debian13:nonroot \
+  -f "$CONTEXT/layer.tar" \
+  -t "$IMAGE:$VERSION"
+
+# 4. Apply labels and entrypoint
+# 4. Apply labels, workdir, exposed port, entrypoint, and default CMD
+crane mutate "$IMAGE:$VERSION" \
+  --label "org.opencontainers.image.title=rdf-fusion" \
+  --label "org.opencontainers.image.version=$VERSION" \
+  --label "org.opencontainers.image.source=https://codeberg.org/rdf-fusion/rdf-fusion" \
+  --label "org.opencontainers.image.licenses=Apache-2.0" \
+  --workdir "/data" \
+  --exposed-ports "7878/tcp" \
+  --entrypoint "/usr/local/bin/rdf-fusion" \
+  --cmd "--storage-type" \
+  --cmd "delta-quads" \
+  --cmd "--location" \
+  --cmd "file:///data/" \
+  --cmd "serve" \
+  --cmd "--bind" \
+  --cmd "0.0.0.0:7878"
+
+# 5. Tag minor / latest (server-side, instant)
 for TAG in "${TAGS[@]}"; do
-    podman push "$IMAGE:$TAG"
+  [ "$TAG" = "$VERSION" ] || crane tag "$IMAGE:$VERSION" "$TAG"
 done
-echo "Pushed $IMAGE with tags: ${TAGS[*]}"

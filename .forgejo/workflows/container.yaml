@@ -18,17 +18,11 @@ jobs:
       - name: Checkout Code
         uses: actions/checkout@v4
 
-      - name: Install Podman
+      - name: Install crane
         run: |
-          apt-get update
-          apt-get install -y podman
-          cat <<'EOF' > /etc/containers/storage.conf
-          [storage]
-          driver = "vfs"
-
-          [storage.options.vfs]
-          ignore_chown_errors = "true"
-          EOF
+          VERSION=$(curl -sSf https://api.github.com/repos/google/go-containerregistry/releases/latest | grep -oP '"tag_name": "\K[^"]+')
+          curl -sSfL "https://github.com/google/go-containerregistry/releases/download/${VERSION}/go-containerregistry_Linux_x86_64.tar.gz" \
+            | tar -xz -C /usr/local/bin crane
 
       - name: Download Release Binary
         env:
@@ -45,7 +39,4 @@ jobs:
       - name: Build and Push
         run: bash misc/ci/build-container.sh "$TARBALL" "$VERSION"
         env:
-          # `vfs` storage and `chroot` isolation work inside unprivileged job containers.
-          STORAGE_DRIVER: vfs
-          BUILDAH_ISOLATION: chroot
           CODEBERG_PACKAGES_TOKEN: ${{ secrets.CODEBERG_PACKAGES_TOKEN }}
