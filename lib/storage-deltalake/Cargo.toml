@@ -37,10 +37,15 @@ url.workspace = true
 criterion.workspace = true
 insta.workspace = true
 rand.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true
 
 [[bench]]
 name = "local_object_id_mapping"
+harness = false
+
+[[bench]]
+name = "delta_quads_updates"
 harness = false
