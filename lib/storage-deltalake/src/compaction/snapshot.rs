@@ -528,3 +528,103 @@ fn timestamp_scalar(unit: TimeUnit, value: i64, tz: Option<Arc<str>>) -> ScalarV
         TimeUnit::Nanosecond => ScalarValue::TimestampNanosecond(Some(value), tz),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::compaction::test_utils::{
+        TEST_TABLE_SORT_COLS, TestTable, create_delta_table_without_stats,
+    };
+    use datafusion::arrow::array::{BinaryArray, StringArray};
+    use datafusion::arrow::datatypes::{Field, Schema};
+    use datafusion::arrow::record_batch::RecordBatch;
+    use datafusion::parquet::file::properties::{EnabledStatistics, WriterProperties};
+
+    #[tokio::test]
+    async fn extracts_key_ranges_from_delta_stats_with_nulls() {
+        let table = TestTable::in_memory()
+            .with_file(&[(None, "alpha", 10), (Some(1), "beta", 20)])
+            .with_file(&[(Some(2), "gamma", 30), (Some(3), "delta", 40)])
+            .build()
+            .await;
+
+        let config =
+            SortedCompactionConfig::for_table(&table, TEST_TABLE_SORT_COLS).unwrap();
+        let mut files = extract_compaction_files(&table, &config).await.unwrap();
+        files.sort_by(|a, b| a.key_range.min().cmp(b.key_range.min()));
+
+        let ranges: Vec<String> = files.iter().map(|f| f.key_range.to_string()).collect();
+        assert_eq!(
+            ranges,
+            vec![
+                r#"[(NULL, "alpha", 10)..(1, "beta", 20)]"#,
+                r#"[(2, "delta", 30)..(3, "gamma", 40)]"#,
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn falls_back_to_parquet_footer_when_delta_stats_missing_or_truncated() {
+        // Custom schema to specifically exercise Binary + long-prefix Utf8 (> 32 chars).
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("iri", DataType::Utf8, false),
+            Field::new("payload", DataType::Binary, false),
+        ]));
+        let long_a = "https://example.org/very/long/namespace/prefix/resource_001";
+        let long_b = "https://example.org/very/long/namespace/prefix/resource_009";
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(StringArray::from(vec![long_a, long_b])),
+                Arc::new(BinaryArray::from_vec(vec![b"\x01\x02", b"\x03\x04"])),
+            ],
+        )
+        .unwrap();
+
+        let props = WriterProperties::builder()
+            .set_statistics_truncate_length(None)
+            .build();
+        let (table, file_size) = create_delta_table_without_stats(
+            "memory://",
+            "part-missing-stats.parquet",
+            &batch,
+            props,
+        )
+        .await;
+
+        let config =
+            SortedCompactionConfig::for_table(&table, ["iri", "payload"]).unwrap();
+        let files = extract_compaction_files(&table, &config).await.unwrap();
+
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].path, "part-missing-stats.parquet");
+        assert_eq!(files[0].size, file_size);
+        assert_eq!(
+            files[0].key_range.to_string(),
+            format!(r#"[({long_a:?}, 0x0102)..({long_b:?}, 0x0304)]"#)
+        );
+    }
+
+    #[tokio::test]
+    async fn errors_when_non_empty_file_has_no_statistics() {
+        let batch = TestTable::batch(&[(Some(1), "a", 10), (Some(2), "b", 20)]);
+        let props = WriterProperties::builder()
+            .set_statistics_enabled(EnabledStatistics::None)
+            .build();
+        let (table, _) = create_delta_table_without_stats(
+            "memory://",
+            "part-no-stats.parquet",
+            &batch,
+            props,
+        )
+        .await;
+
+        let config =
+            SortedCompactionConfig::for_table(&table, TEST_TABLE_SORT_COLS).unwrap();
+        let err = extract_compaction_files(&table, &config).await.unwrap_err();
+        assert!(
+            err.to_string().contains("part-no-stats.parquet"),
+            "unexpected error: {err}"
+        );
+    }
+}

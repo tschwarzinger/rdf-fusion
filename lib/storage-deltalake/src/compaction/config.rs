@@ -3,18 +3,11 @@ use datafusion::arrow::compute::SortOptions;
 use deltalake::DeltaTable;
 use deltalake::table::config::TablePropertiesExt;
 
-/// 1 KiB in bytes.
-pub const KIB: u64 = 1024;
-/// 1 MiB in bytes.
-pub const MIB: u64 = 1024 * KIB;
-/// 1 GiB in bytes.
-pub const GIB: u64 = 1024 * MIB;
-
 /// Factor between consecutive auto-derived size tiers.
 pub const DEFAULT_TIER_RATIO: u64 = 16;
 
 /// Minimum upper bound for an auto-derived size tier (256 KiB).
-pub const MIN_AUTO_TIER_SIZE: u64 = 256 * KIB;
+pub const MIN_AUTO_TIER_SIZE: u64 = 256 * 1024;
 
 /// Default fan-in threshold ($k$) before triggering a minor compaction in a tier.
 pub const DEFAULT_MIN_FILES_PER_TIER: usize = 4;
@@ -152,4 +145,50 @@ fn derive_size_tiers(target_file_size: u64) -> Vec<u64> {
     }
     bounds.reverse();
     bounds
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::compaction::test_utils::{GIB, KIB, MIB};
+
+    #[test]
+    fn config_derives_size_tiers_from_target_file_size() {
+        let tiers_for = |target: u64| {
+            SortedCompactionConfig::new(["k"], target)
+                .unwrap()
+                .size_tiers()
+                .to_vec()
+        };
+
+        assert_eq!(tiers_for(64 * MIB), vec![256 * KIB, 4 * MIB, 64 * MIB]);
+        assert_eq!(tiers_for(128 * MIB), vec![512 * KIB, 8 * MIB, 128 * MIB]);
+        assert_eq!(tiers_for(256 * MIB), vec![MIB, 16 * MIB, 256 * MIB]);
+        assert_eq!(tiers_for(GIB), vec![256 * KIB, 4 * MIB, 64 * MIB, GIB]);
+        assert_eq!(tiers_for(MIB), vec![MIB]);
+    }
+
+    #[test]
+    fn config_validation_rejects_invalid_inputs() {
+        assert!(matches!(
+            SortedCompactionConfig::new(Vec::<String>::new(), 128 * MIB),
+            Err(DeltaQuadsStorageError::InvalidArguments(_))
+        ));
+        assert!(matches!(
+            SortedCompactionConfig::new(["a"], 0),
+            Err(DeltaQuadsStorageError::InvalidArguments(_))
+        ));
+        assert!(matches!(
+            SortedCompactionConfig::new(["a"], 128 * MIB)
+                .unwrap()
+                .with_size_tiers(vec![0, MIB]),
+            Err(DeltaQuadsStorageError::InvalidArguments(_))
+        ));
+        assert!(matches!(
+            SortedCompactionConfig::new(["a"], 128 * MIB)
+                .unwrap()
+                .with_min_files_per_tier(1),
+            Err(DeltaQuadsStorageError::InvalidArguments(_))
+        ));
+    }
 }

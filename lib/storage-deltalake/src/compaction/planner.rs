@@ -426,3 +426,297 @@ fn format_scaled(bytes: u64, unit: u64, suffix: &str) -> String {
         format!("{:.1} {suffix}", bytes as f64 / unit as f64)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::compaction::test_utils::{KIB, MIB, composite_file, default_config, file};
+    use datafusion::scalar::ScalarValue;
+    use insta::assert_snapshot;
+
+    #[test]
+    fn no_compaction_when_below_thresholds_and_disjoint() {
+        let files = vec![
+            // 3 files in tier 0 (< 1 MiB), combined 600 KiB (< 1 MiB), count < 4
+            file("small_1.parquet", 200 * KIB, 0, 10),
+            file("small_2.parquet", 200 * KIB, 20, 30),
+            file("small_3.parquet", 200 * KIB, 40, 50),
+            // 2 disjoint top-tier files (>= 256 MiB)
+            file("big_1.parquet", 256 * MIB, 60, 100),
+            file("big_2.parquet", 300 * MIB, 110, 200),
+        ];
+
+        let minor_plan =
+            plan_compaction(&files, &default_config(), CompactionMode::Minor);
+        assert!(minor_plan.is_empty());
+        assert_snapshot!(minor_plan, @"CompactionPlan (no tasks)");
+
+        let major_plan =
+            plan_compaction(&files, &default_config(), CompactionMode::Major);
+        assert!(major_plan.is_empty());
+        assert_snapshot!(major_plan, @"CompactionPlan (no tasks)");
+    }
+
+    #[test]
+    fn minor_compaction_triggers_by_file_count() {
+        let files = vec![
+            file("t0_1.parquet", 100 * KIB, 0, 10),
+            file("t0_2.parquet", 100 * KIB, 20, 30),
+            file("t0_3.parquet", 100 * KIB, 40, 50),
+            file("t0_4.parquet", 100 * KIB, 60, 70),
+        ];
+
+        let plan = plan_compaction(&files, &default_config(), CompactionMode::Minor);
+        assert_snapshot!(plan, @r"
+        CompactionPlan (1 task, 4 files, 400 KiB total)
+          [1] Minor (tier 0: < 1 MiB, 4 files, 400 KiB)
+                - t0_1.parquet (100 KiB) [0..10]
+                - t0_2.parquet (100 KiB) [20..30]
+                - t0_3.parquet (100 KiB) [40..50]
+                - t0_4.parquet (100 KiB) [60..70]
+        ");
+    }
+
+    #[test]
+    fn minor_compaction_triggers_when_combined_size_reaches_next_tier() {
+        // Only 2 files (< k=4), but 600 KiB + 600 KiB = 1.2 MiB >= 1 MiB (next tier threshold).
+        let files = vec![
+            file("t0_a.parquet", 600 * KIB, 0, 50),
+            file("t0_b.parquet", 600 * KIB, 60, 100),
+        ];
+
+        let plan = plan_compaction(&files, &default_config(), CompactionMode::Minor);
+        assert_snapshot!(plan, @r"
+        CompactionPlan (1 task, 2 files, 1.2 MiB total)
+          [1] Minor (tier 0: < 1 MiB, 2 files, 1.2 MiB)
+                - t0_a.parquet (600 KiB) [0..50]
+                - t0_b.parquet (600 KiB) [60..100]
+        ");
+    }
+
+    #[test]
+    fn minor_compaction_handles_multiple_independent_tiers_and_ignores_top_tier() {
+        let files = vec![
+            // Tier 0 (< 1 MiB): 4 files -> triggers by count
+            file("t0_1.parquet", 128 * KIB, 0, 10),
+            file("t0_2.parquet", 128 * KIB, 20, 30),
+            file("t0_3.parquet", 128 * KIB, 40, 50),
+            file("t0_4.parquet", 128 * KIB, 60, 70),
+            // Tier 1 (1..16 MiB): 2 files, 6 MiB total -> stays untouched
+            file("t1_1.parquet", 3 * MIB, 0, 50),
+            file("t1_2.parquet", 3 * MIB, 60, 100),
+            // Tier 2 (16..256 MiB): 2 files, 280 MiB total >= 256 MiB -> triggers by size
+            file("t2_1.parquet", 140 * MIB, 0, 40),
+            file("t2_2.parquet", 140 * MIB, 50, 100),
+            // Top tier (>= 256 MiB): overlapping, but ignored by Minor compaction
+            file("big_1.parquet", 260 * MIB, 0, 60),
+            file("big_2.parquet", 260 * MIB, 40, 100),
+        ];
+
+        let plan = plan_compaction(&files, &default_config(), CompactionMode::Minor);
+        assert_snapshot!(plan, @r"
+        CompactionPlan (2 tasks, 6 files, 280.5 MiB total)
+          [1] Minor (tier 0: < 1 MiB, 4 files, 512 KiB)
+                - t0_1.parquet (128 KiB) [0..10]
+                - t0_2.parquet (128 KiB) [20..30]
+                - t0_3.parquet (128 KiB) [40..50]
+                - t0_4.parquet (128 KiB) [60..70]
+          [2] Minor (tier 2: 16 MiB..256 MiB, 2 files, 280 MiB)
+                - t2_1.parquet (140 MiB) [0..40]
+                - t2_2.parquet (140 MiB) [50..100]
+        ");
+    }
+
+    #[test]
+    fn major_compaction_groups_transitive_overlaps_and_skips_disjoint_files() {
+        let files = vec![
+            // Connected component 1: [10..30], [25..50], [45..60] (transitive overlap)
+            file("c1_a.parquet", 256 * MIB, 10, 30),
+            file("c1_b.parquet", 256 * MIB, 25, 50),
+            file("c1_c.parquet", 256 * MIB, 45, 60),
+            // Isolated disjoint file: [70..90] -> untouched
+            file("solo.parquet", 256 * MIB, 70, 90),
+            // Connected component 2: inclusive boundary touch [100..200] & [200..300]
+            file("c2_a.parquet", 256 * MIB, 100, 200),
+            file("c2_b.parquet", 300 * MIB, 200, 300),
+        ];
+
+        let plan = plan_compaction(&files, &default_config(), CompactionMode::Major);
+        assert_snapshot!(plan, @r"
+        CompactionPlan (2 tasks, 5 files, 1.3 GiB total)
+          [1] Major (3 files, 768 MiB, rollover 256 MiB, range [10..60])
+                - c1_a.parquet (256 MiB) [10..30]
+                - c1_b.parquet (256 MiB) [25..50]
+                - c1_c.parquet (256 MiB) [45..60]
+          [2] Major (2 files, 556 MiB, rollover 256 MiB, range [100..300])
+                - c2_a.parquet (256 MiB) [100..200]
+                - c2_b.parquet (300 MiB) [200..300]
+        ");
+    }
+
+    #[test]
+    fn major_compaction_folds_small_overlapping_files_into_large_ones() {
+        let files = vec![
+            // Small delta file overlapping a large base file
+            file("base_1.parquet", 256 * MIB, 0, 50),
+            file("delta_1.parquet", 512 * KIB, 10, 25),
+            // Disjoint large file -> untouched
+            file("base_2.parquet", 256 * MIB, 60, 100),
+        ];
+
+        let plan = plan_compaction(&files, &default_config(), CompactionMode::Major);
+        assert_snapshot!(plan, @r"
+        CompactionPlan (1 task, 2 files, 256.5 MiB total)
+          [1] Major (2 files, 256.5 MiB, rollover 256 MiB, range [0..50])
+                - base_1.parquet (256 MiB) [0..50]
+                - delta_1.parquet (512 KiB) [10..25]
+        ");
+    }
+
+    #[test]
+    fn minor_compaction_cascades_into_nearly_full_next_tier() {
+        let files = vec![
+            // Tier 0 (< 1 MiB): 4 files totaling 1.2 MiB -> graduates into Tier 1 (1..16 MiB)
+            file("t0_1.parquet", 300 * KIB, 0, 10),
+            file("t0_2.parquet", 300 * KIB, 20, 30),
+            file("t0_3.parquet", 300 * KIB, 40, 50),
+            file("t0_4.parquet", 300 * KIB, 60, 70),
+            // Tier 1 (1..16 MiB): already has 3 files (< k=4); with tier 0's output it hits 4!
+            file("t1_1.parquet", 2 * MIB, 0, 35),
+            file("t1_2.parquet", 2 * MIB, 45, 75),
+            file("t1_3.parquet", 2 * MIB, 80, 100),
+        ];
+
+        let plan = plan_compaction(&files, &default_config(), CompactionMode::Minor);
+        assert_snapshot!(plan, @r"
+        CompactionPlan (1 task, 7 files, 7.2 MiB total)
+          [1] Minor (tiers 0..=1: < 16 MiB, 7 files, 7.2 MiB)
+                - t0_1.parquet (300 KiB) [0..10]
+                - t1_1.parquet (2 MiB) [0..35]
+                - t0_2.parquet (300 KiB) [20..30]
+                - t0_3.parquet (300 KiB) [40..50]
+                - t1_2.parquet (2 MiB) [45..75]
+                - t0_4.parquet (300 KiB) [60..70]
+                - t1_3.parquet (2 MiB) [80..100]
+        ");
+    }
+
+    #[test]
+    fn minor_compaction_coalesces_simultaneously_triggering_adjacent_tiers() {
+        let files = vec![
+            // Tier 0 (< 1 MiB): 4 files totaling 1.2 MiB -> graduates into Tier 1
+            file("t0_1.parquet", 300 * KIB, 0, 10),
+            file("t0_2.parquet", 300 * KIB, 20, 30),
+            file("t0_3.parquet", 300 * KIB, 40, 50),
+            file("t0_4.parquet", 300 * KIB, 60, 70),
+            // Tier 1 (1..16 MiB): 4 files totaling 20 MiB -> also triggers and graduates into Tier 2
+            file("t1_1.parquet", 5 * MIB, 0, 25),
+            file("t1_2.parquet", 5 * MIB, 35, 55),
+            file("t1_3.parquet", 5 * MIB, 65, 80),
+            file("t1_4.parquet", 5 * MIB, 85, 100),
+            // Tier 2 (16..256 MiB): 1 file (20 MiB) -> 1 + 1 = 2 < k and 41.2 MiB < 256 MiB -> untouched!
+            file("t2_1.parquet", 20 * MIB, 0, 100),
+        ];
+
+        let plan = plan_compaction(&files, &default_config(), CompactionMode::Minor);
+        assert_snapshot!(plan, @r"
+        CompactionPlan (1 task, 8 files, 21.2 MiB total)
+          [1] Minor (tiers 0..=1: < 16 MiB, 8 files, 21.2 MiB)
+                - t0_1.parquet (300 KiB) [0..10]
+                - t1_1.parquet (5 MiB) [0..25]
+                - t0_2.parquet (300 KiB) [20..30]
+                - t1_2.parquet (5 MiB) [35..55]
+                - t0_3.parquet (300 KiB) [40..50]
+                - t0_4.parquet (300 KiB) [60..70]
+                - t1_3.parquet (5 MiB) [65..80]
+                - t1_4.parquet (5 MiB) [85..100]
+        ");
+    }
+
+    #[test]
+    fn full_compaction_merges_all_files_including_small_disjoint_ones() {
+        let files = vec![
+            file("small_1.parquet", 100 * KIB, 0, 10),
+            file("small_2.parquet", 100 * KIB, 20, 30),
+            file("big_1.parquet", 256 * MIB, 40, 70),
+            file("big_2.parquet", 256 * MIB, 80, 100),
+        ];
+
+        let plan = plan_compaction(&files, &default_config(), CompactionMode::Full);
+        assert_snapshot!(plan, @r"
+        CompactionPlan (1 task, 4 files, 512.2 MiB total)
+          [1] Major (4 files, 512.2 MiB, rollover 256 MiB, range [0..100])
+                - small_1.parquet (100 KiB) [0..10]
+                - small_2.parquet (100 KiB) [20..30]
+                - big_1.parquet (256 MiB) [40..70]
+                - big_2.parquet (256 MiB) [80..100]
+        ");
+
+        // Single file is already fully compacted.
+        let single_plan =
+            plan_compaction(&files[..1], &default_config(), CompactionMode::Full);
+        assert!(single_plan.is_empty());
+    }
+
+    #[test]
+    fn composite_keys_and_nulls_first_ordering() {
+        let config = SortedCompactionConfig::new(["col_a", "col_b"], 256 * MIB).unwrap();
+
+        let files = vec![
+            // (NULL, 1)..(NULL, 50) overlaps (NULL, 40)..(1, 10)
+            composite_file(
+                "f1.parquet",
+                256 * MIB,
+                vec![ScalarValue::Int64(None), ScalarValue::from(1i64)],
+                vec![ScalarValue::Int64(None), ScalarValue::from(50i64)],
+            ),
+            composite_file(
+                "f2.parquet",
+                256 * MIB,
+                vec![ScalarValue::Int64(None), ScalarValue::from(40i64)],
+                vec![ScalarValue::from(1i64), ScalarValue::from(10i64)],
+            ),
+            // (1, 11)..(1, 99) is strictly after (1, 10) -> disjoint!
+            composite_file(
+                "f3.parquet",
+                256 * MIB,
+                vec![ScalarValue::from(1i64), ScalarValue::from(11i64)],
+                vec![ScalarValue::from(1i64), ScalarValue::from(99i64)],
+            ),
+        ];
+
+        let plan = plan_compaction(&files, &config, CompactionMode::Major);
+        assert_snapshot!(plan, @r"
+        CompactionPlan (1 task, 2 files, 512 MiB total)
+          [1] Major (2 files, 512 MiB, rollover 256 MiB, range [(NULL, 1)..(1, 10)])
+                - f1.parquet (256 MiB) [(NULL, 1)..(NULL, 50)]
+                - f2.parquet (256 MiB) [(NULL, 40)..(1, 10)]
+        ");
+    }
+
+    #[test]
+    fn planner_is_deterministic_regardless_of_input_order() {
+        let files_a = vec![
+            file("f3.parquet", 256 * MIB, 20, 40),
+            file("f1.parquet", 256 * MIB, 1, 25),
+            file("f2.parquet", 256 * MIB, 50, 60),
+            file("s4.parquet", 100 * KIB, 9, 10),
+            file("s1.parquet", 100 * KIB, 1, 2),
+            file("s3.parquet", 100 * KIB, 5, 6),
+            file("s2.parquet", 100 * KIB, 3, 4),
+        ];
+        let mut files_b = files_a.clone();
+        files_b.reverse();
+
+        for mode in [
+            CompactionMode::Minor,
+            CompactionMode::Major,
+            CompactionMode::Full,
+        ] {
+            let plan_a = plan_compaction(&files_a, &default_config(), mode);
+            let plan_b = plan_compaction(&files_b, &default_config(), mode);
+            assert_eq!(plan_a, plan_b);
+            assert_eq!(plan_a.to_string(), plan_b.to_string());
+        }
+    }
+}

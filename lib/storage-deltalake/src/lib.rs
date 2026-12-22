@@ -25,4 +25,5 @@ mod transaction;
 mod writer;
 
 pub use builder::{DeltaQuadsStorageBuilder, LoadMode};
+pub use error::DeltaQuadsStorageError;
 pub use storage::DeltaQuadsStorage;
