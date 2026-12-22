@@ -374,6 +374,119 @@ async fn transcript_multi_file_dataset() {
     ");
 }
 
+/// The 20 matching rows span 3 adjacent row groups. Each partition should read whole matching
+/// row groups (without cutting inside a row group), instead of an equal share of the file.
+#[tokio::test]
+async fn transcript_multiple_partitions_split_matching_row_groups() {
+    let env = TranscriptEnv::new(&["Native(GPOS)"], false, 1000)
+        .await
+        .with_target_partitions(4);
+    let transcript = env
+        .run_transcript("SELECT DISTINCT ?s WHERE { ?s <http://example.org/p2> ?o }")
+        .await;
+    assert_snapshot!(transcript, @"
+    === Query ===
+    SELECT DISTINCT ?s WHERE { ?s <http://example.org/p2> ?o }
+
+    === Planning I/O (6 requests) ===
+      GET_RANGES gpos/part_0.parquet  footer
+      GET_RANGES gpos/part_0.parquet  footer
+      GET_RANGE  gpos/part_0.parquet  bloom(rg=3: predicate)
+      GET_RANGE  gpos/part_0.parquet  page_index
+      GET_RANGES gpos/part_0.parquet  data(rg=0: predicate[dict+p0..=p1])
+      GET_RANGES gpos/part_0.parquet  data(rg=2: predicate[dict+p0..=p1])
+
+    === Scan Plan ===
+      predicate: none
+      estimated_rows: Exact(20)
+      partition 0:
+      file: gpos/part_0.parquet
+        RG 0: Selection([3..8]) (5/8 rows)
+        RG 1: Skip
+        RG 2: Skip
+        RG 3: Skip
+        RG 4: Skip
+      partition 1:
+      file: gpos/part_0.parquet
+        RG 0: Skip
+        RG 1: Scan (8/8 rows)
+        RG 2: Skip
+        RG 3: Skip
+        RG 4: Skip
+      partition 2:
+      file: gpos/part_0.parquet
+        RG 0: Skip
+        RG 1: Skip
+        RG 2: Selection([0..7]) (7/8 rows)
+        RG 3: Skip
+        RG 4: Skip
+
+    === Execution I/O (3 requests) ===
+      GET_RANGES gpos/part_0.parquet  data(rg=0: subject[p0..=p1])
+      GET_RANGES gpos/part_0.parquet  data(rg=1: subject[p0..=p1])
+      GET_RANGES gpos/part_0.parquet  data(rg=2: subject[p0..=p1])
+
+    result_rows: 20
+    ");
+}
+
+/// With multiple remaining files and more target partitions than files, the scan splits the
+/// matching row groups across all files rather than falling back to byte-range splitting.
+#[tokio::test]
+async fn transcript_multiple_partitions_split_multi_file_row_groups() {
+    let env = TranscriptEnv::new(&["Native(GPOS)"], false, 12)
+        .await
+        .with_target_partitions(4);
+    let transcript = env
+        .run_transcript("SELECT DISTINCT ?s WHERE { ?s <http://example.org/p2> ?o }")
+        .await;
+    assert_snapshot!(transcript, @"
+    === Query ===
+    SELECT DISTINCT ?s WHERE { ?s <http://example.org/p2> ?o }
+
+    === Planning I/O (11 requests) ===
+      GET_RANGES gpos/part_0.parquet  footer
+      GET_RANGES gpos/part_0.parquet  footer
+      GET_RANGE  gpos/part_0.parquet  page_index
+      GET_RANGES gpos/part_0.parquet  data(rg=0: predicate[dict+p0..=p1])
+      GET_RANGES gpos/part_1.parquet  footer
+      GET_RANGES gpos/part_1.parquet  footer
+      GET_RANGE  gpos/part_1.parquet  page_index
+      GET_RANGES gpos/part_1.parquet  data(rg=1: predicate[dict+p0])
+      GET_RANGES gpos/part_2.parquet  footer
+      GET_RANGES gpos/part_2.parquet  footer
+      GET_RANGE  gpos/part_2.parquet  bloom(rg=0: predicate)
+
+    === Scan Plan ===
+      predicate: none
+      estimated_rows: Exact(20)
+      partition 0:
+      file: gpos/part_0.parquet
+        RG 0: Selection([3..8]) (5/8 rows)
+        RG 1: Skip
+      partition 1:
+      file: gpos/part_0.parquet
+        RG 0: Skip
+        RG 1: Scan (4/4 rows)
+      partition 2:
+      file: gpos/part_1.parquet
+        RG 0: Scan (8/8 rows)
+        RG 1: Skip
+      partition 3:
+      file: gpos/part_1.parquet
+        RG 0: Skip
+        RG 1: Selection([0..3]) (3/4 rows)
+
+    === Execution I/O (4 requests) ===
+      GET_RANGES gpos/part_0.parquet  data(rg=0: subject[p0..=p1])
+      GET_RANGES gpos/part_0.parquet  data(rg=1: subject[p0])
+      GET_RANGES gpos/part_1.parquet  data(rg=0: subject[p0..=p1])
+      GET_RANGES gpos/part_1.parquet  data(rg=1: subject[p0])
+
+    result_rows: 20
+    ");
+}
+
 /// An I/O request recorded by [`RecordingObjectStore`].
 #[derive(Debug, Clone)]
 enum IoOp {
@@ -385,6 +498,18 @@ enum IoOp {
         path: String,
         ranges: Vec<Range<u64>>,
     },
+}
+
+impl IoOp {
+    /// The file and the offset of the first requested byte.
+    fn start(&self) -> (&str, Option<u64>) {
+        match self {
+            IoOp::GetRange { path, range } => (path, Some(range.start)),
+            IoOp::GetRanges { path, ranges } => {
+                (path, ranges.iter().map(|r| r.start).min())
+            }
+        }
+    }
 }
 
 /// An [`ObjectStore`] wrapper that records every non-HEAD read request.
@@ -790,6 +915,7 @@ struct TranscriptEnv {
     file_maps: HashMap<String, ParquetFileMap>,
     parquet_url: Url,
     reference_nquads: String,
+    target_partitions: usize,
 }
 
 impl TranscriptEnv {
@@ -918,13 +1044,24 @@ impl TranscriptEnv {
             file_maps,
             parquet_url,
             reference_nquads: nquads,
+            target_partitions: 1,
         }
+    }
+
+    /// Sets the number of partitions that the queries are executed with.
+    fn with_target_partitions(mut self, target_partitions: usize) -> Self {
+        self.target_partitions = target_partitions;
+        self
     }
 
     async fn open_fresh_context(&self) -> RdfFusionContext {
         let mut config = SessionConfig::new()
-            .with_target_partitions(1)
+            .with_target_partitions(self.target_partitions)
             .with_option_extension(RdfFusionOptions::default());
+        if self.target_partitions > 1 {
+            // DataFusion does not split scans that read few bytes or less than a batch.
+            config = config.with_repartition_file_min_size(1).with_batch_size(4);
+        }
         config
             .options_mut()
             .set("datafusion.execution.parquet.bloom_filter_on_read", "true")
@@ -1014,7 +1151,11 @@ impl TranscriptEnv {
         let planning_events = self.recording_store.take_events();
 
         let result_rows = count_results(results).await;
-        let execution_events = self.recording_store.take_events();
+        let mut execution_events = self.recording_store.take_events();
+        if self.target_partitions > 1 {
+            // The partitions are executed concurrently.
+            execution_events.sort_by(|a, b| a.start().cmp(&b.start()));
+        }
 
         let expected_rows = self.reference_row_count(sparql).await;
         assert_eq!(
@@ -1087,7 +1228,10 @@ impl TranscriptEnv {
             writeln!(out, "  estimated_rows: {est_rows}").unwrap();
 
             let mut any_file = false;
-            for group in &config.file_groups {
+            for (partition, group) in config.file_groups.iter().enumerate() {
+                if config.file_groups.len() > 1 {
+                    writeln!(out, "  partition {partition}:").unwrap();
+                }
                 for file in group.iter() {
                     any_file = true;
                     let path = file.object_meta.location.to_string();

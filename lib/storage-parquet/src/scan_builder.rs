@@ -653,6 +653,13 @@ impl<'a> ParquetQuadScanBuilder<'a> {
         }
         Ok(Some((
             file.with_extension(access_plan)
+                .with_extension(crate::scan::RowGroupRows(
+                    parquet_meta
+                        .row_groups()
+                        .iter()
+                        .map(|rg| usize::try_from(rg.num_rows()).unwrap_or(0))
+                        .collect(),
+                ))
                 .with_statistics(Arc::new(stats)),
             proven,
         )))

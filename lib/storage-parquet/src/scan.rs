@@ -3,6 +3,11 @@ use datafusion::arrow::datatypes::SchemaRef;
 use datafusion::common::tree_node::TreeNodeRecursion;
 use datafusion::common::{Statistics, plan_err};
 use datafusion::config::ConfigOptions;
+use datafusion::datasource::listing::PartitionedFile;
+use datafusion::datasource::physical_plan::parquet::{ParquetAccessPlan, RowGroupAccess};
+use datafusion::datasource::physical_plan::{
+    FileGroup, FileScanConfig, FileScanConfigBuilder,
+};
 use datafusion::datasource::source::DataSourceExec;
 use datafusion::execution::{SendableRecordBatchStream, TaskContext};
 use datafusion::physical_expr::expressions::DynamicFilterPhysicalExpr;
@@ -184,11 +189,9 @@ impl ParquetQuadScanExec {
     /// Limits the number of partitions, such that each partition is estimated to scan at least
     /// `repartition_file_min_size` bytes.
     ///
-    /// DataFusion does not know about eager pruning. It repartitions based on the file sizes and
-    /// splits a large file into `target_partitions` byte ranges, even if eager pruning left only a
-    /// few pages to read. As every byte range opens the file on its own, this mostly multiplies
-    /// the fixed cost of opening a file. Hence, the bytes estimated after eager pruning are used
-    /// instead, if available.
+    /// As every partition opens the file on its own, splitting the few pages that may remain after
+    /// eager pruning mostly multiplies the fixed cost of opening a file. Hence, the bytes estimated
+    /// after eager pruning are used, if available.
     fn limit_partitions(
         &self,
         target_partitions: usize,
@@ -204,6 +207,41 @@ impl ParquetQuadScanExec {
         Ok(target_partitions.min((*estimated_bytes / min_size).max(1)))
     }
 
+    /// Splits the inner scan into up to `target_partitions` partitions.
+    ///
+    /// DataFusion splits the files into byte ranges of the same size. As the quad tables are sorted,
+    /// the rows that match a quad pattern are usually next to each other, and most of these byte
+    /// ranges would not contain any of them. Hence, the row groups that remain after eager pruning
+    /// are split instead, without cutting inside a row group (which would duplicate dictionary and
+    /// boundary page decoding).
+    fn repartition_inner(
+        &self,
+        target_partitions: usize,
+        config: &ConfigOptions,
+    ) -> DFResult<Option<Arc<dyn ExecutionPlan>>> {
+        if let Some(scan_config) =
+            self.inner.data_source().downcast_ref::<FileScanConfig>()
+            && (scan_config.file_groups.len() == 1
+                || scan_config.output_ordering.is_empty())
+        {
+            let files: Vec<PartitionedFile> = scan_config
+                .file_groups
+                .iter()
+                .flat_map(|group| group.files().iter().cloned())
+                .collect();
+            if let Some(groups) = split_selected_row_groups(&files, target_partitions) {
+                if groups.len() <= scan_config.file_groups.len() {
+                    return Ok(None);
+                }
+                let scan_config = FileScanConfigBuilder::from(scan_config.clone())
+                    .with_file_groups(groups)
+                    .build();
+                return Ok(Some(DataSourceExec::from_data_source(scan_config)));
+            }
+        }
+        self.inner.repartitioned(target_partitions, config)
+    }
+
     fn wrap_inner(&self, inner: Arc<dyn ExecutionPlan>) -> Option<Arc<Self>> {
         let downcast = inner.downcast_ref::<DataSourceExec>()?;
         Some(Arc::new(Self {
@@ -217,6 +255,99 @@ impl ParquetQuadScanExec {
             pushdowns: self.pushdowns.clone(),
         }))
     }
+}
+
+/// The number of rows of each row group of a file. Attached to the files by eager pruning.
+pub(crate) struct RowGroupRows(pub(crate) Vec<usize>);
+
+/// Splits the selected row groups of the `files` into up to `n` groups, preserving their order and
+/// balancing the number of selected rows per group. Never splits within a row group. Returns
+/// [`None`] if a file has not been pruned.
+fn split_selected_row_groups(
+    files: &[PartitionedFile],
+    n: usize,
+) -> Option<Vec<FileGroup>> {
+    let mut row_groups = Vec::new();
+    for (file_idx, file) in files.iter().enumerate() {
+        let access_plan = file.extension::<ParquetAccessPlan>()?;
+        let RowGroupRows(num_rows) = file.extension::<RowGroupRows>()?;
+        for (row_group, access) in access_plan.inner().iter().enumerate() {
+            let count = match access {
+                RowGroupAccess::Skip => 0,
+                RowGroupAccess::Scan => num_rows[row_group],
+                RowGroupAccess::Selection(selection) => selection.row_count(),
+            };
+            if count > 0 {
+                row_groups.push((file_idx, row_group, count));
+            }
+        }
+    }
+    if row_groups.len() <= 1 || n <= 1 {
+        return Some(Vec::new());
+    }
+
+    // Partition the contiguous sequence of row groups into at most `n` groups minimizing the
+    // maximum selected row count per group.
+    let mut lo = row_groups.iter().map(|(_, _, c)| *c).max().unwrap_or(0);
+    let mut hi: usize = row_groups.iter().map(|(_, _, c)| *c).sum();
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if count_rg_groups(&row_groups, mid) <= n {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+
+    let mut groups: Vec<Vec<(usize, usize)>> = Vec::new();
+    let mut current_rows = 0;
+    for &(file_idx, row_group, count) in &row_groups {
+        if groups.is_empty() || current_rows + count > lo {
+            groups.push(Vec::new());
+            current_rows = 0;
+        }
+        groups.last_mut().unwrap().push((file_idx, row_group));
+        current_rows += count;
+    }
+
+    let groups = groups.iter().map(|rgs| {
+        rgs.chunk_by(|a, b| a.0 == b.0)
+            .map(|rgs| select_row_groups(&files[rgs[0].0], rgs))
+            .collect()
+    });
+    Some(groups.map(FileGroup::new).collect())
+}
+
+fn count_rg_groups(row_groups: &[(usize, usize, usize)], limit: usize) -> usize {
+    let mut groups = 1;
+    let mut current = 0;
+    for &(_, _, count) in row_groups {
+        if current + count > limit {
+            groups += 1;
+            current = count;
+        } else {
+            current += count;
+        }
+    }
+    groups
+}
+
+/// Restricts the access plan of the `file` to the row groups in `rgs` (file, row group).
+fn select_row_groups(file: &PartitionedFile, rgs: &[(usize, usize)]) -> PartitionedFile {
+    let mut access_plan = file
+        .extension::<ParquetAccessPlan>()
+        .expect("Checked by the caller")
+        .clone();
+    let RowGroupRows(num_rows) = file
+        .extension::<RowGroupRows>()
+        .expect("Checked by the caller");
+    let mut kept = rgs.iter().map(|&(_, idx)| idx).peekable();
+    for row_group in 0..num_rows.len() {
+        if kept.next_if_eq(&row_group).is_none() {
+            access_plan.skip(row_group);
+        }
+    }
+    file.clone().with_extension(access_plan)
 }
 
 impl ExecutionPlan for ParquetQuadScanExec {
@@ -298,7 +429,7 @@ impl ExecutionPlan for ParquetQuadScanExec {
             return Ok(None);
         }
 
-        let inner = self.inner.repartitioned(target_partitions, config)?;
+        let inner = self.repartition_inner(target_partitions, config)?;
         Ok(inner.and_then(|new_inner| {
             self.wrap_inner(new_inner)
                 .map(|p| p as Arc<dyn ExecutionPlan>)
@@ -623,4 +754,185 @@ fn count_metric(name: &'static str, value: usize) -> Arc<Metric> {
         },
         None,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use datafusion::parquet::arrow::arrow_reader::{RowSelection, RowSelector};
+
+    fn make_file(
+        name: &str,
+        accesses: Vec<RowGroupAccess>,
+        rg_rows: Vec<usize>,
+    ) -> PartitionedFile {
+        PartitionedFile::new(name, 1000)
+            .with_extension(ParquetAccessPlan::new(accesses))
+            .with_extension(RowGroupRows(rg_rows))
+    }
+
+    fn selected_counts(groups: &[FileGroup]) -> Vec<Vec<usize>> {
+        groups
+            .iter()
+            .map(|group| {
+                group
+                    .files()
+                    .iter()
+                    .flat_map(|file| {
+                        let plan = file.extension::<ParquetAccessPlan>().unwrap();
+                        let RowGroupRows(rows) =
+                            file.extension::<RowGroupRows>().unwrap();
+                        plan.inner()
+                            .iter()
+                            .enumerate()
+                            .map(|(rg, access)| match access {
+                                RowGroupAccess::Skip => 0,
+                                RowGroupAccess::Scan => rows[rg],
+                                RowGroupAccess::Selection(sel) => sel.row_count(),
+                            })
+                            .filter(|&c| c > 0)
+                            .collect::<Vec<_>>()
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn split_selected_row_groups_balances_without_cutting_row_groups() {
+        // 3 matching row groups with 5, 8, 7 selected rows across 1 file (20 total).
+        let file = make_file(
+            "part_0.parquet",
+            vec![
+                RowGroupAccess::Selection(RowSelection::from(vec![
+                    RowSelector::skip(3),
+                    RowSelector::select(5),
+                ])),
+                RowGroupAccess::Scan,
+                RowGroupAccess::Selection(RowSelection::from(vec![
+                    RowSelector::select(7),
+                    RowSelector::skip(1),
+                ])),
+                RowGroupAccess::Skip,
+            ],
+            vec![8, 8, 8, 8],
+        );
+
+        // With 4 target partitions and 3 row groups: 3 partitions, one per RG.
+        let groups = split_selected_row_groups(std::slice::from_ref(&file), 4).unwrap();
+        assert_eq!(selected_counts(&groups), vec![vec![5], vec![8], vec![7]]);
+
+        // With 2 target partitions: optimal max load is 13 -> [5, 8] and [7].
+        let groups = split_selected_row_groups(&[file], 2).unwrap();
+        assert_eq!(selected_counts(&groups), vec![vec![5, 8], vec![7]]);
+    }
+
+    #[test]
+    fn split_selected_row_groups_across_multiple_files() {
+        let f0 = make_file(
+            "part_0.parquet",
+            vec![RowGroupAccess::Scan, RowGroupAccess::Scan],
+            vec![10, 10],
+        );
+        let f1 = make_file("part_1.parquet", vec![RowGroupAccess::Scan], vec![20]);
+
+        let groups = split_selected_row_groups(&[f0, f1], 2).unwrap();
+        assert_eq!(selected_counts(&groups), vec![vec![10, 10], vec![20]]);
+        assert_eq!(groups[0].len(), 1);
+        assert_eq!(groups[1].len(), 1);
+    }
+
+    #[test]
+    fn split_selected_row_groups_single_rg_does_not_split() {
+        let file = make_file("part_0.parquet", vec![RowGroupAccess::Scan], vec![100]);
+        let groups = split_selected_row_groups(&[file], 4).unwrap();
+        assert!(groups.is_empty());
+    }
+
+    #[test]
+    fn split_selected_row_groups_returns_none_for_unpruned_file() {
+        let file = PartitionedFile::new("part_0.parquet", 1000);
+        assert!(split_selected_row_groups(&[file], 4).is_none());
+    }
+
+    #[test]
+    fn repartitioned_splits_multiple_file_groups_by_row_groups() {
+        let f0 = make_file(
+            "part_0.parquet",
+            vec![RowGroupAccess::Scan, RowGroupAccess::Scan],
+            vec![10, 10],
+        );
+        let f1 = make_file(
+            "part_1.parquet",
+            vec![RowGroupAccess::Scan, RowGroupAccess::Scan],
+            vec![10, 10],
+        );
+
+        let groups = repartition_groups(
+            vec![FileGroup::new(vec![f0]), FileGroup::new(vec![f1])],
+            4,
+        )
+        .unwrap();
+        assert_eq!(
+            selected_counts(&groups),
+            vec![vec![10], vec![10], vec![10], vec![10]]
+        );
+        // Split by row group access plans, not by byte ranges.
+        assert!(
+            groups
+                .iter()
+                .flat_map(FileGroup::iter)
+                .all(|file| file.range.is_none())
+        );
+    }
+
+    #[test]
+    fn repartitioned_does_not_byte_split_when_rgs_do_not_exceed_groups() {
+        let f0 = make_file("part_0.parquet", vec![RowGroupAccess::Scan], vec![10]);
+        let f1 = make_file("part_1.parquet", vec![RowGroupAccess::Scan], vec![10]);
+
+        let groups = repartition_groups(
+            vec![FileGroup::new(vec![f0]), FileGroup::new(vec![f1])],
+            4,
+        );
+        assert!(groups.is_none());
+    }
+
+    fn repartition_groups(
+        file_groups: Vec<FileGroup>,
+        target_partitions: usize,
+    ) -> Option<Vec<FileGroup>> {
+        use datafusion::arrow::datatypes::Schema;
+        use datafusion::datasource::object_store::ObjectStoreUrl;
+        use datafusion::datasource::physical_plan::ParquetSource;
+        use datafusion::datasource::table_schema::TableSchema;
+
+        let source = Arc::new(ParquetSource::new(TableSchema::from(Arc::new(
+            Schema::empty(),
+        ))));
+        let scan_config = FileScanConfigBuilder::new(
+            ObjectStoreUrl::parse("memory:///").unwrap(),
+            source,
+        )
+        .with_file_groups(file_groups)
+        .build();
+        let scan = ParquetQuadScanExec::try_new(
+            QuadPattern::all_quads(),
+            Arc::new(DataSourceExec::new(Arc::new(scan_config))),
+            ExecutionPlanMetricsSet::new(),
+            None,
+        )
+        .unwrap();
+
+        let mut config = ConfigOptions::new();
+        config.optimizer.repartition_file_min_size = 1;
+        let repartitioned = scan.repartitioned(target_partitions, &config).unwrap()?;
+        let scan = repartitioned.downcast_ref::<ParquetQuadScanExec>().unwrap();
+        let scan_config = scan
+            .inner_scan()
+            .data_source()
+            .downcast_ref::<FileScanConfig>()
+            .unwrap();
+        Some(scan_config.file_groups.clone())
+    }
 }

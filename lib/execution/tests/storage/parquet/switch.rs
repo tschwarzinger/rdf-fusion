@@ -358,6 +358,38 @@ async fn test_switch_preserves_pushed_down_filters() {
     ");
 }
 
+#[tokio::test]
+async fn test_switch_multi_partition_counts_pages_once() {
+    let env = create_switch_test().await;
+    // The planned GPOS scan has 4 files and is repartitioned to 8 partitions. Splitting by
+    // remaining row groups must not duplicate the access plan across partitions, so the switch
+    // still counts the exact same 199 planned pages as with 1 partition.
+    let run = env
+        .query("SELECT ?author ?name WHERE { ex:pub3 ex:authoredBy ?author . ?author ex:name ?name }")
+        .option("datafusion.execution.target_partitions", "8")
+        .option("datafusion.optimizer.repartition_file_min_size", "1")
+        .compare_with_baseline()
+        .run()
+        .await;
+
+    assert!(
+        run.result
+            .plan_without_metrics
+            .contains("file_groups={8 groups:"),
+        "{}",
+        run.result.plan_without_metrics
+    );
+    assert_snapshot!(run.transcript(), @"
+    options: target_partitions=8, repartition_file_min_size=1
+    solutions: 3 (matches baseline)
+    joins:
+      HashJoinExec (Partitioned, on=[author])
+    scans:
+      [ex:pub3 ex:authoredBy ?author] (no dynamic filter) -> none
+      [?author ex:name ?name] (filter: subject IN) -> [switched to Native(GSPO) for 3 values of subject, reading 3 instead of 199 pages]
+    ");
+}
+
 /// Creates a Parquet dataset with the quad tables GPOS, GSPO, and GOSP in an in-memory object
 /// store.
 async fn create_switch_test() -> SwitchTest {
