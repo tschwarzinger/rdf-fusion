@@ -1,4 +1,5 @@
 use crate::DeltaQuadsStorageBuilder;
+use crate::compaction::CompactionMode;
 use crate::error::DeltaQuadsStorageError;
 use crate::log::{DeltaQuadsStorageLog, DeltaStorageLogVersionRange};
 use crate::objectids::DeltaObjectIdDictionary;
@@ -456,6 +457,31 @@ impl QuadStorage for DeltaQuadsStorage {
                 "Quad table {} updated.",
                 quad_table.components().to_string()
             );
+        }
+
+        // Decide compaction mode once across all quad tables so either all run Major or all run
+        // Minor.
+        let mut needs_major = false;
+        for quad_table in &self.quad_tables {
+            if quad_table
+                .needs_major_compaction()
+                .await
+                .map_err(|e| StorageError::Other(Box::new(e)))?
+            {
+                needs_major = true;
+                break;
+            }
+        }
+        let compaction_mode = if needs_major {
+            CompactionMode::Major
+        } else {
+            CompactionMode::Minor
+        };
+
+        for quad_table in &self.quad_tables {
+            Box::pin(quad_table.compact(state, compaction_mode))
+                .await
+                .map_err(|e| StorageError::Other(Box::new(e)))?;
         }
 
         Ok(())

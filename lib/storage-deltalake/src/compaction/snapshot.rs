@@ -2,17 +2,19 @@ use crate::compaction::config::SortedCompactionConfig;
 use crate::compaction::key_range::{KeyRange, KeyTuple};
 use crate::error::DeltaQuadsStorageError;
 use chrono::DateTime;
-use datafusion::arrow::datatypes::{DataType, SchemaRef, TimeUnit};
+use datafusion::arrow::array::{Array, ArrayRef, StructArray, UInt64Array};
+use datafusion::arrow::datatypes::{DataType, Field, Fields, SchemaRef};
+use datafusion::common::Column;
+use datafusion::common::pruning::PruningStatistics;
 use datafusion::datasource::physical_plan::parquet::metadata::DFParquetMetadata;
+use datafusion::parquet::arrow::arrow_reader::statistics::StatisticsConverter;
 use datafusion::parquet::file::metadata::ParquetMetaData;
 use datafusion::parquet::file::statistics::Statistics;
 use datafusion::scalar::ScalarValue;
 use deltalake::DeltaTable;
-use deltalake::kernel::Add;
-use deltalake::protocol::{ColumnCountStat, Stats};
+use deltalake::kernel::LogDataHandler;
 use object_store::path::Path as ObjectPath;
 use object_store::{ObjectMeta, ObjectStore};
-use serde_json::Value as JsonValue;
 use std::sync::Arc;
 
 /// Default Delta Lake string prefix truncation length (`delta.dataSkippingStringPrefixLength`).
@@ -43,14 +45,15 @@ impl CompactionFile {
     }
 }
 
-/// Extracts [`CompactionFile`] entries for all non-empty active `Add` actions in `table`'s
-/// current snapshot.
+/// Extracts [`CompactionFile`] entries for all non-empty active files in `table`'s current
+/// snapshot.
 ///
 /// Empty (0-row) files are skipped. Column `minValues`/`maxValues` for `config.sort_columns()` are
-/// first read from the Delta log stats (`Add::get_stats()`). Whenever stats are missing or appear
-/// truncated for a sort column, this falls back to reading the Parquet footer metadata via
-/// `table.object_store()`. Returns an error if a non-empty file has no extractable statistics for
-/// the configured `sort_columns`.
+/// first read from the Delta log via `deltalake`'s [`PruningStatistics`] implementation on
+/// [`LogDataHandler`]. Whenever stats are missing or appear prefix-truncated for a sort column,
+/// this falls back to reading the Parquet footer metadata via `table.object_store()` and
+/// `parquet`'s [`StatisticsConverter`]. Returns an error if a non-empty file has no extractable
+/// statistics for the configured `sort_columns`.
 pub async fn extract_compaction_files(
     table: &DeltaTable,
     config: &SortedCompactionConfig,
@@ -60,31 +63,35 @@ pub async fn extract_compaction_files(
     let sort_fields = resolve_sort_fields(&schema, config.sort_columns())?;
     let object_store = table.object_store();
 
-    let active_adds: Vec<Add> = snapshot
-        .log_data()
+    let log_data = snapshot.log_data();
+    let delta_stats = DeltaStatsColumns::extract(&log_data, &sort_fields);
+
+    let file_metas: Vec<(String, u64, i64)> = log_data
         .into_iter()
-        .map(|file| {
-            #[allow(deprecated)]
-            file.add_action().clone()
+        .map(|fv| {
+            let path = fv.path().into_owned();
+            let size = u64::try_from(fv.size()).map_err(|_| {
+                DeltaQuadsStorageError::Corruption(format!(
+                    "Negative file size {} for file '{path}'",
+                    fv.size()
+                ))
+            })?;
+            Ok((path, size, fv.modification_time()))
         })
-        .collect();
+        .collect::<Result<Vec<_>, DeltaQuadsStorageError>>()?;
 
-    let mut files = Vec::with_capacity(active_adds.len());
-    for add in active_adds {
-        let size = u64::try_from(add.size).map_err(|_| {
-            DeltaQuadsStorageError::Corruption(format!(
-                "Negative file size {} for file '{}'",
-                add.size, add.path
-            ))
-        })?;
-
-        let key_range = match extract_key_range_from_add(&add, &sort_fields)? {
+    let mut files = Vec::with_capacity(file_metas.len());
+    for (idx, (path, size, modification_time)) in file_metas.into_iter().enumerate() {
+        let key_range = match delta_stats.extract_file_range(idx, &sort_fields)? {
             StatsExtraction::Exact(range) => range,
             StatsExtraction::EmptyFile => continue,
             StatsExtraction::NeedsParquetFallback => {
                 match extract_key_range_from_parquet(
                     Arc::clone(&object_store),
-                    &add,
+                    &path,
+                    size,
+                    modification_time,
+                    &schema,
                     &sort_fields,
                 )
                 .await?
@@ -93,9 +100,8 @@ pub async fn extract_compaction_files(
                     ParquetExtraction::EmptyFile => continue,
                     ParquetExtraction::MissingStats => {
                         return Err(DeltaQuadsStorageError::Other(format!(
-                            "Cannot extract key range for file '{}' over sort columns {:?}: \
+                            "Cannot extract key range for file '{path}' over sort columns {:?}: \
                              missing or unsupported Parquet statistics",
-                            add.path,
                             config.sort_columns()
                         )));
                     }
@@ -104,7 +110,7 @@ pub async fn extract_compaction_files(
         };
 
         files.push(CompactionFile {
-            path: add.path,
+            path,
             size,
             key_range,
         });
@@ -117,6 +123,7 @@ pub async fn extract_compaction_files(
 struct SortField {
     name: String,
     data_type: DataType,
+    nullable: bool,
 }
 
 fn resolve_sort_fields(
@@ -134,9 +141,118 @@ fn resolve_sort_fields(
             Ok(SortField {
                 name: name.clone(),
                 data_type: field.data_type().clone(),
+                nullable: field.is_nullable(),
             })
         })
         .collect()
+}
+
+/// Pre-extracted Arrow statistics arrays from `deltalake`'s [`LogDataHandler`].
+struct DeltaStatsColumns {
+    row_counts: Option<ArrayRef>,
+    /// Per sort column: `(min_values, max_values, null_counts)`.
+    columns: Vec<(Option<ArrayRef>, Option<ArrayRef>, Option<ArrayRef>)>,
+}
+
+impl DeltaStatsColumns {
+    fn extract(log_data: &LogDataHandler<'_>, sort_fields: &[SortField]) -> Self {
+        let row_counts = log_data.row_counts();
+        let columns = sort_fields
+            .iter()
+            .map(|field| {
+                // Struct columns have nested stats; fall back to Parquet footer for them.
+                if matches!(field.data_type, DataType::Struct(_)) {
+                    return (None, None, None);
+                }
+                let col = Column::from_name(&field.name);
+                (
+                    log_data.min_values(&col),
+                    log_data.max_values(&col),
+                    log_data.null_counts(&col),
+                )
+            })
+            .collect();
+        Self {
+            row_counts,
+            columns,
+        }
+    }
+
+    fn extract_file_range(
+        &self,
+        file_idx: usize,
+        sort_fields: &[SortField],
+    ) -> Result<StatsExtraction, DeltaQuadsStorageError> {
+        let Some(row_count) = extract_u64_at(self.row_counts.as_ref(), file_idx) else {
+            return Ok(StatsExtraction::NeedsParquetFallback);
+        };
+        if row_count == 0 {
+            return Ok(StatsExtraction::EmptyFile);
+        }
+
+        let mut min_values = Vec::with_capacity(sort_fields.len());
+        let mut max_values = Vec::with_capacity(sort_fields.len());
+
+        for (field, (mins, maxes, nulls)) in sort_fields.iter().zip(&self.columns) {
+            let Some(null_count) = extract_u64_at(nulls.as_ref(), file_idx) else {
+                return Ok(StatsExtraction::NeedsParquetFallback);
+            };
+            let typed_null =
+                ScalarValue::try_from(&field.data_type).unwrap_or(ScalarValue::Null);
+
+            if null_count == row_count {
+                min_values.push(typed_null.clone());
+                max_values.push(typed_null);
+                continue;
+            }
+
+            let (Some(min_arr), Some(max_arr)) = (mins.as_ref(), maxes.as_ref()) else {
+                return Ok(StatsExtraction::NeedsParquetFallback);
+            };
+            if min_arr.is_null(file_idx) || max_arr.is_null(file_idx) {
+                return Ok(StatsExtraction::NeedsParquetFallback);
+            }
+
+            let parsed_min = ScalarValue::try_from_array(min_arr.as_ref(), file_idx)?;
+            let parsed_max = ScalarValue::try_from_array(max_arr.as_ref(), file_idx)?;
+
+            if is_possibly_truncated(&parsed_min) || is_possibly_truncated(&parsed_max) {
+                return Ok(StatsExtraction::NeedsParquetFallback);
+            }
+
+            // With `nulls_first: true`, any present null makes NULL the true minimum.
+            let effective_min = if null_count > 0 {
+                typed_null
+            } else {
+                parsed_min
+            };
+
+            if effective_min.partial_cmp(&parsed_max) == Some(std::cmp::Ordering::Greater)
+            {
+                return Ok(StatsExtraction::NeedsParquetFallback);
+            }
+
+            min_values.push(effective_min);
+            max_values.push(parsed_max);
+        }
+
+        Ok(StatsExtraction::Exact(KeyRange::new(
+            KeyTuple::new(min_values),
+            KeyTuple::new(max_values),
+        )))
+    }
+}
+
+fn extract_u64_at(array: Option<&ArrayRef>, idx: usize) -> Option<u64> {
+    let arr = array?;
+    if arr.is_null(idx) {
+        return None;
+    }
+    match ScalarValue::try_from_array(arr.as_ref(), idx).ok()? {
+        ScalarValue::UInt64(Some(v)) => Some(v),
+        ScalarValue::Int64(Some(v)) => u64::try_from(v).ok(),
+        _ => None,
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -144,88 +260,6 @@ enum StatsExtraction {
     Exact(KeyRange),
     EmptyFile,
     NeedsParquetFallback,
-}
-
-fn extract_key_range_from_add(
-    add: &Add,
-    sort_fields: &[SortField],
-) -> Result<StatsExtraction, DeltaQuadsStorageError> {
-    let parsed_stats = match add.get_stats() {
-        Ok(Some(stats)) => stats,
-        Ok(None) | Err(_) => return Ok(StatsExtraction::NeedsParquetFallback),
-    };
-
-    extract_key_range_from_delta_stats(&parsed_stats, sort_fields)
-}
-
-fn extract_key_range_from_delta_stats(
-    stats: &Stats,
-    sort_fields: &[SortField],
-) -> Result<StatsExtraction, DeltaQuadsStorageError> {
-    if stats.num_records == 0 {
-        return Ok(StatsExtraction::EmptyFile);
-    }
-
-    let mut min_values = Vec::with_capacity(sort_fields.len());
-    let mut max_values = Vec::with_capacity(sort_fields.len());
-
-    for field in sort_fields {
-        let null_count = match stats.null_count.get(&field.name) {
-            Some(ColumnCountStat::Value(count)) => Some(*count),
-            _ => None,
-        };
-
-        let typed_null =
-            ScalarValue::try_from(&field.data_type).unwrap_or(ScalarValue::Null);
-
-        if null_count == Some(stats.num_records) {
-            min_values.push(typed_null.clone());
-            max_values.push(typed_null);
-            continue;
-        }
-
-        let Some(min_stat) = stats.min_values.get(&field.name) else {
-            return Ok(StatsExtraction::NeedsParquetFallback);
-        };
-        let Some(max_stat) = stats.max_values.get(&field.name) else {
-            return Ok(StatsExtraction::NeedsParquetFallback);
-        };
-
-        let (Some(min_json), Some(max_json)) = (min_stat.as_value(), max_stat.as_value())
-        else {
-            return Ok(StatsExtraction::NeedsParquetFallback);
-        };
-
-        let Some(parsed_min) = parse_json_scalar(min_json, &field.data_type) else {
-            return Ok(StatsExtraction::NeedsParquetFallback);
-        };
-        let Some(parsed_max) = parse_json_scalar(max_json, &field.data_type) else {
-            return Ok(StatsExtraction::NeedsParquetFallback);
-        };
-
-        if is_possibly_truncated(&parsed_min) || is_possibly_truncated(&parsed_max) {
-            return Ok(StatsExtraction::NeedsParquetFallback);
-        }
-
-        // With `nulls_first: true`, any present null makes NULL the true minimum.
-        let effective_min = match null_count {
-            Some(count) if count > 0 => typed_null,
-            Some(_) => parsed_min,
-            None => return Ok(StatsExtraction::NeedsParquetFallback),
-        };
-
-        if effective_min.partial_cmp(&parsed_max) == Some(std::cmp::Ordering::Greater) {
-            return Ok(StatsExtraction::NeedsParquetFallback);
-        }
-
-        min_values.push(effective_min);
-        max_values.push(parsed_max);
-    }
-
-    Ok(StatsExtraction::Exact(KeyRange::new(
-        KeyTuple::new(min_values),
-        KeyTuple::new(max_values),
-    )))
 }
 
 fn is_possibly_truncated(value: &ScalarValue) -> bool {
@@ -245,48 +279,6 @@ fn is_possibly_truncated(value: &ScalarValue) -> bool {
     }
 }
 
-fn parse_json_scalar(value: &JsonValue, data_type: &DataType) -> Option<ScalarValue> {
-    if value.is_null() {
-        return ScalarValue::try_from(data_type).ok();
-    }
-
-    match data_type {
-        DataType::Boolean => Some(ScalarValue::Boolean(Some(value.as_bool()?))),
-        DataType::Int8 => {
-            Some(ScalarValue::Int8(Some(i8::try_from(value.as_i64()?).ok()?)))
-        }
-        DataType::Int16 => Some(ScalarValue::Int16(Some(
-            i16::try_from(value.as_i64()?).ok()?,
-        ))),
-        DataType::Int32 => Some(ScalarValue::Int32(Some(
-            i32::try_from(value.as_i64()?).ok()?,
-        ))),
-        DataType::Int64 => Some(ScalarValue::Int64(Some(value.as_i64()?))),
-        DataType::UInt8 => Some(ScalarValue::UInt8(Some(
-            u8::try_from(value.as_u64()?).ok()?,
-        ))),
-        DataType::UInt16 => Some(ScalarValue::UInt16(Some(
-            u16::try_from(value.as_u64()?).ok()?,
-        ))),
-        DataType::UInt32 => Some(ScalarValue::UInt32(Some(
-            u32::try_from(value.as_u64()?).ok()?,
-        ))),
-        DataType::UInt64 => Some(ScalarValue::UInt64(Some(value.as_u64()?))),
-        DataType::Float32 => Some(ScalarValue::Float32(Some(value.as_f64()? as f32))),
-        DataType::Float64 => Some(ScalarValue::Float64(Some(value.as_f64()?))),
-        DataType::Utf8 => Some(ScalarValue::Utf8(Some(value.as_str()?.to_string()))),
-        DataType::LargeUtf8 => {
-            Some(ScalarValue::LargeUtf8(Some(value.as_str()?.to_string())))
-        }
-        DataType::Utf8View => {
-            Some(ScalarValue::Utf8View(Some(value.as_str()?.to_string())))
-        }
-        // Binary, temporal, decimal, etc.: fall back to Parquet footer to avoid JSON encoding
-        // ambiguity.
-        _ => None,
-    }
-}
-
 enum ParquetExtraction {
     Range(KeyRange),
     EmptyFile,
@@ -295,15 +287,18 @@ enum ParquetExtraction {
 
 async fn extract_key_range_from_parquet(
     object_store: Arc<dyn ObjectStore>,
-    add: &Add,
+    path: &str,
+    size: u64,
+    modification_time: i64,
+    schema: &SchemaRef,
     sort_fields: &[SortField],
 ) -> Result<ParquetExtraction, DeltaQuadsStorageError> {
     let last_modified =
-        DateTime::from_timestamp_millis(add.modification_time).unwrap_or_default();
+        DateTime::from_timestamp_millis(modification_time).unwrap_or_default();
     let meta = ObjectMeta {
-        location: ObjectPath::from(add.path.as_str()),
+        location: ObjectPath::from(path),
         last_modified,
-        size: add.size as u64,
+        size,
         e_tag: None,
         version: None,
     };
@@ -314,12 +309,14 @@ async fn extract_key_range_from_parquet(
 
     Ok(extract_key_range_from_parquet_metadata(
         metadata.as_ref(),
+        schema,
         sort_fields,
     ))
 }
 
 fn extract_key_range_from_parquet_metadata(
     metadata: &ParquetMetaData,
+    schema: &SchemaRef,
     sort_fields: &[SortField],
 ) -> ParquetExtraction {
     let total_rows: i64 = metadata.row_groups().iter().map(|rg| rg.num_rows()).sum();
@@ -331,62 +328,17 @@ fn extract_key_range_from_parquet_metadata(
     let mut max_values = Vec::with_capacity(sort_fields.len());
 
     for field in sort_fields {
-        let mut col_min: Option<ScalarValue> = None;
-        let mut col_max: Option<ScalarValue> = None;
-        let mut has_nulls = false;
-
-        for rg in metadata.row_groups() {
-            if rg.num_rows() == 0 {
-                continue;
-            }
-
-            let Some(col_chunk) = rg
-                .columns()
-                .iter()
-                .find(|c| c.column_descr().name() == field.name)
-            else {
-                return ParquetExtraction::MissingStats;
-            };
-            let Some(stats) = col_chunk.statistics() else {
-                return ParquetExtraction::MissingStats;
-            };
-
-            let Some(null_count) = stats.null_count_opt() else {
-                return ParquetExtraction::MissingStats;
-            };
-            if null_count > 0 {
-                has_nulls = true;
-            }
-            if null_count as i64 == rg.num_rows() {
-                continue;
-            }
-
-            let Some((rg_min, rg_max)) =
-                parse_parquet_statistics(stats, &field.data_type)
-            else {
-                return ParquetExtraction::MissingStats;
-            };
-            col_min = Some(match col_min {
-                Some(existing) if existing <= rg_min => existing,
-                _ => rg_min,
-            });
-            col_max = Some(match col_max {
-                Some(existing) if existing >= rg_max => existing,
-                _ => rg_max,
-            });
-        }
-
-        let typed_null =
-            ScalarValue::try_from(&field.data_type).unwrap_or(ScalarValue::Null);
-        let (effective_min, effective_max) = match (col_min, col_max, has_nulls) {
-            (Some(_), Some(max), true) => (typed_null, max),
-            (Some(min), Some(max), false) => (min, max),
-            (None, None, true) => (typed_null.clone(), typed_null),
-            _ => return ParquetExtraction::MissingStats,
+        let Some(bounds) = extract_field_bounds_from_parquet(
+            metadata,
+            schema,
+            &[field.name.as_str()],
+            &field.data_type,
+            field.nullable,
+        ) else {
+            return ParquetExtraction::MissingStats;
         };
-
-        min_values.push(effective_min);
-        max_values.push(effective_max);
+        min_values.push(bounds.min);
+        max_values.push(bounds.max);
     }
 
     ParquetExtraction::Range(KeyRange::new(
@@ -395,138 +347,294 @@ fn extract_key_range_from_parquet_metadata(
     ))
 }
 
-fn parse_parquet_statistics(
-    stats: &Statistics,
+struct FieldBounds {
+    min: ScalarValue,
+    max: ScalarValue,
+    all_null: bool,
+    has_nulls: bool,
+}
+
+fn extract_field_bounds_from_parquet(
+    metadata: &ParquetMetaData,
+    schema: &SchemaRef,
+    path: &[&str],
     data_type: &DataType,
-) -> Option<(ScalarValue, ScalarValue)> {
-    match stats {
-        Statistics::Boolean(s) => Some((
-            ScalarValue::Boolean(Some(*s.min_opt()?)),
-            ScalarValue::Boolean(Some(*s.max_opt()?)),
-        )),
-        Statistics::Int32(s) => {
-            let (min, max) = (*s.min_opt()?, *s.max_opt()?);
-            match data_type {
-                DataType::Int8 => Some((
-                    ScalarValue::Int8(Some(min as i8)),
-                    ScalarValue::Int8(Some(max as i8)),
-                )),
-                DataType::Int16 => Some((
-                    ScalarValue::Int16(Some(min as i16)),
-                    ScalarValue::Int16(Some(max as i16)),
-                )),
-                DataType::Int32 => {
-                    Some((ScalarValue::Int32(Some(min)), ScalarValue::Int32(Some(max))))
-                }
-                DataType::UInt8 => Some((
-                    ScalarValue::UInt8(Some(min as u8)),
-                    ScalarValue::UInt8(Some(max as u8)),
-                )),
-                DataType::UInt16 => Some((
-                    ScalarValue::UInt16(Some(min as u16)),
-                    ScalarValue::UInt16(Some(max as u16)),
-                )),
-                DataType::UInt32 => Some((
-                    ScalarValue::UInt32(Some(min as u32)),
-                    ScalarValue::UInt32(Some(max as u32)),
-                )),
-                DataType::Date32 => Some((
-                    ScalarValue::Date32(Some(min)),
-                    ScalarValue::Date32(Some(max)),
-                )),
-                _ => None,
-            }
+    nullable: bool,
+) -> Option<FieldBounds> {
+    if let DataType::Struct(fields) = data_type {
+        return extract_struct_bounds_from_parquet(
+            metadata, schema, path, fields, nullable,
+        );
+    }
+
+    if path.len() > 1 {
+        return extract_nested_leaf_bounds_from_parquet(metadata, path, data_type);
+    }
+
+    let parquet_schema = metadata.file_metadata().schema_descr();
+    let converter =
+        StatisticsConverter::try_new(path[0], schema.as_ref(), parquet_schema).ok()?;
+
+    let non_empty_rgs: Vec<_> = metadata
+        .row_groups()
+        .iter()
+        .filter(|rg| rg.num_rows() > 0)
+        .collect();
+    let mins = converter
+        .row_group_mins(non_empty_rgs.iter().copied())
+        .ok()?;
+    let maxes = converter
+        .row_group_maxes(non_empty_rgs.iter().copied())
+        .ok()?;
+    let null_counts: UInt64Array = converter
+        .row_group_null_counts(non_empty_rgs.iter().copied())
+        .ok()?;
+
+    let mut col_min: Option<ScalarValue> = None;
+    let mut col_max: Option<ScalarValue> = None;
+    let mut has_nulls = false;
+
+    for (idx, rg) in non_empty_rgs.iter().enumerate() {
+        if null_counts.is_null(idx) {
+            return None;
         }
-        Statistics::Int64(s) => {
-            let (min, max) = (*s.min_opt()?, *s.max_opt()?);
-            match data_type {
-                DataType::Int64 => {
-                    Some((ScalarValue::Int64(Some(min)), ScalarValue::Int64(Some(max))))
-                }
-                DataType::UInt64 => Some((
-                    ScalarValue::UInt64(Some(min as u64)),
-                    ScalarValue::UInt64(Some(max as u64)),
-                )),
-                DataType::Date64 => Some((
-                    ScalarValue::Date64(Some(min)),
-                    ScalarValue::Date64(Some(max)),
-                )),
-                DataType::Timestamp(unit, tz) => Some((
-                    timestamp_scalar(*unit, min, tz.clone()),
-                    timestamp_scalar(*unit, max, tz.clone()),
-                )),
-                _ => None,
-            }
+        let nc = null_counts.value(idx);
+        if nc > 0 {
+            has_nulls = true;
         }
-        Statistics::Float(s) => Some((
-            ScalarValue::Float32(Some(*s.min_opt()?)),
-            ScalarValue::Float32(Some(*s.max_opt()?)),
-        )),
-        Statistics::Double(s) => Some((
-            ScalarValue::Float64(Some(*s.min_opt()?)),
-            ScalarValue::Float64(Some(*s.max_opt()?)),
-        )),
-        Statistics::ByteArray(s) => {
-            let (min_bytes, max_bytes) = (s.min_opt()?.data(), s.max_opt()?.data());
-            parse_bytes_scalar(min_bytes, max_bytes, data_type)
+        if nc as i64 == rg.num_rows() {
+            continue;
         }
-        Statistics::FixedLenByteArray(s) => {
-            let (min_bytes, max_bytes) = (s.min_opt()?.data(), s.max_opt()?.data());
-            parse_bytes_scalar(min_bytes, max_bytes, data_type)
+        if mins.is_null(idx) || maxes.is_null(idx) {
+            return None;
         }
-        Statistics::Int96(_) => None,
+
+        let rg_min = ScalarValue::try_from_array(mins.as_ref(), idx).ok()?;
+        let rg_max = ScalarValue::try_from_array(maxes.as_ref(), idx).ok()?;
+        col_min = Some(match col_min {
+            Some(existing) if existing <= rg_min => existing,
+            _ => rg_min,
+        });
+        col_max = Some(match col_max {
+            Some(existing) if existing >= rg_max => existing,
+            _ => rg_max,
+        });
+    }
+
+    let typed_null = ScalarValue::try_from(data_type).unwrap_or(ScalarValue::Null);
+    match (col_min, col_max, has_nulls) {
+        (Some(_), Some(max), true) => Some(FieldBounds {
+            min: typed_null,
+            max,
+            all_null: false,
+            has_nulls: true,
+        }),
+        (Some(min), Some(max), false) => Some(FieldBounds {
+            min,
+            max,
+            all_null: false,
+            has_nulls: false,
+        }),
+        (None, None, true) => Some(FieldBounds {
+            min: typed_null.clone(),
+            max: typed_null,
+            all_null: true,
+            has_nulls: true,
+        }),
+        _ => None,
     }
 }
 
-fn parse_bytes_scalar(
-    min_bytes: &[u8],
-    max_bytes: &[u8],
+fn extract_nested_leaf_bounds_from_parquet(
+    metadata: &ParquetMetaData,
+    path: &[&str],
+    data_type: &DataType,
+) -> Option<FieldBounds> {
+    let mut col_min: Option<ScalarValue> = None;
+    let mut col_max: Option<ScalarValue> = None;
+    let mut has_nulls = false;
+
+    for rg in metadata.row_groups() {
+        if rg.num_rows() == 0 {
+            continue;
+        }
+        let col_chunk = rg
+            .columns()
+            .iter()
+            .find(|c| c.column_descr().path().parts() == path)?;
+        let stats = col_chunk.statistics()?;
+        let nc = stats.null_count_opt()?;
+        if nc > 0 {
+            has_nulls = true;
+        }
+        if nc as i64 == rg.num_rows() {
+            continue;
+        }
+        let (rg_min, rg_max) = parse_leaf_parquet_stats(stats, data_type)?;
+        col_min = Some(match col_min {
+            Some(existing) if existing <= rg_min => existing,
+            _ => rg_min,
+        });
+        col_max = Some(match col_max {
+            Some(existing) if existing >= rg_max => existing,
+            _ => rg_max,
+        });
+    }
+
+    let typed_null = ScalarValue::try_from(data_type).unwrap_or(ScalarValue::Null);
+    match (col_min, col_max, has_nulls) {
+        (Some(_), Some(max), true) => Some(FieldBounds {
+            min: typed_null,
+            max,
+            all_null: false,
+            has_nulls: true,
+        }),
+        (Some(min), Some(max), false) => Some(FieldBounds {
+            min,
+            max,
+            all_null: false,
+            has_nulls: false,
+        }),
+        (None, None, true) => Some(FieldBounds {
+            min: typed_null.clone(),
+            max: typed_null,
+            all_null: true,
+            has_nulls: true,
+        }),
+        _ => None,
+    }
+}
+
+fn parse_leaf_parquet_stats(
+    stats: &Statistics,
     data_type: &DataType,
 ) -> Option<(ScalarValue, ScalarValue)> {
-    match data_type {
-        DataType::Utf8 => Some((
-            ScalarValue::Utf8(Some(std::str::from_utf8(min_bytes).ok()?.to_string())),
-            ScalarValue::Utf8(Some(std::str::from_utf8(max_bytes).ok()?.to_string())),
+    match (stats, data_type) {
+        (Statistics::Boolean(s), DataType::Boolean) => Some((
+            ScalarValue::Boolean(Some(*s.min_opt()?)),
+            ScalarValue::Boolean(Some(*s.max_opt()?)),
         )),
-        DataType::LargeUtf8 => Some((
-            ScalarValue::LargeUtf8(Some(
-                std::str::from_utf8(min_bytes).ok()?.to_string(),
+        (Statistics::Int32(s), DataType::Int8) => Some((
+            ScalarValue::Int8(Some(*s.min_opt()? as i8)),
+            ScalarValue::Int8(Some(*s.max_opt()? as i8)),
+        )),
+        (Statistics::Int32(s), DataType::Int16) => Some((
+            ScalarValue::Int16(Some(*s.min_opt()? as i16)),
+            ScalarValue::Int16(Some(*s.max_opt()? as i16)),
+        )),
+        (Statistics::Int32(s), DataType::Int32) => Some((
+            ScalarValue::Int32(Some(*s.min_opt()?)),
+            ScalarValue::Int32(Some(*s.max_opt()?)),
+        )),
+        (Statistics::Int64(s), DataType::Int64) => Some((
+            ScalarValue::Int64(Some(*s.min_opt()?)),
+            ScalarValue::Int64(Some(*s.max_opt()?)),
+        )),
+        (Statistics::ByteArray(s), DataType::Utf8) => Some((
+            ScalarValue::Utf8(Some(
+                std::str::from_utf8(s.min_opt()?.data()).ok()?.to_string(),
             )),
-            ScalarValue::LargeUtf8(Some(
-                std::str::from_utf8(max_bytes).ok()?.to_string(),
+            ScalarValue::Utf8(Some(
+                std::str::from_utf8(s.max_opt()?.data()).ok()?.to_string(),
             )),
         )),
-        DataType::Utf8View => Some((
-            ScalarValue::Utf8View(Some(std::str::from_utf8(min_bytes).ok()?.to_string())),
-            ScalarValue::Utf8View(Some(std::str::from_utf8(max_bytes).ok()?.to_string())),
+        (Statistics::ByteArray(s), DataType::Utf8View) => Some((
+            ScalarValue::Utf8View(Some(
+                std::str::from_utf8(s.min_opt()?.data()).ok()?.to_string(),
+            )),
+            ScalarValue::Utf8View(Some(
+                std::str::from_utf8(s.max_opt()?.data()).ok()?.to_string(),
+            )),
         )),
-        DataType::Binary => Some((
-            ScalarValue::Binary(Some(min_bytes.to_vec())),
-            ScalarValue::Binary(Some(max_bytes.to_vec())),
-        )),
-        DataType::LargeBinary => Some((
-            ScalarValue::LargeBinary(Some(min_bytes.to_vec())),
-            ScalarValue::LargeBinary(Some(max_bytes.to_vec())),
-        )),
-        DataType::BinaryView => Some((
-            ScalarValue::BinaryView(Some(min_bytes.to_vec())),
-            ScalarValue::BinaryView(Some(max_bytes.to_vec())),
-        )),
-        DataType::FixedSizeBinary(len) => Some((
-            ScalarValue::FixedSizeBinary(*len, Some(min_bytes.to_vec())),
-            ScalarValue::FixedSizeBinary(*len, Some(max_bytes.to_vec())),
+        (Statistics::ByteArray(s), DataType::Binary) => Some((
+            ScalarValue::Binary(Some(s.min_opt()?.data().to_vec())),
+            ScalarValue::Binary(Some(s.max_opt()?.data().to_vec())),
         )),
         _ => None,
     }
 }
 
-fn timestamp_scalar(unit: TimeUnit, value: i64, tz: Option<Arc<str>>) -> ScalarValue {
-    match unit {
-        TimeUnit::Second => ScalarValue::TimestampSecond(Some(value), tz),
-        TimeUnit::Millisecond => ScalarValue::TimestampMillisecond(Some(value), tz),
-        TimeUnit::Microsecond => ScalarValue::TimestampMicrosecond(Some(value), tz),
-        TimeUnit::Nanosecond => ScalarValue::TimestampNanosecond(Some(value), tz),
+fn extract_struct_bounds_from_parquet(
+    metadata: &ParquetMetaData,
+    schema: &SchemaRef,
+    path: &[&str],
+    fields: &Fields,
+    nullable: bool,
+) -> Option<FieldBounds> {
+    let mut child_bounds = Vec::with_capacity(fields.len());
+    let mut child_path = path.to_vec();
+    for field in fields {
+        child_path.push(field.name().as_str());
+        let bounds = extract_field_bounds_from_parquet(
+            metadata,
+            schema,
+            &child_path,
+            field.data_type(),
+            field.is_nullable(),
+        )?;
+        child_path.pop();
+        child_bounds.push((field, bounds));
     }
+
+    let struct_type = DataType::Struct(fields.clone());
+    let typed_null = ScalarValue::try_from(&struct_type).ok()?;
+
+    if child_bounds.iter().all(|(_, b)| b.all_null) {
+        return Some(FieldBounds {
+            min: typed_null.clone(),
+            max: typed_null,
+            all_null: true,
+            has_nulls: true,
+        });
+    }
+
+    let parent_has_nulls = if !nullable {
+        false
+    } else if child_bounds.iter().any(|(f, _)| !f.is_nullable()) {
+        child_bounds
+            .iter()
+            .any(|(f, b)| !f.is_nullable() && b.has_nulls)
+    } else {
+        child_bounds.iter().all(|(_, b)| b.has_nulls)
+    };
+
+    let max_arrays: Vec<_> = child_bounds
+        .iter()
+        .map(|(_, b)| b.max.to_array_of_size(1).ok())
+        .collect::<Option<Vec<_>>>()?;
+    let max_struct = ScalarValue::Struct(Arc::new(
+        StructArray::try_new(fields.clone(), max_arrays, None).ok()?,
+    ));
+
+    let min_struct = if parent_has_nulls {
+        typed_null
+    } else {
+        let min_arrays: Vec<_> = child_bounds
+            .iter()
+            .map(|(_, b)| b.min.to_array_of_size(1).ok())
+            .collect::<Option<Vec<_>>>()?;
+        let min_fields: Vec<Arc<Field>> = fields
+            .iter()
+            .zip(child_bounds.iter())
+            .map(|(f, (_, b))| {
+                if b.min.is_null() && !f.is_nullable() {
+                    Arc::new(f.as_ref().clone().with_nullable(true))
+                } else {
+                    Arc::clone(f)
+                }
+            })
+            .collect();
+        ScalarValue::Struct(Arc::new(
+            StructArray::try_new(min_fields.into(), min_arrays, None).ok()?,
+        ))
+    };
+
+    Some(FieldBounds {
+        min: min_struct,
+        max: max_struct,
+        all_null: false,
+        has_nulls: parent_has_nulls,
+    })
 }
 
 #[cfg(test)]

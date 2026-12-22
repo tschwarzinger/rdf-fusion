@@ -2,6 +2,10 @@ mod snapshot;
 mod update;
 mod validation;
 
+use crate::compaction::{
+    CompactionMode, SortedCompactionConfig, SortedTableCompactor,
+    extract_compaction_files, plan_compaction,
+};
 use crate::error::DeltaQuadsStorageError;
 use crate::log::DeltaQuadsStorageLogChangesetRef;
 use crate::quad_table::update::DeltaStorageQuadTableUpdater;
@@ -205,6 +209,59 @@ impl DeltaQuadsQuadTable {
             .await?;
 
         Ok(())
+    }
+
+    /// Returns `true` if this quad table has enough overlapping top-tier files to warrant a
+    /// major compaction.
+    pub async fn needs_major_compaction(&self) -> Result<bool, DeltaQuadsStorageError> {
+        let table = self.table.read().await.table.clone();
+        let config = self.compaction_config(&table)?;
+        let files = extract_compaction_files(&table, &config).await?;
+        let top_tier: Vec<_> = files
+            .into_iter()
+            .filter(|f| f.size >= config.target_file_size())
+            .collect();
+        let plan = plan_compaction(&top_tier, &config, CompactionMode::Major);
+        Ok(plan
+            .tasks()
+            .iter()
+            .any(|task| task.files().len() >= config.min_files_per_tier()))
+    }
+
+    /// Runs sorted compaction on this quad table in the given [`CompactionMode`] and refreshes
+    /// the in-memory table state if any files were replaced.
+    pub async fn compact(
+        &self,
+        state: &SessionState,
+        mode: CompactionMode,
+    ) -> Result<(), DeltaQuadsStorageError> {
+        let (table, log_version) = {
+            let guard = self.table.read().await;
+            (guard.table.clone(), guard.log_transaction_version)
+        };
+        let config = self.compaction_config(&table)?;
+        let compactor = SortedTableCompactor::new(state.clone(), config);
+        let result = Box::pin(compactor.compact(&table, mode)).await?;
+        if !result.plan.is_empty() {
+            info!(
+                "Compacted quad table {} ({:?}): replaced {} files with {} files.",
+                self.components.to_string(),
+                mode,
+                result.files_removed,
+                result.files_added,
+            );
+            self.update_table_state(state, result.table, log_version)
+                .await?;
+        }
+        Ok(())
+    }
+
+    fn compaction_config(
+        &self,
+        table: &DeltaTable,
+    ) -> Result<SortedCompactionConfig, DeltaQuadsStorageError> {
+        let sort_columns = self.components.inner().iter().map(|c| c.column_name());
+        SortedCompactionConfig::for_table(table, sort_columns)
     }
 
     /// Validates the quad_table by ensuring that the quad_table
