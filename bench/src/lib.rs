@@ -3,6 +3,7 @@
 use crate::benchmarks::bsbm::{
     BsbmBenchmark, BusinessIntelligenceUseCase, ExploreUseCase,
 };
+use crate::benchmarks::ontology::OntologyExplorationBenchmark;
 use crate::benchmarks::{Benchmark, BenchmarkName};
 use crate::environment::{BenchmarkContext, RdfFusionBenchContext};
 use clap::ValueEnum;
@@ -119,6 +120,9 @@ fn create_benchmark_instance(
             dataset_size,
             query_size,
         )?),
+        BenchmarkName::OntologyExploration => {
+            Box::new(OntologyExplorationBenchmark::new(context))
+        }
     };
     Ok(benchmark)
 }

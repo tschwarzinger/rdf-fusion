@@ -3,6 +3,7 @@ use std::path::Path;
 
 pub mod bsbm;
 mod name;
+pub mod ontology;
 
 use crate::environment::BenchmarkContext;
 use crate::report::BenchmarkReport;

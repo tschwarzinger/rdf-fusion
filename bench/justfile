@@ -1,10 +1,10 @@
 set shell := ["bash", "-c"]
 set unstable := true
 
-prepare-benches-tests: (prepare-bsbm "1000")
+prepare-benches-tests: (prepare-bsbm "1000") prepare-go
     @echo "BSBM use cases share the data"
 
-prepare-benches: (prepare-bsbm "1000") (prepare-bsbm "10000") (prepare-dblp "100k") (prepare-dblp "1m")
+prepare-benches: (prepare-bsbm "1000") (prepare-bsbm "10000") (prepare-dblp "100k") (prepare-dblp "1m") prepare-go
     @echo "BSBM use cases share the data"
 
 # Prepares the BSBM Explore benchmarks
@@ -48,6 +48,67 @@ prepare-bsbm num_products:
     fi
 
     echo "Benchmarks prepared."
+
+# The release of the Gene Ontology that is used by the ontology exploration benchmark.
+go_release := "2026-08-05"
+
+# Prepares the Gene Ontology (as N-Triples) for the ontology exploration benchmark.
+prepare-go:
+    #!/usr/bin/env bash
+    set -e
+
+    DATA_DIR="data/go"
+    rm -rf "$DATA_DIR"
+    mkdir -p "$DATA_DIR"
+
+    echo "Downloading the Gene Ontology (release {{ go_release }}) ..."
+    curl -fsSL "https://rdf-fusion-public.b-cdn.net/rdf-fusion-public/ci/go-{{ go_release }}.zip" -o "$DATA_DIR/go.zip"
+    unzip -q -o "$DATA_DIR/go.zip" -d "$DATA_DIR"
+    rm "$DATA_DIR/go.zip"
+    echo "Prepared $DATA_DIR/go.nt."
+
+# Generates `go-<release>.zip` (containing `go.nt`) for the CDN from a release of the Gene
+# Ontology. The ontology is converted from RDF/XML to N-Triples, as N-Triples can be parsed in
+# parallel.
+generate-go-dataset output_dir release=go_release:
+    #!/usr/bin/env bash
+    set -eo pipefail
+
+    WORK_DIR="$(mktemp -d)"
+    trap 'rm -rf "$WORK_DIR"' EXIT
+
+    url="https://release.geneontology.org/{{ release }}/ontology/go.owl"
+    echo "Downloading $url ..."
+    curl -fSL "$url" -o "$WORK_DIR/go.rdf"
+
+    echo "Converting to N-Triples ..."
+    cargo run --profile release-nonlto -p rdf-fusion-cli -- \
+        --storage-type parquet \
+        --location "file://$WORK_DIR/go.parquet" \
+        load "$WORK_DIR/go.rdf"
+    cargo run --profile release-nonlto -p rdf-fusion-cli -- \
+        --storage-type parquet \
+        --location "file://$WORK_DIR/go.parquet" \
+        dump "file://$WORK_DIR/go.nt"
+
+    # The Gene Ontology is licensed under CC BY 4.0, which requires attribution, a link to the
+    # license, and an indication of the changes.
+    cat > "$WORK_DIR/README.txt" <<EOF
+    go.nt contains release {{ release }} of the Gene Ontology (GO) by the Gene Ontology Consortium
+    (https://geneontology.org/).
+
+    Source: $url
+    License: Creative Commons Attribution 4.0 International (CC BY 4.0),
+    https://creativecommons.org/licenses/by/4.0/
+
+    Changes: The ontology has been converted from RDF/XML to N-Triples. The content has not been
+    modified otherwise.
+    EOF
+
+    mkdir -p "{{ output_dir }}"
+    output="$(realpath "{{ output_dir }}")/go-{{ release }}.zip"
+    (cd "$WORK_DIR" && zip -q -9 "$output" go.nt README.txt)
+    echo "Generated $output with $(wc -l < "$WORK_DIR/go.nt") triples."
 
 # Prepares a prefix of the dblp RDF dump with `size` triples (e.g., 100k, 1m, 10m, 100m).
 #

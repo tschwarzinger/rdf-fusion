@@ -22,6 +22,8 @@ pub enum BenchmarkName {
         #[arg(short, long)]
         max_query_count: Option<u64>,
     },
+    /// Represents the ontology exploration benchmark on the Gene Ontology.
+    OntologyExploration,
 }
 
 impl BenchmarkName {
@@ -32,6 +34,7 @@ impl BenchmarkName {
             | BenchmarkName::BsbmBusinessIntelligence { num_products, .. } => {
                 format!("bsbm-{num_products}")
             }
+            BenchmarkName::OntologyExploration => "go".to_owned(),
         }
     }
 
@@ -56,6 +59,7 @@ impl BenchmarkName {
                 }
                 None => format!("bsbm-bi-{dataset_size}"),
             },
+            BenchmarkName::OntologyExploration => "ontology-exploration".to_owned(),
         }
     }
 }
@@ -85,6 +89,9 @@ impl Display for BenchmarkName {
                     write!(f, "BSBM Business Intelligence: dataset_size={dataset_size}")
                 }
             },
+            BenchmarkName::OntologyExploration => {
+                write!(f, "Ontology Exploration: Gene Ontology")
+            }
         }
     }
 }

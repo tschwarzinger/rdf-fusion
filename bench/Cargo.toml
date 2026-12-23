@@ -86,3 +86,7 @@ harness = false
 [[bench]]
 name = "engine_overhead"
 harness = false
+
+[[bench]]
+name = "ontology_exploration"
+harness = false

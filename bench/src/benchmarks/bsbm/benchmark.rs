@@ -1,25 +1,17 @@
-use crate::BenchQuadStorageTypeArg;
 use crate::benchmarks::bsbm::operation::list_operations;
-use crate::benchmarks::bsbm::report::{BsbmReport, ExploreReportBuilder, QueryDetails};
 
 use crate::benchmarks::bsbm::use_case::{BsbmQuerySelection, BsbmUseCase};
 use crate::benchmarks::bsbm::{BusinessIntelligenceUseCase, ExploreUseCase, NumProducts};
 use crate::benchmarks::{Benchmark, BenchmarkName};
 use crate::environment::BenchmarkContext;
-use crate::operation::SparqlOperation;
+use crate::operation::{SparqlOperation, execute_operations};
 use crate::report::BenchmarkReport;
 use crate::requirement::BenchRequirement;
-use crate::utils::print_store_stats;
 use anyhow::Context;
 use async_trait::async_trait;
-use datafusion::common::runtime::SpawnedTask;
-use futures::StreamExt;
-use rdf_fusion::common::RdfFormat;
-use rdf_fusion::storage::rdf_files::{RdfFileScanOptions, RdfFileSourceConfig};
 use rdf_fusion::store::Store;
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
-use url::Url;
 
 /// Holds file paths for the files required for executing a BSBM run.
 #[derive(Clone)]
@@ -172,14 +164,8 @@ impl<TUseCase: BsbmUseCase + 'static> Benchmark for BsbmBenchmark<TUseCase> {
         ctx: &BenchmarkContext<'_>,
         print_info: bool,
     ) -> anyhow::Result<Store> {
-        match &ctx.parent().options().storage_type {
-            BenchQuadStorageTypeArg::DeltaQuads => {
-                self.prepare_delta_store(ctx, print_info).await
-            }
-            BenchQuadStorageTypeArg::Parquet => {
-                self.prepare_parquet_store(ctx, print_info).await
-            }
-        }
+        ctx.prepare_store_from_ntriples(&self.paths.dataset, print_info)
+            .await
     }
 
     async fn execute(
@@ -188,127 +174,8 @@ impl<TUseCase: BsbmUseCase + 'static> Benchmark for BsbmBenchmark<TUseCase> {
     ) -> anyhow::Result<Box<dyn BenchmarkReport>> {
         let operations = self.list_operations(bench_context)?;
         let memory_store = self.prepare_store(bench_context, true).await?;
-        let report = execute_benchmark(bench_context, operations, &memory_store).await?;
+        let report = execute_operations(bench_context, operations, &memory_store).await?;
 
         Ok(Box::new(report))
     }
-}
-
-impl<TUseCase: BsbmUseCase> BsbmBenchmark<TUseCase> {
-    async fn prepare_parquet_store(
-        &self,
-        ctx: &BenchmarkContext<'_>,
-        print_info: bool,
-    ) -> anyhow::Result<Store> {
-        if print_info {
-            println!("Generating Parquet dataset ...");
-        }
-        let url = ctx.resolve_path_to_url(&self.paths.dataset)?;
-
-        let source = RdfFileSourceConfig {
-            url: Url::parse(&url)?,
-            format: RdfFormat::NTriples,
-        };
-
-        ctx.dump_to_parquet(vec![(rdf_fusion::common::GraphName::DefaultGraph, source)])
-            .await?;
-
-        if print_info {
-            println!("Parquet dataset generated.");
-        }
-        Ok(ctx.create_store().await)
-    }
-
-    async fn prepare_delta_store(
-        &self,
-        ctx: &BenchmarkContext<'_>,
-        print_info: bool,
-    ) -> anyhow::Result<Store> {
-        let start = datafusion::common::instant::Instant::now();
-        if print_info {
-            println!("Creating store and loading data ...");
-        }
-
-        let data = tokio::fs::File::open(&self.paths.dataset).await?;
-
-        let memory_store: Store = ctx.create_store().await;
-        memory_store
-            .load_from_reader(data, RdfFileScanOptions::with_format(RdfFormat::NTriples))
-            .await?;
-        let duration = start.elapsed();
-
-        if print_info {
-            println!(
-                "Store created and data loaded. Took {} ms.",
-                duration.as_millis()
-            );
-        }
-
-        let start = datafusion::common::instant::Instant::now();
-        memory_store.optimize().await?;
-
-        if print_info {
-            let duration = start.elapsed();
-            println!("Store optimized. Took {} ms.", duration.as_millis());
-            print_store_stats(&memory_store).await?;
-        }
-
-        Ok(memory_store)
-    }
-}
-
-async fn execute_benchmark(
-    context: &BenchmarkContext<'_>,
-    operations: Vec<SparqlOperation>,
-    memory_store: &Store,
-) -> anyhow::Result<BsbmReport> {
-    println!("Evaluating queries ...");
-
-    let mut recorder = crate::utils::cache::CacheMetricsRecorder::new(context)?;
-
-    let mut report = ExploreReportBuilder::new();
-    let len = operations.len();
-    let max_parallel_tasks = context.parent().options().max_parallel_tasks;
-
-    let mut stream = futures::stream::iter(operations.into_iter().enumerate())
-        .map(|(idx, operation)| {
-            let store = memory_store.clone();
-            SpawnedTask::spawn(async move {
-                let (run, explanation, num_results) = operation.run(&store).await?;
-                Ok::<_, anyhow::Error>((idx, operation, run, explanation, num_results))
-            })
-        })
-        .buffer_unordered(max_parallel_tasks);
-
-    while let Some(result) = stream.next().await {
-        let result = result.context("Failed to join query task")??;
-        let (idx, operation, run, explanation, num_results) = result;
-
-        if idx % 25 == 0 {
-            println!("Progress: {idx}/{len}");
-        }
-
-        report.add_run(operation.name().to_string(), run.clone());
-        if context.parent().options().verbose_results {
-            let details = QueryDetails {
-                query: operation.text().to_string(),
-                query_type: operation.name().to_string(),
-                total_time: run.duration,
-                explanation,
-                num_results,
-            };
-            report.add_explanation(details);
-        }
-
-        recorder.record_run(context, operation.name())?;
-    }
-
-    let report = report.build();
-
-    recorder.write_summary(context)?;
-
-    println!("Progress: {len}/{len}");
-    println!("All queries evaluated.");
-
-    Ok(report)
 }

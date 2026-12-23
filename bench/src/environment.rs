@@ -1,5 +1,6 @@
 use crate::benchmarks::BenchmarkName;
 use crate::requirement::BenchRequirement;
+use crate::utils::print_store_stats;
 use crate::{BenchQuadStorageTypeArg, BenchmarkingConfig, QuadStorageLocationArg};
 use datafusion::execution::SessionStateBuilder;
 use datafusion::execution::object_store::ObjectStoreUrl;
@@ -8,7 +9,7 @@ use datafusion::object_store::memory::InMemory;
 use datafusion::prelude::SessionConfig;
 use deltalake::logstore::{IORuntime, StorageConfig, logstore_with};
 use rdf_fusion::common::config::{RdfFusionOptions, RdfFusionSessionConfigExt};
-use rdf_fusion::common::{GraphName, RdfInput};
+use rdf_fusion::common::{GraphName, RdfFormat, RdfInput};
 use rdf_fusion::encoding::QuadStorageEncodingName;
 use rdf_fusion::execution::{
     RdfFusionContextBuilder, default_runtime_env_builder,
@@ -17,7 +18,7 @@ use rdf_fusion::execution::{
 use rdf_fusion::storage::delta::{DeltaQuadsStorageBuilder, LoadMode};
 use rdf_fusion::storage::parquet::ParquetQuadStorage;
 use rdf_fusion::storage::parquet::RdfParquetLoader;
-use rdf_fusion::storage::rdf_files::RdfFileSourceConfig;
+use rdf_fusion::storage::rdf_files::{RdfFileScanOptions, RdfFileSourceConfig};
 use rdf_fusion::store::Store;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -436,6 +437,86 @@ impl<'ctx> BenchmarkContext<'ctx> {
             .build()
             .expect("Failed to create RdfFusionContext");
         Store::new(context)
+    }
+
+    /// Creates a [`Store`] that contains the triples of the N-Triples file at `path`.
+    ///
+    /// For Delta Quads, the triples are loaded into a fresh store that is then optimized. For
+    /// Parquet, the triples are dumped to a Parquet dataset that backs the store.
+    pub async fn prepare_store_from_ntriples(
+        &self,
+        path: &Path,
+        print_info: bool,
+    ) -> anyhow::Result<Store> {
+        match self.context.config.storage_type {
+            BenchQuadStorageTypeArg::DeltaQuads => {
+                self.prepare_delta_store(path, print_info).await
+            }
+            BenchQuadStorageTypeArg::Parquet => {
+                self.prepare_parquet_store(path, print_info).await
+            }
+        }
+    }
+
+    async fn prepare_parquet_store(
+        &self,
+        path: &Path,
+        print_info: bool,
+    ) -> anyhow::Result<Store> {
+        if print_info {
+            println!("Generating Parquet dataset ...");
+        }
+        let url = self.resolve_path_to_url(path)?;
+
+        let source = RdfFileSourceConfig {
+            url: Url::parse(&url)?,
+            format: RdfFormat::NTriples,
+        };
+
+        self.dump_to_parquet(vec![(GraphName::DefaultGraph, source)])
+            .await?;
+
+        if print_info {
+            println!("Parquet dataset generated.");
+        }
+        Ok(self.create_store().await)
+    }
+
+    async fn prepare_delta_store(
+        &self,
+        path: &Path,
+        print_info: bool,
+    ) -> anyhow::Result<Store> {
+        let start = datafusion::common::instant::Instant::now();
+        if print_info {
+            println!("Creating store and loading data ...");
+        }
+
+        let data = tokio::fs::File::open(path).await?;
+
+        let store: Store = self.create_store().await;
+        store
+            .load_from_reader(data, RdfFileScanOptions::with_format(RdfFormat::NTriples))
+            .await?;
+        let duration = start.elapsed();
+
+        if print_info {
+            println!(
+                "Store created and data loaded. Took {} ms.",
+                duration.as_millis()
+            );
+        }
+
+        let start = datafusion::common::instant::Instant::now();
+        store.optimize().await?;
+
+        if print_info {
+            let duration = start.elapsed();
+            println!("Store optimized. Took {} ms.", duration.as_millis());
+            print_store_stats(&store).await?;
+        }
+
+        Ok(store)
     }
 
     /// Prepares the directory where the database is stored.

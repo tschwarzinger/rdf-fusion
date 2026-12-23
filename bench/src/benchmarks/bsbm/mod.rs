@@ -5,7 +5,6 @@ mod benchmark;
 mod business_intelligence;
 mod explore;
 mod operation;
-mod report;
 mod use_case;
 pub use benchmark::BsbmBenchmark;
 pub use business_intelligence::*;
