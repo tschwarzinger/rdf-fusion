@@ -1,6 +1,6 @@
-use datafusion::arrow::compute::interleave;
+use datafusion::arrow::array::{UInt32Array, make_comparator};
+use datafusion::arrow::compute::{SortOptions, partition, take_record_batch};
 use datafusion::arrow::record_batch::RecordBatch;
-use datafusion::arrow::row::{RowConverter, SortField};
 use datafusion::common::tree_node::TreeNodeRecursion;
 use datafusion::error::Result;
 use datafusion::execution::TaskContext;
@@ -14,6 +14,7 @@ use datafusion::physical_plan::{
 };
 use futures::{Stream, StreamExt};
 use itertools::Itertools;
+use std::cmp::Ordering;
 use std::fmt::Debug;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -121,20 +122,9 @@ impl ExecutionPlan for SortedDistinctExec {
         partition: usize,
         context: Arc<TaskContext>,
     ) -> Result<SendableRecordBatchStream> {
-        let input_stream = self.input.execute(partition, context)?;
-        let schema = input_stream.schema();
-
-        let sort_fields = schema
-            .fields()
-            .iter()
-            .map(|f| SortField::new(f.data_type().clone()))
-            .collect::<Vec<_>>();
-
-        let converter = RowConverter::new(sort_fields)?;
-
+        let input = self.input.execute(partition, context)?;
         Ok(Box::pin(SortedDistinctStream {
-            input: input_stream,
-            converter,
+            input,
             last_row: None,
         }))
     }
@@ -144,10 +134,63 @@ impl ExecutionPlan for SortedDistinctExec {
     }
 }
 
+/// Removes consecutive duplicate rows from a sorted stream.
+///
+/// Within a batch, the groups of equal consecutive rows are found with the [`partition`] kernel,
+/// which compares the columns directly (vectorized for flat types) instead of converting the rows
+/// into the row format. Across batches, the first row of a batch is compared with the last row of
+/// the previous batch.
 struct SortedDistinctStream {
     input: SendableRecordBatchStream,
-    converter: RowConverter,
-    last_row: Option<Vec<u8>>,
+    /// A copy of the last row of the previous non-empty batch.
+    last_row: Option<RecordBatch>,
+}
+
+impl SortedDistinctStream {
+    fn remove_duplicates(&mut self, batch: RecordBatch) -> Result<RecordBatch> {
+        let num_rows = batch.num_rows();
+        if num_rows == 0 {
+            return Ok(batch);
+        }
+
+        let first_is_duplicate = match &self.last_row {
+            Some(last_row) => is_same_row(last_row, &batch)?,
+            None => false,
+        };
+        // Copy the last row such that we do not retain the buffers of the entire batch.
+        let last_index = u32::try_from(num_rows - 1).expect("Batch size fits into u32");
+        self.last_row = Some(take_record_batch(
+            &batch,
+            &UInt32Array::from(vec![last_index]),
+        )?);
+
+        let partitions = partition(batch.columns())?;
+        let skip = usize::from(first_is_duplicate);
+
+        // Fast path: no duplicates within the batch.
+        if partitions.len() == num_rows {
+            return Ok(batch.slice(skip, num_rows - skip));
+        }
+
+        let indices = partitions
+            .ranges()
+            .into_iter()
+            .skip(skip)
+            .map(|range| u32::try_from(range.start).expect("Batch size fits into u32"))
+            .collect::<UInt32Array>();
+        Ok(take_record_batch(&batch, &indices)?)
+    }
+}
+
+/// Returns whether the single row in `last_row` is equal to the first row of `batch`.
+fn is_same_row(last_row: &RecordBatch, batch: &RecordBatch) -> Result<bool> {
+    for (last, current) in last_row.columns().iter().zip(batch.columns()) {
+        let comparator = make_comparator(last, current, SortOptions::default())?;
+        if comparator(0, 0) != Ordering::Equal {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 impl Stream for SortedDistinctStream {
@@ -157,85 +200,11 @@ impl Stream for SortedDistinctStream {
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Self::Item>> {
-        match futures::ready!(self.input.poll_next_unpin(cx)) {
-            Some(Ok(batch)) => {
-                if batch.num_rows() == 0 {
-                    return Poll::Ready(Some(Ok(batch)));
-                }
-
-                let rows = match self.converter.convert_columns(batch.columns()) {
-                    Ok(r) => r,
-                    Err(e) => return Poll::Ready(Some(Err(e.into()))),
-                };
-
-                let mut has_duplicates = false;
-
-                // Check against last row from previous batch
-                let mut start_idx = 0;
-                if let Some(ref last) = self.last_row
-                    && last.as_slice() == rows.row(0).as_ref()
-                {
-                    has_duplicates = true;
-                    start_idx = 1;
-                }
-
-                // Check for duplicates within the current batch
-                if !has_duplicates {
-                    for i in 1..batch.num_rows() {
-                        if rows.row(i) == rows.row(i - 1) {
-                            has_duplicates = true;
-                            break;
-                        }
-                    }
-                }
-
-                self.last_row = Some(rows.row(batch.num_rows() - 1).as_ref().to_vec());
-
-                if !has_duplicates {
-                    // Fast path
-                    return Poll::Ready(Some(Ok(batch)));
-                }
-
-                // Slow path: collect quad_tables of unique rows
-                let mut unique_indices = Vec::with_capacity(batch.num_rows());
-                if start_idx == 0 {
-                    unique_indices.push((0, 0));
-                }
-                for i in 1..batch.num_rows() {
-                    if rows.row(i) != rows.row(i - 1) {
-                        unique_indices.push((0, i));
-                    }
-                }
-
-                if unique_indices.is_empty() {
-                    // All rows were duplicates of the last row from the previous batch
-                    return Poll::Ready(Some(Ok(RecordBatch::new_empty(batch.schema()))));
-                }
-
-                if start_idx == 1 && unique_indices.len() == batch.num_rows() - 1 {
-                    // Fast path 2: only the first row was a duplicate, rest are unique
-                    return Poll::Ready(Some(Ok(batch.slice(1, batch.num_rows() - 1))));
-                }
-
-                let new_columns = batch
-                    .columns()
-                    .iter()
-                    .map(|col| {
-                        interleave(&[col.as_ref()], &unique_indices).map_err(Into::into)
-                    })
-                    .collect::<Result<Vec<_>>>();
-
-                match new_columns {
-                    Ok(cols) => {
-                        let new_batch =
-                            RecordBatch::try_new(Arc::clone(&batch.schema()), cols)?;
-                        Poll::Ready(Some(Ok(new_batch)))
-                    }
-                    Err(e) => Poll::Ready(Some(Err(e))),
-                }
-            }
-            other => Poll::Ready(other),
-        }
+        let result = match futures::ready!(self.input.poll_next_unpin(cx)) {
+            Some(Ok(batch)) => Some(self.remove_duplicates(batch)),
+            other => other,
+        };
+        Poll::Ready(result)
     }
 }
 
@@ -248,9 +217,12 @@ impl RecordBatchStream for SortedDistinctStream {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use datafusion::arrow::array::Int32Array;
+    use datafusion::arrow::array::{Array, ArrayRef, Int32Array, StringArray};
+    use datafusion::arrow::compute::concat_batches;
     use datafusion::arrow::datatypes::{DataType, Field, Schema};
     use datafusion::physical_plan::stream::RecordBatchStreamAdapter;
+    use rdf_fusion_encoding::EncodingArray;
+    use rdf_fusion_encoding::plain_term::PlainTermArrayElementBuilder;
 
     fn create_batch(values: Vec<i32>) -> RecordBatch {
         let schema = Arc::new(Schema::new(vec![Field::new("a", DataType::Int32, false)]));
@@ -258,21 +230,12 @@ mod tests {
     }
 
     async fn run_distinct(batches: Vec<RecordBatch>) -> Result<Vec<RecordBatch>> {
-        let schema = if let Some(batch) = batches.first() {
-            batch.schema()
-        } else {
-            Arc::new(Schema::new(vec![Field::new("a", DataType::Int32, false)]))
-        };
-
-        let sort_fields = vec![SortField::new(DataType::Int32)];
-        let converter = RowConverter::new(sort_fields).unwrap();
-
+        let schema = batches[0].schema();
         let stream = futures::stream::iter(batches.into_iter().map(Ok));
         let input = Box::pin(RecordBatchStreamAdapter::new(schema, stream));
 
         let mut distinct_stream = SortedDistinctStream {
             input,
-            converter,
             last_row: None,
         };
 
@@ -283,50 +246,127 @@ mod tests {
         Ok(results)
     }
 
+    async fn run_distinct_i32(batches: Vec<Vec<i32>>) -> Result<Vec<i32>> {
+        let batches = batches.into_iter().map(create_batch).collect();
+        let results = run_distinct(batches).await?;
+        Ok(results
+            .iter()
+            .flat_map(|batch| {
+                batch
+                    .column(0)
+                    .as_any()
+                    .downcast_ref::<Int32Array>()
+                    .unwrap()
+                    .values()
+                    .to_vec()
+            })
+            .collect())
+    }
+
     #[tokio::test]
     async fn test_only_unique_values() -> Result<()> {
-        let batch = create_batch(vec![1, 2, 3]);
-        let results = run_distinct(vec![batch]).await?;
-        assert_eq!(results.len(), 1);
-        let arr = results[0]
-            .column(0)
-            .as_any()
-            .downcast_ref::<Int32Array>()
-            .unwrap();
-        assert_eq!(arr.values(), &[1, 2, 3]);
+        assert_eq!(run_distinct_i32(vec![vec![1, 2, 3]]).await?, vec![1, 2, 3]);
         Ok(())
     }
 
     #[tokio::test]
     async fn test_duplicates_within_batch() -> Result<()> {
-        let batch = create_batch(vec![1, 1, 2, 3, 3]);
-        let results = run_distinct(vec![batch]).await?;
-        assert_eq!(results.len(), 1);
-        let arr = results[0]
-            .column(0)
-            .as_any()
-            .downcast_ref::<Int32Array>()
-            .unwrap();
-        assert_eq!(arr.values(), &[1, 2, 3]);
+        assert_eq!(
+            run_distinct_i32(vec![vec![1, 1, 2, 3, 3]]).await?,
+            vec![1, 2, 3]
+        );
         Ok(())
     }
 
     #[tokio::test]
     async fn test_duplicates_across_batch() -> Result<()> {
-        let batch1 = create_batch(vec![1, 1, 2]);
-        let batch2 = create_batch(vec![2, 3, 3]);
-        let results = run_distinct(vec![batch1, batch2]).await?;
+        assert_eq!(
+            run_distinct_i32(vec![vec![1, 1, 2], vec![2, 3, 3]]).await?,
+            vec![1, 2, 3]
+        );
+        Ok(())
+    }
 
-        let mut all_values = Vec::new();
-        for batch in results {
-            let arr = batch
-                .column(0)
-                .as_any()
-                .downcast_ref::<Int32Array>()
-                .unwrap();
-            all_values.extend_from_slice(arr.values());
-        }
-        assert_eq!(all_values, vec![1, 2, 3]);
+    #[tokio::test]
+    async fn test_only_first_row_is_duplicate() -> Result<()> {
+        assert_eq!(
+            run_distinct_i32(vec![vec![1, 2], vec![2, 3, 4]]).await?,
+            vec![1, 2, 3, 4]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_batch_only_contains_duplicates_of_previous_batch() -> Result<()> {
+        assert_eq!(
+            run_distinct_i32(vec![vec![1, 1], vec![1, 1], vec![1], vec![2]]).await?,
+            vec![1, 2]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_empty_batches_are_skipped_for_comparison() -> Result<()> {
+        assert_eq!(
+            run_distinct_i32(vec![vec![], vec![1, 2], vec![], vec![2, 3], vec![]])
+                .await?,
+            vec![1, 2, 3]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_multiple_columns_with_nulls() -> Result<()> {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("a", DataType::Int32, true),
+            Field::new("b", DataType::Utf8, false),
+        ]));
+        let create = |a: Vec<Option<i32>>, b: Vec<&str>| {
+            RecordBatch::try_new(
+                Arc::clone(&schema),
+                vec![
+                    Arc::new(Int32Array::from(a)) as ArrayRef,
+                    Arc::new(StringArray::from(b)) as ArrayRef,
+                ],
+            )
+            .unwrap()
+        };
+        let batches = vec![
+            create(vec![None, None, None], vec!["x", "x", "y"]),
+            create(vec![None, Some(1), Some(1)], vec!["y", "y", "z"]),
+        ];
+
+        let results = run_distinct(batches).await?;
+        let result = concat_batches(&schema, &results)?;
+
+        let expected =
+            create(vec![None, None, Some(1), Some(1)], vec!["x", "y", "y", "z"]);
+        assert_eq!(result, expected);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_plain_term_struct_column() -> Result<()> {
+        let create = |values: Vec<&str>| {
+            let mut builder = PlainTermArrayElementBuilder::with_capacity(values.len());
+            for value in values {
+                builder.append_raw(1, value, None, None);
+            }
+            let array = builder.finish().into_array_ref();
+            let schema = Arc::new(Schema::new(vec![Field::new(
+                "a",
+                array.data_type().clone(),
+                false,
+            )]));
+            RecordBatch::try_new(schema, vec![array]).unwrap()
+        };
+
+        let batches = vec![create(vec!["a", "a", "b"]), create(vec!["b", "c"])];
+        let schema = batches[0].schema();
+        let results = run_distinct(batches).await?;
+        let result = concat_batches(&schema, &results)?;
+
+        assert_eq!(result, create(vec!["a", "b", "c"]));
         Ok(())
     }
 }

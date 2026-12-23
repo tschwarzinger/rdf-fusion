@@ -1,44 +1,52 @@
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use datafusion::arrow::array::{ArrayRef, Int64Array};
+use datafusion::arrow::compute::SortOptions;
 use datafusion::arrow::datatypes::{DataType, Field, Schema};
 use datafusion::arrow::record_batch::RecordBatch;
-use datafusion::datasource::TableProvider;
-use datafusion::datasource::memory::MemTable;
-use datafusion::execution::context::SessionContext;
-use datafusion::physical_expr::{LexRequirement, PhysicalSortRequirement};
+use datafusion::datasource::memory::MemorySourceConfig;
+use datafusion::datasource::source::DataSourceExec;
+use datafusion::execution::TaskContext;
+use datafusion::physical_expr::LexRequirement;
+use datafusion::physical_expr::expressions::col;
+use datafusion::physical_expr::{LexOrdering, PhysicalSortExpr};
 use datafusion::physical_plan::ExecutionPlan;
 use futures::StreamExt;
 use rdf_fusion_encoding::EncodingArray;
 use rdf_fusion_encoding::plain_term::PlainTermArrayElementBuilder;
 use rdf_fusion_physical::distinct::SortedDistinctExec;
 use std::sync::Arc;
-use tokio::runtime::Runtime;
 
-async fn run_distinct(batch: RecordBatch) {
+/// Creates the plan that removes duplicates from the (sorted) `batch`.
+fn create_distinct_plan(batch: RecordBatch) -> Arc<dyn ExecutionPlan> {
     let schema = batch.schema();
-    let ctx = SessionContext::new();
+    let ordering = LexOrdering::new(vec![PhysicalSortExpr {
+        expr: col("val", &schema).unwrap(),
+        options: SortOptions::default(),
+    }])
+    .unwrap();
+    let source = MemorySourceConfig::try_new(&[vec![batch]], schema, None)
+        .unwrap()
+        .try_with_sort_information(vec![ordering.clone()])
+        .unwrap();
+    let input: Arc<dyn ExecutionPlan> = DataSourceExec::from_data_source(source);
 
-    let table = MemTable::try_new(Arc::clone(&schema), vec![vec![batch]]).unwrap();
-    let memory_exec = table.scan(&ctx.state(), None, &[], None).await.unwrap();
+    Arc::new(SortedDistinctExec::new(
+        input,
+        LexRequirement::from(ordering),
+    ))
+}
 
-    let distinct_exec = SortedDistinctExec::new(
-        memory_exec,
-        LexRequirement::new(vec![PhysicalSortRequirement {
-            expr: datafusion::physical_expr::expressions::col("val", &schema).unwrap(),
-            options: None,
-        }])
-        .unwrap(),
-    );
-
-    let mut stream = distinct_exec.execute(0, ctx.task_ctx()).unwrap();
-
+async fn run_distinct(plan: Arc<dyn ExecutionPlan>) {
+    let mut stream = plan.execute(0, Arc::new(TaskContext::default())).unwrap();
     while let Some(result) = stream.next().await {
         let _ = result.unwrap();
     }
 }
 
 fn bench_distinct(c: &mut Criterion) {
-    let rt = Runtime::new().unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
     let mut group = c.benchmark_group("SortedDistinctStream_10k");
 
     let sizes = [0, 50, 100]; // Duplicates percentage
@@ -49,7 +57,8 @@ fn bench_distinct(c: &mut Criterion) {
             &dups,
             |b, &dups| {
                 let batch = generate_object_id_batch(10_000, dups);
-                b.to_async(&rt).iter(|| run_distinct(batch.clone()));
+                let plan = create_distinct_plan(batch);
+                b.to_async(&rt).iter(|| run_distinct(Arc::clone(&plan)));
             },
         );
 
@@ -58,7 +67,8 @@ fn bench_distinct(c: &mut Criterion) {
             &dups,
             |b, &dups| {
                 let batch = generate_string_batch(10_000, dups);
-                b.to_async(&rt).iter(|| run_distinct(batch.clone()));
+                let plan = create_distinct_plan(batch);
+                b.to_async(&rt).iter(|| run_distinct(Arc::clone(&plan)));
             },
         );
 
@@ -67,7 +77,8 @@ fn bench_distinct(c: &mut Criterion) {
             &dups,
             |b, &dups| {
                 let batch = generate_plain_term_batch(10_000, dups);
-                b.to_async(&rt).iter(|| run_distinct(batch.clone()));
+                let plan = create_distinct_plan(batch);
+                b.to_async(&rt).iter(|| run_distinct(Arc::clone(&plan)));
             },
         );
     }
@@ -96,7 +107,7 @@ fn generate_string_batch(num_rows: usize, dups_percent: u8) -> RecordBatch {
     let mut current_id = 0;
 
     for _ in 0..num_rows {
-        builder.append_value(format!("string_value_{current_id}"));
+        builder.append_value(format!("string_value_{current_id:08}"));
         if rand::random::<u8>() % 100 >= dups_percent {
             current_id += 1;
         }
@@ -112,7 +123,7 @@ fn generate_plain_term_batch(num_rows: usize, dups_percent: u8) -> RecordBatch {
     let mut current_id = 0;
 
     for _ in 0..num_rows {
-        builder.append_raw(1, &format!("value_{current_id}"), None, None);
+        builder.append_raw(1, &format!("value_{current_id:08}"), None, None);
         if rand::random::<u8>() % 100 >= dups_percent {
             current_id += 1;
         }
