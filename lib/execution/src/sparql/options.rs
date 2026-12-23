@@ -10,7 +10,8 @@ pub use rdf_fusion_common::config::OptimizationLevel;
 /// left untouched.
 #[derive(Clone, Debug, Default)]
 pub struct DatasetOptions {
-    /// Use the union of all graphs in the store as the default graph.
+    /// Use the union of all graphs in the store as the default graph, unless the query specifies a
+    /// dataset itself (e.g., with `FROM`). Takes precedence over [`Self::default_graphs`].
     pub default_graph_as_union: bool,
     /// The graphs to use as the default graph.
     pub default_graphs: Option<Vec<NamedNode>>,
@@ -21,15 +22,18 @@ pub struct DatasetOptions {
 impl DatasetOptions {
     /// Creates a new [`QueryDataset`] based on these options.
     pub fn as_query_dataset(&self) -> QueryDataset {
-        // TODO: default_graph_as_union
-        QueryDataset::new(
-            self.default_graphs
-                .as_ref()
-                .map(|gs| gs.iter().map(|g| g.clone().into()).collect()),
-            self.named_graphs
-                .as_ref()
-                .map(|gs| gs.iter().map(|g| g.clone().into()).collect()),
-        )
+        let mut dataset = QueryDataset::default();
+        if self.default_graph_as_union {
+            dataset.set_default_graph_as_union();
+        } else if let Some(graphs) = &self.default_graphs {
+            dataset.set_default_graph(graphs.iter().cloned().map(Into::into).collect());
+        }
+        if let Some(graphs) = &self.named_graphs {
+            dataset.set_available_named_graphs(
+                graphs.iter().cloned().map(Into::into).collect(),
+            );
+        }
+        dataset
     }
 }
 

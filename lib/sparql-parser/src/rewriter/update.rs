@@ -443,14 +443,14 @@ impl UpdateOperationRewriter {
             self.rewriter_context.dataset().clone()
         } else {
             let default = if default.is_empty() {
-                None
+                vec![GraphName::DefaultGraph]
             } else {
-                Some(default)
+                default
             };
             // `USING` restricts the named graphs available to `GRAPH` patterns, while `WITH`
             // does not (a `GRAPH` clause overrides a `WITH` clause).
             let named = if has_using { Some(named) } else { None };
-            rdf_fusion_common::sparql::QueryDataset::new(default, named)
+            rdf_fusion_common::sparql::QueryDataset::new(Some(default), named)
         };
 
         let op_context = self

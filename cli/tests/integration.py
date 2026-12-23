@@ -109,14 +109,14 @@ class Storage:
 class Server:
     """A running `rdf-fusion serve` process."""
 
-    def __init__(self, storage: Storage):
+    def __init__(self, storage: Storage, *args: str):
         self.port = free_port()
         self.base_url = f"http://127.0.0.1:{self.port}"
         self.query_url = f"{self.base_url}/repositories/default/query"
         self.data_url = f"{self.base_url}/repositories/default/data"
         self.log_file = tempfile.NamedTemporaryFile(prefix="rdf-fusion-serve-", suffix=".log")
         self.process = subprocess.Popen(
-            [str(BIN), *storage.args("serve", "--bind", f"127.0.0.1:{self.port}")],
+            [str(BIN), *storage.args("serve", "--bind", f"127.0.0.1:{self.port}", *args)],
             stdin=subprocess.DEVNULL,
             stdout=self.log_file,
             stderr=subprocess.STDOUT,
@@ -292,6 +292,18 @@ class ServeTests(TempDirTestCase):
             )
             self.assertEqual(status, 200, f"{body}\n{server.log()}")
             self.assertEqual(body.splitlines()[1:], [str(PARIS_QUADS)])
+
+    def test_serve_union_default_graph(self):
+        count_triples = "SELECT (COUNT(*) AS ?c) WHERE { ?s ?p ?o }"
+        storage = self.loaded_delta()
+
+        with Server(storage) as server:
+            _, body = server.get_query(count_triples, "text/csv")
+            self.assertEqual(body.splitlines()[1:], [str(SPIDERMAN_QUADS)])
+
+        with Server(storage, "--union-default-graph") as server:
+            _, body = server.get_query(count_triples, "text/csv")
+            self.assertEqual(body.splitlines()[1:], [str(SPIDERMAN_QUADS + PARIS_QUADS)])
 
     def test_serve_parquet(self):
         with Server(Storage.parquet(demo_data("spiderman.parquet"))) as server:

@@ -1874,7 +1874,7 @@ impl BlankNodeState {
 
 fn compute_default_active_graph(dataset: &QueryDataset) -> ActiveGraph {
     match dataset.default_graph_graphs() {
-        None => ActiveGraph::DefaultGraph,
+        None => ActiveGraph::AllGraphs,
         Some(graphs) => {
             if matches!(graphs, [GraphName::DefaultGraph]) {
                 ActiveGraph::DefaultGraph

@@ -40,16 +40,18 @@ impl SparqlQueryParamsRaw {
         self,
         state: &AppState,
     ) -> Result<SparqlQueryParams, RdfFusionServerError> {
-        let default_graph_as_union = self
-            .union_default_graph
-            .unwrap_or(state.union_default_graph);
-        if default_graph_as_union
-            && (!self.default_graph_uris.is_empty() || !self.named_graph_uris.is_empty())
-        {
+        let has_dataset_params =
+            !self.default_graph_uris.is_empty() || !self.named_graph_uris.is_empty();
+        if self.union_default_graph == Some(true) && has_dataset_params {
             return Err(RdfFusionServerError::BadRequest(
                 "default-graph-uri or named-graph-uri and union-default-graph should not be set at the same time".to_owned()
             ));
         }
+
+        let default_graph_as_union = match self.union_default_graph {
+            Some(value) => value,
+            None => !has_dataset_params && state.union_default_graph,
+        };
 
         Ok(SparqlQueryParams {
             query: self.query,

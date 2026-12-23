@@ -1,10 +1,17 @@
 use oxrdf::{GraphName, NamedOrBlankNode};
 
 /// A SPARQL [query dataset specification](https://www.w3.org/TR/sparql11-query/#specifyingDataset)
-#[derive(Eq, PartialEq, Debug, Clone, Hash, Default)]
+#[derive(Eq, PartialEq, Debug, Clone, Hash)]
 pub struct QueryDataset {
     default: Option<Vec<GraphName>>,
     named: Option<Vec<NamedOrBlankNode>>,
+}
+
+impl Default for QueryDataset {
+    /// Uses the default graph of the store and makes all named graphs available.
+    fn default() -> Self {
+        Self::new(Some(vec![GraphName::DefaultGraph]), None)
+    }
 }
 
 impl QueryDataset {
