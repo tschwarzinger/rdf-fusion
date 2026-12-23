@@ -1,51 +1,45 @@
-use datafusion::arrow::array::RecordBatchOptions;
+use datafusion::arrow::array::{RecordBatchOptions, new_null_array};
 use datafusion::arrow::datatypes::SchemaRef;
 use datafusion::arrow::record_batch::RecordBatch;
+use datafusion::arrow::row::{OwnedRow, RowConverter, SortField};
 use datafusion::common::tree_node::TreeNodeRecursion;
-use datafusion::common::{SchemaExt, exec_datafusion_err, internal_err, plan_err};
+use datafusion::common::{exec_datafusion_err, internal_err, plan_err};
+use datafusion::execution::memory_pool::{MemoryConsumer, MemoryReservation};
 use datafusion::execution::{SendableRecordBatchStream, TaskContext};
 use datafusion::physical_expr::{EquivalenceProperties, Partitioning, PhysicalExpr};
 use datafusion::physical_plan::execution_plan::{Boundedness, EmissionType};
+use datafusion::physical_plan::metrics::{
+    BaselineMetrics, ExecutionPlanMetricsSet, MetricsSet,
+};
 use datafusion::physical_plan::stream::RecordBatchStreamAdapter;
 use datafusion::physical_plan::{
     DisplayAs, DisplayFormatType, ExecutionPlan, ExecutionPlanProperties, PlanProperties,
     RecordBatchStream,
 };
 use futures::{Stream, StreamExt};
-use itertools::izip;
 use rdf_fusion_common::DFResult;
-use rdf_fusion_common::{GraphName, Term};
-use rdf_fusion_encoding::plain_term::decoders::{
-    DefaultPlainTermDecoder, GraphNameRefPlainTermDecoder,
-};
-use rdf_fusion_encoding::plain_term::{
-    PLAIN_TERM_ENCODING, PlainTermArrayElementBuilder,
-};
-use rdf_fusion_encoding::{EncodingArray, TermDecoder, TermEncoding};
-use rdf_fusion_logical::paths::PATH_TABLE_SCHEMA;
+use rdf_fusion_logical::paths::is_valid_path_schema;
 use std::clone::Clone;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Formatter;
-use std::hash::Hash;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, ready};
 
-/// Represents a path in the closure.
-#[derive(Clone, Debug, Eq, PartialEq, Hash)]
-struct Path {
-    /// The graph name that this path belongs to.
-    ///
-    /// This is important if cross-graph paths are disabled.
-    graph: GraphName,
-    /// The start of the path.
-    start: Term,
-    /// The end of the path.
-    end: Term,
-}
+/// Interned identifier for a non-null encoded RDF term.
+type TermId = u32;
+
+/// Interned identifier for a graph (`None` represents `NULL` / default graph).
+type GraphId = Option<TermId>;
+
+/// A path `(graph, start, end)` represented by interned term IDs.
+type PathKey = (GraphId, TermId, TermId);
 
 /// Represents a Kleene-plus path closure execution plan. This plan computes the Kleene-plus closure
 /// of the inner paths. This closure is the result of the `+` operator in SPARQL property paths.
+///
+/// The operator is encoding-agnostic: it operates on any valid path schema (`_graph`, `_source`,
+/// `_target` with identical `DataType`, e.g., `PlainTerm`, `String`, or `ObjectId`).
 #[derive(Debug)]
 pub struct KleenePlusClosureExec {
     /// The execution properties of this operator.
@@ -54,6 +48,8 @@ pub struct KleenePlusClosureExec {
     inner: Arc<dyn ExecutionPlan>,
     /// See [rdf_fusion_logical::paths::KleenePlusClosureNode::disallow_cross_graph_paths] for details.
     allow_cross_graph_paths: bool,
+    /// Execution metrics for this operator.
+    metrics: ExecutionPlanMetricsSet,
 }
 
 impl KleenePlusClosureExec {
@@ -65,13 +61,9 @@ impl KleenePlusClosureExec {
         inner: Arc<dyn ExecutionPlan>,
         allow_cross_graph_paths: bool,
     ) -> DFResult<Self> {
-        if !inner
-            .schema()
-            .equivalent_names_and_types(PATH_TABLE_SCHEMA.as_ref())
-        {
+        if !is_valid_path_schema(inner.schema().as_ref()) {
             return internal_err!(
-                "Invalid schema for KleenePlusPathExec input. Expected: {:?}, got: {:?}",
-                PATH_TABLE_SCHEMA.as_ref(),
+                "Invalid schema for KleenePlusPathExec input: {:?}",
                 inner.schema()
             );
         }
@@ -87,6 +79,7 @@ impl KleenePlusClosureExec {
             plan_properties: Arc::new(plan_properties),
             inner,
             allow_cross_graph_paths,
+            metrics: ExecutionPlanMetricsSet::new(),
         })
     }
 }
@@ -151,17 +144,89 @@ impl ExecutionPlan for KleenePlusClosureExec {
             futures::stream::select_all(all_partitions),
         );
 
-        Ok(Box::pin(KleenePlusClosureStream::new(
+        let reservation =
+            MemoryConsumer::new("KleenePlusPathExec").register(context.memory_pool());
+        let batch_size = context.session_config().batch_size().max(1);
+        let baseline_metrics = BaselineMetrics::new(&self.metrics, partition);
+        let stream = KleenePlusClosureStream::try_new(
             Box::pin(input_stream),
             Arc::clone(&schema),
             self.allow_cross_graph_paths,
-        )))
+            batch_size,
+            reservation,
+            baseline_metrics,
+        )?;
+        Ok(Box::pin(stream))
+    }
+
+    fn metrics(&self) -> Option<MetricsSet> {
+        Some(self.metrics.clone_inner())
     }
 }
 
 impl DisplayAs for KleenePlusClosureExec {
     fn fmt_as(&self, _: DisplayFormatType, f: &mut Formatter<'_>) -> std::fmt::Result {
         write!(f, "KleenePlusPathExec")
+    }
+}
+
+/// Interns Arrow-encoded terms as compact `u32` IDs using [`RowConverter`], allowing the closure
+/// computation to run independently of the term encoding (`PlainTerm`, `String`, or `ObjectId`).
+struct TermInterner {
+    converter: RowConverter,
+    term_to_id: HashMap<OwnedRow, TermId>,
+    id_to_row: Vec<OwnedRow>,
+    null_row: OwnedRow,
+    /// Total heap bytes of interned `OwnedRow` buffers (counted once per unique term).
+    row_bytes: usize,
+}
+
+impl TermInterner {
+    fn try_new(data_type: datafusion::arrow::datatypes::DataType) -> DFResult<Self> {
+        let converter = RowConverter::new(vec![SortField::new(data_type.clone())])?;
+        let null_array = new_null_array(&data_type, 1);
+        let null_row = converter.convert_columns(&[null_array])?.row(0).owned();
+        Ok(Self {
+            converter,
+            term_to_id: HashMap::new(),
+            id_to_row: Vec::new(),
+            null_row,
+            row_bytes: 0,
+        })
+    }
+
+    fn intern(&mut self, row: OwnedRow) -> DFResult<TermId> {
+        if let Some(&id) = self.term_to_id.get(&row) {
+            return Ok(id);
+        }
+        let id = TermId::try_from(self.id_to_row.len()).map_err(|_| {
+            exec_datafusion_err!("Too many distinct terms in KleenePlusPathExec")
+        })?;
+        self.row_bytes += row.row().as_ref().len();
+        self.id_to_row.push(row.clone());
+        self.term_to_id.insert(row, id);
+        Ok(id)
+    }
+
+    fn memory_size(&self) -> usize {
+        // Each unique row buffer is stored twice: once in `id_to_row` and once as a key in
+        // `term_to_id`.
+        self.converter.size()
+            + 2 * self.row_bytes
+            + self.id_to_row.capacity() * size_of::<OwnedRow>()
+            + self.term_to_id.capacity()
+                * (size_of::<OwnedRow>() + size_of::<TermId>() + 1)
+    }
+
+    fn row(&self, id: TermId) -> datafusion::arrow::row::Row<'_> {
+        self.id_to_row[id as usize].row()
+    }
+
+    fn graph_row(&self, graph: GraphId) -> datafusion::arrow::row::Row<'_> {
+        match graph {
+            Some(id) => self.row(id),
+            None => self.null_row.row(),
+        }
     }
 }
 
@@ -173,23 +238,28 @@ struct KleenePlusClosureStream {
     schema: SchemaRef,
     /// See [KleenePlusClosureExec] for details on `allow_cross_graph_paths`.
     allow_cross_graph_paths: bool,
+    /// Maximum number of rows per output [`RecordBatch`].
+    batch_size: usize,
+    /// DataFusion memory reservation for the interner and closure state.
+    reservation: MemoryReservation,
+    /// Execution metrics (elapsed compute time, output rows/batches/bytes).
+    baseline_metrics: BaselineMetrics,
+    /// Interner mapping encoded Arrow terms to compact integer IDs.
+    interner: TermInterner,
 
     // State for the transitive closure computation
-    /// A map from graph names to sets of direct (start, end) path pairs.
+    /// Adjacency lists grouped by graph: `graph -> (start -> [end, ...])`.
     ///
-    /// This stores the initial paths grouped by graph name, which serves as the
-    /// base case for the transitive closure computation.
-    initial_paths_map: HashMap<GraphName, HashSet<(Term, Term)>>,
+    /// Indexing by `start` avoids scanning all edges on every frontier path.
+    adjacency: HashMap<GraphId, HashMap<TermId, Vec<TermId>>>,
+    /// Total number of source-node entries across all graphs in `adjacency`.
+    adjacency_nodes: usize,
+    /// Total number of edge targets stored in `adjacency`.
+    adjacency_edges: usize,
     /// The set of all paths discovered so far in the transitive closure.
-    ///
-    /// This accumulates all paths (direct and transitive) during the computation
-    /// and is used to avoid duplicates.
-    all_paths: HashSet<Path>,
-    /// The current set of newly discovered paths in this iteration.
-    ///
-    /// This represents the "delta" or frontier of paths discovered in the current
-    /// iteration that will be used to find new paths in the next iteration.
-    current_delta: Vec<Path>,
+    all_paths: HashSet<PathKey>,
+    /// The current frontier of newly discovered paths to extend in the next iteration.
+    current_delta: Vec<PathKey>,
 }
 
 /// Enum to track the state of our stream processing
@@ -198,7 +268,9 @@ enum KleenePlusPathStreamState {
     CollectingInput { stream: SendableRecordBatchStream },
     /// Computing the closure
     Computing,
-    /// Done - either yielding the final batch or already finished
+    /// Emitting the computed closure in `batch_size` chunks
+    Emitting { paths: Vec<PathKey>, offset: usize },
+    /// Done - all output batches yielded
     Done,
     /// Error state
     Error,
@@ -208,19 +280,47 @@ impl KleenePlusClosureStream {
     /// Creates a new [KleenePlusClosureStream].
     ///
     /// See [KleenePlusClosureExec] for details on `allow_cross_graph_paths`.
-    fn new(
+    fn try_new(
         input: SendableRecordBatchStream,
         schema: SchemaRef,
         allow_cross_graph_paths: bool,
-    ) -> Self {
-        Self {
+        batch_size: usize,
+        reservation: MemoryReservation,
+        baseline_metrics: BaselineMetrics,
+    ) -> DFResult<Self> {
+        let term_type = schema.field(1).data_type().clone();
+        let interner = TermInterner::try_new(term_type)?;
+        Ok(Self {
             state: KleenePlusPathStreamState::CollectingInput { stream: input },
             schema,
             allow_cross_graph_paths,
-            initial_paths_map: HashMap::new(),
+            batch_size,
+            reservation,
+            baseline_metrics,
+            interner,
+            adjacency: HashMap::new(),
+            adjacency_nodes: 0,
+            adjacency_edges: 0,
             all_paths: HashSet::new(),
             current_delta: Vec::new(),
-        }
+        })
+    }
+
+    /// Estimates the memory usage of the interner and closure state, plus `extra_bytes` for any
+    /// in-flight temporary buffers (such as `next_delta`).
+    fn memory_size(&self, extra_bytes: usize) -> usize {
+        self.interner.memory_size()
+            + self.all_paths.capacity() * (size_of::<PathKey>() + 1)
+            + self.current_delta.capacity() * size_of::<PathKey>()
+            + self.adjacency_nodes * (size_of::<TermId>() + size_of::<Vec<TermId>>() + 1)
+            + self.adjacency_edges * size_of::<TermId>()
+            + extra_bytes
+    }
+
+    /// Updates the DataFusion memory reservation to reflect current memory usage.
+    fn update_memory_reservation(&mut self, extra_bytes: usize) -> DFResult<()> {
+        let size = self.memory_size(extra_bytes);
+        self.reservation.try_resize(size)
     }
 
     fn poll_inner(
@@ -232,12 +332,17 @@ impl KleenePlusClosureStream {
                 KleenePlusPathStreamState::CollectingInput { stream } => {
                     match ready!(stream.poll_next_unpin(cx)) {
                         Some(Ok(batch)) => {
+                            let elapsed_compute =
+                                self.baseline_metrics.elapsed_compute().clone();
+                            let _timer = elapsed_compute.timer();
                             if let Err(e) = self.collect_next_batch(&batch) {
+                                self.reservation.free();
                                 self.state = KleenePlusPathStreamState::Error;
                                 return Poll::Ready(Some(Err(e)));
                             }
                         }
                         Some(Err(e)) => {
+                            self.reservation.free();
                             self.state = KleenePlusPathStreamState::Error;
                             return Poll::Ready(Some(Err(e)));
                         }
@@ -247,49 +352,99 @@ impl KleenePlusClosureStream {
                     }
                 }
                 KleenePlusPathStreamState::Computing => {
+                    let elapsed_compute = self.baseline_metrics.elapsed_compute().clone();
+                    let _timer = elapsed_compute.timer();
                     // All input collected, jump to Done state
                     if self.all_paths.is_empty() {
+                        self.reservation.free();
                         self.state = KleenePlusPathStreamState::Done;
                         continue;
                     }
 
                     // Compute one iteration of the closure
                     let mut next_delta = Vec::new();
+                    let mut next_check_at = 4096usize;
 
-                    for current_path in &self.current_delta {
+                    for i in 0..self.current_delta.len() {
+                        let (graph, start, end) = self.current_delta[i];
                         if self.allow_cross_graph_paths {
-                            Self::compute_new_cross_graph_paths(
-                                &self.initial_paths_map,
+                            for graph_adj in self.adjacency.values() {
+                                Self::extend_from_adjacency(
+                                    graph_adj,
+                                    &mut self.all_paths,
+                                    &mut next_delta,
+                                    graph,
+                                    start,
+                                    end,
+                                );
+                            }
+                        } else if let Some(graph_adj) = self.adjacency.get(&graph) {
+                            Self::extend_from_adjacency(
+                                graph_adj,
                                 &mut self.all_paths,
                                 &mut next_delta,
-                                current_path,
+                                graph,
+                                start,
+                                end,
                             );
-                        } else {
-                            Self::compute_new_single_graph_paths(
-                                &self.initial_paths_map,
-                                &mut self.all_paths,
-                                &mut next_delta,
-                                &current_path.graph,
-                                current_path,
-                            );
+                        }
+
+                        if next_delta.len() >= next_check_at {
+                            let extra = next_delta.capacity() * size_of::<PathKey>();
+                            if let Err(e) = self.update_memory_reservation(extra) {
+                                self.reservation.free();
+                                self.state = KleenePlusPathStreamState::Error;
+                                return Poll::Ready(Some(Err(e)));
+                            }
+                            next_check_at = next_delta.len() + 4096;
                         }
                     }
 
                     if next_delta.is_empty() {
-                        // Closure computation complete, create the final batch
-                        return match self.create_output_batch() {
-                            Ok(batch) => {
-                                self.state = KleenePlusPathStreamState::Done;
-                                Poll::Ready(Some(Ok(batch)))
-                            }
-                            Err(e) => {
-                                self.state = KleenePlusPathStreamState::Error;
-                                Poll::Ready(Some(Err(e)))
-                            }
-                        };
+                        // Closure computation complete; drop working structures and start
+                        // emitting output in `batch_size` chunks.
+                        self.adjacency.clear();
+                        self.adjacency.shrink_to_fit();
+                        self.adjacency_nodes = 0;
+                        self.adjacency_edges = 0;
+                        self.current_delta.clear();
+                        self.current_delta.shrink_to_fit();
+                        let paths: Vec<PathKey> =
+                            std::mem::take(&mut self.all_paths).into_iter().collect();
+                        self.state =
+                            KleenePlusPathStreamState::Emitting { paths, offset: 0 };
+                        continue;
                     }
 
                     self.current_delta = next_delta;
+                    if let Err(e) = self.update_memory_reservation(0) {
+                        self.reservation.free();
+                        self.state = KleenePlusPathStreamState::Error;
+                        return Poll::Ready(Some(Err(e)));
+                    }
+                }
+                KleenePlusPathStreamState::Emitting { paths, offset } => {
+                    if *offset >= paths.len() {
+                        self.reservation.free();
+                        self.state = KleenePlusPathStreamState::Done;
+                        return Poll::Ready(None);
+                    }
+                    let _timer = self.baseline_metrics.elapsed_compute().timer();
+                    let end = (*offset + self.batch_size).min(paths.len());
+                    let batch_result = create_output_batch(
+                        &self.schema,
+                        &self.interner,
+                        &paths[*offset..end],
+                    );
+                    *offset = end;
+                    return match batch_result {
+                        Ok(batch) => Poll::Ready(Some(Ok(batch))),
+                        Err(e) => {
+                            self.reservation.free();
+                            self.state = KleenePlusPathStreamState::Error;
+                            Poll::Ready(Some(Err(e)))
+                        }
+                    };
                 }
                 KleenePlusPathStreamState::Done => {
                     return Poll::Ready(None);
@@ -305,124 +460,123 @@ impl KleenePlusClosureStream {
 
     /// Collects the inner paths of a single [RecordBatch].
     ///
-    /// This adds all inner paths to the `initial_paths_map`, `all_paths`, and the `current_delta`.
+    /// Adds all inner paths to `adjacency`, `all_paths`, and `current_delta`.
     fn collect_next_batch(&mut self, batch: &RecordBatch) -> DFResult<()> {
-        let graph_names =
-            PLAIN_TERM_ENCODING.try_new_array(Arc::clone(batch.column(0)))?;
-        let starts = PLAIN_TERM_ENCODING.try_new_array(Arc::clone(batch.column(1)))?;
-        let ends = PLAIN_TERM_ENCODING.try_new_array(Arc::clone(batch.column(2)))?;
+        let num_rows = batch.num_rows();
+        if num_rows == 0 {
+            return Ok(());
+        }
 
-        let graph_names = GraphNameRefPlainTermDecoder::decode_terms(&graph_names);
-        let starts = DefaultPlainTermDecoder::decode_terms(&starts);
-        let ends = DefaultPlainTermDecoder::decode_terms(&ends);
+        let graph_col = batch.column(0);
+        let start_col = batch.column(1);
+        let end_col = batch.column(2);
 
-        for (graph, start, end) in izip!(graph_names, starts, ends) {
-            let graph = graph.map_err(|_| {
-                exec_datafusion_err!("Could not obtain graph value from inner paths.")
-            })?;
-            let start = start.map_err(|_| {
-                exec_datafusion_err!("Could not obtain start value from inner paths.")
-            })?;
-            let end = end.map_err(|_| {
-                exec_datafusion_err!("Could not obtain end value from inner paths.")
-            })?;
+        let graph_rows = self
+            .interner
+            .converter
+            .convert_columns(&[Arc::clone(graph_col)])?;
+        let start_rows = self
+            .interner
+            .converter
+            .convert_columns(&[Arc::clone(start_col)])?;
+        let end_rows = self
+            .interner
+            .converter
+            .convert_columns(&[Arc::clone(end_col)])?;
 
-            let path_tuple = (start.into_owned(), end.into_owned());
-            self.initial_paths_map
-                .entry(graph.into_owned())
-                .or_default()
-                .insert(path_tuple);
+        for i in 0..num_rows {
+            if start_col.is_null(i) || end_col.is_null(i) {
+                return Err(exec_datafusion_err!(
+                    "Could not obtain start or end value from inner paths."
+                ));
+            }
 
-            let path = Path {
-                graph: graph.into_owned(),
-                start: start.into_owned(),
-                end: end.into_owned(),
+            let graph = if graph_col.is_null(i) {
+                None
+            } else {
+                Some(self.interner.intern(graph_rows.row(i).owned())?)
             };
+            let start = self.interner.intern(start_rows.row(i).owned())?;
+            let end = self.interner.intern(end_rows.row(i).owned())?;
 
-            self.all_paths.insert(path.clone()); // All inner paths are part of the closure.
-            self.current_delta.push(path); // All inner paths must be part of the next iteration.
+            let path = (graph, start, end);
+            if self.all_paths.insert(path) {
+                let targets = self
+                    .adjacency
+                    .entry(graph)
+                    .or_default()
+                    .entry(start)
+                    .or_insert_with(|| {
+                        self.adjacency_nodes += 1;
+                        Vec::new()
+                    });
+                targets.push(end);
+                self.adjacency_edges += 1;
+                self.current_delta.push(path);
+            }
         }
-        Ok(())
+        self.update_memory_reservation(0)
     }
 
-    fn compute_new_cross_graph_paths(
-        initial_paths_map: &HashMap<GraphName, HashSet<(Term, Term)>>,
-        all_paths: &mut HashSet<Path>,
-        next_delta: &mut Vec<Path>,
-        current_path: &Path,
+    fn extend_from_adjacency(
+        graph_adj: &HashMap<TermId, Vec<TermId>>,
+        all_paths: &mut HashSet<PathKey>,
+        next_delta: &mut Vec<PathKey>,
+        graph: GraphId,
+        start: TermId,
+        end: TermId,
     ) {
-        for graph in initial_paths_map.keys() {
-            Self::compute_new_single_graph_paths(
-                initial_paths_map,
-                all_paths,
-                next_delta,
-                graph,
-                current_path,
-            );
-        }
-    }
-
-    fn compute_new_single_graph_paths(
-        initial_paths_map: &HashMap<GraphName, HashSet<(Term, Term)>>,
-        all_paths: &mut HashSet<Path>,
-        next_delta: &mut Vec<Path>,
-        graph_name: &GraphName,
-        current_path: &Path,
-    ) {
-        if let Some(initial_paths_from_b) = initial_paths_map.get(graph_name) {
-            for (initial_start_b, initial_end_c) in initial_paths_from_b {
-                if &current_path.end == initial_start_b {
-                    let path_ac = Path {
-                        graph: current_path.graph.clone(),
-                        start: current_path.start.clone(),
-                        end: initial_end_c.clone(),
-                    };
-
-                    if all_paths.insert(path_ac.clone()) {
-                        next_delta.push(path_ac);
-                    }
+        if let Some(targets) = graph_adj.get(&end) {
+            for &next_end in targets {
+                let path_ac = (graph, start, next_end);
+                if all_paths.insert(path_ac) {
+                    next_delta.push(path_ac);
                 }
             }
         }
     }
+}
 
-    /// Creates a [RecordBatch] from the internal state of `self`.
-    fn create_output_batch(&self) -> DFResult<RecordBatch> {
-        let mut graph_builder = PlainTermArrayElementBuilder::default();
-        let mut start_builder = PlainTermArrayElementBuilder::default();
-        let mut end_builder = PlainTermArrayElementBuilder::default();
+/// Creates a [RecordBatch] for the given slice of interned paths.
+fn create_output_batch(
+    schema: &SchemaRef,
+    interner: &TermInterner,
+    paths: &[PathKey],
+) -> DFResult<RecordBatch> {
+    let len = paths.len();
+    let mut graph_rows = Vec::with_capacity(len);
+    let mut start_rows = Vec::with_capacity(len);
+    let mut end_rows = Vec::with_capacity(len);
 
-        for path in &self.all_paths {
-            match &path.graph {
-                GraphName::NamedNode(named) => {
-                    graph_builder.append_named_node(named.as_ref())
-                }
-                GraphName::BlankNode(bnode) => {
-                    graph_builder.append_blank_node(bnode.as_ref())
-                }
-                GraphName::DefaultGraph => graph_builder.append_null(),
-            }
-            start_builder.append_term(path.start.as_ref());
-            end_builder.append_term(path.end.as_ref());
-        }
-
-        let graph_array = graph_builder.finish();
-        let start_array = start_builder.finish();
-        let end_array = end_builder.finish();
-
-        let options =
-            RecordBatchOptions::new().with_row_count(Some(self.all_paths.len()));
-        RecordBatch::try_new_with_options(
-            Arc::clone(&self.schema),
-            vec![
-                graph_array.into_array_ref(),
-                start_array.into_array_ref(),
-                end_array.into_array_ref(),
-            ],
-            &options,
-        )
-        .map_err(Into::into)
+    for &(graph, start, end) in paths {
+        graph_rows.push(interner.graph_row(graph));
+        start_rows.push(interner.row(start));
+        end_rows.push(interner.row(end));
     }
+
+    let graph_array = interner
+        .converter
+        .convert_rows(graph_rows)?
+        .pop()
+        .ok_or_else(|| exec_datafusion_err!("Missing graph column"))?;
+    let start_array = interner
+        .converter
+        .convert_rows(start_rows)?
+        .pop()
+        .ok_or_else(|| exec_datafusion_err!("Missing start column"))?;
+    let end_array = interner
+        .converter
+        .convert_rows(end_rows)?
+        .pop()
+        .ok_or_else(|| exec_datafusion_err!("Missing end column"))?;
+
+    let options = RecordBatchOptions::new().with_row_count(Some(len));
+    RecordBatch::try_new_with_options(
+        Arc::clone(schema),
+        vec![graph_array, start_array, end_array],
+        &options,
+    )
+    .map_err(Into::into)
 }
 
 impl RecordBatchStream for KleenePlusClosureStream {
@@ -436,6 +590,81 @@ impl Stream for KleenePlusClosureStream {
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let this = self.get_mut();
-        this.poll_inner(cx)
+        let poll = this.poll_inner(cx);
+        this.baseline_metrics.record_poll(poll)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use datafusion::arrow::array::{UInt32Array, new_null_array};
+    use datafusion::arrow::datatypes::{DataType, Field, Schema};
+    use datafusion::common::DataFusionError;
+    use datafusion::datasource::memory::MemorySourceConfig;
+    use datafusion::execution::memory_pool::{GreedyMemoryPool, MemoryPool};
+    use datafusion::execution::runtime_env::RuntimeEnvBuilder;
+    use datafusion::physical_plan::collect;
+    use rdf_fusion_logical::paths::{COL_PATH_GRAPH, COL_PATH_SOURCE, COL_PATH_TARGET};
+
+    fn build_chain_exec(len: u32) -> Arc<dyn ExecutionPlan> {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new(COL_PATH_GRAPH, DataType::UInt32, true),
+            Field::new(COL_PATH_SOURCE, DataType::UInt32, false),
+            Field::new(COL_PATH_TARGET, DataType::UInt32, false),
+        ]));
+        let graph = new_null_array(&DataType::UInt32, len as usize);
+        let starts = Arc::new(UInt32Array::from_iter_values(0..len));
+        let ends = Arc::new(UInt32Array::from_iter_values(1..=len));
+        let batch =
+            RecordBatch::try_new(Arc::clone(&schema), vec![graph, starts, ends]).unwrap();
+        let inner =
+            MemorySourceConfig::try_new_exec(&[vec![batch]], schema, None).unwrap();
+        Arc::new(KleenePlusClosureExec::try_new(inner, true).unwrap())
+    }
+
+    #[tokio::test]
+    async fn test_kleene_plus_respects_memory_limit() {
+        let exec = build_chain_exec(200);
+        let runtime = RuntimeEnvBuilder::new()
+            .with_memory_pool(Arc::new(GreedyMemoryPool::new(512)))
+            .build_arc()
+            .unwrap();
+        let task_ctx = Arc::new(TaskContext::default().with_runtime(runtime));
+
+        let err = collect(exec, task_ctx).await.unwrap_err();
+        assert!(
+            matches!(err, DataFusionError::ResourcesExhausted(_)),
+            "Expected ResourcesExhausted, got: {err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_kleene_plus_releases_memory_after_completion() {
+        let exec = build_chain_exec(20);
+        let pool = Arc::new(GreedyMemoryPool::new(1024 * 1024));
+        let runtime = RuntimeEnvBuilder::new()
+            .with_memory_pool(Arc::clone(&pool) as _)
+            .build_arc()
+            .unwrap();
+        let task_ctx = Arc::new(TaskContext::default().with_runtime(runtime));
+
+        let batches = collect(exec, task_ctx).await.unwrap();
+        let total_rows: usize = batches.iter().map(RecordBatch::num_rows).sum();
+        assert_eq!(total_rows, 20 * 21 / 2);
+        assert_eq!(pool.reserved(), 0);
+    }
+
+    #[tokio::test]
+    async fn test_kleene_plus_chunks_output_by_batch_size() {
+        let exec = build_chain_exec(20);
+        let config = datafusion::prelude::SessionConfig::new().with_batch_size(16);
+        let task_ctx = Arc::new(TaskContext::default().with_session_config(config));
+
+        let batches = collect(exec, task_ctx).await.unwrap();
+        let total_rows: usize = batches.iter().map(RecordBatch::num_rows).sum();
+        assert_eq!(total_rows, 20 * 21 / 2);
+        assert_eq!(batches.len(), (210usize).div_ceil(16));
+        assert!(batches.iter().all(|b| b.num_rows() <= 16));
     }
 }

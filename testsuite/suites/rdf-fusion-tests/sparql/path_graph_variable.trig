@@ -1,0 +1,13 @@
+@prefix : <http://example.com/> .
+
+# Paths must not cross graphs: :b reaches :d only in :g2.
+:a :q :x .
+
+:g1 {
+    :a :q :b .
+    :b :q :c .
+}
+
+:g2 {
+    :b :q :d .
+}

@@ -16,6 +16,13 @@
         :count_distinct_star
         :count_distinct_star_no_group
         :property_path_zero_length_fixed_endpoints
+        :path_bound_end_one_or_more
+        :path_bound_end_sequence_zero_or_more
+        :path_bound_end_not_in_graph
+        :path_graph_variable_bound_start
+        :path_graph_variable_closure
+        :path_seeded_zero_or_one_forward
+        :path_seeded_zero_or_one_backward
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -66,3 +73,52 @@
          [ qt:query  <property_path_zero_length_fixed_endpoints.rq> ;
            qt:data   <property_path_zero_length_fixed_endpoints.ttl> ] ;
     mf:result  <property_path_zero_length_fixed_endpoints.srx> .
+
+:path_bound_end_one_or_more rdf:type mf:QueryEvaluationTest ;
+    mf:name "A one-or-more path with a constant end" ;
+    mf:action
+         [ qt:query  <path_bound_end_one_or_more.rq> ;
+           qt:data   <path_nested_closure.ttl> ] ;
+    mf:result  <path_bound_end_one_or_more.srx> .
+
+:path_bound_end_sequence_zero_or_more rdf:type mf:QueryEvaluationTest ;
+    mf:name "A sequence with a zero-or-more path and a constant end retains the multiplicities of the sequence" ;
+    mf:action
+         [ qt:query  <path_bound_end_sequence_zero_or_more.rq> ;
+           qt:data   <path_nested_closure.ttl> ] ;
+    mf:result  <path_bound_end_sequence_zero_or_more.srx> .
+
+:path_bound_end_not_in_graph rdf:type mf:QueryEvaluationTest ;
+    mf:name "A zero-or-more path with a constant end that does not occur in the graph" ;
+    mf:action
+         [ qt:query  <path_bound_end_not_in_graph.rq> ;
+           qt:data   <path_nested_closure.ttl> ] ;
+    mf:result  <path_bound_end_not_in_graph.srx> .
+
+:path_graph_variable_bound_start rdf:type mf:QueryEvaluationTest ;
+    mf:name "A zero-or-more path with a constant start in GRAPH ?g has a zero-length path in every graph" ;
+    mf:action
+         [ qt:query  <path_graph_variable_bound_start.rq> ;
+           qt:data   <path_graph_variable.trig> ] ;
+    mf:result  <path_graph_variable_bound_start.srx> .
+
+:path_graph_variable_closure rdf:type mf:QueryEvaluationTest ;
+    mf:name "A one-or-more path in GRAPH ?g does not cross graphs" ;
+    mf:action
+         [ qt:query  <path_graph_variable_closure.rq> ;
+           qt:data   <path_graph_variable.trig> ] ;
+    mf:result  <path_graph_variable_closure.srx> .
+
+:path_seeded_zero_or_one_forward rdf:type mf:QueryEvaluationTest ;
+    mf:name "A sequence followed by a zero-or-one path retains the multiplicities of the sequence" ;
+    mf:action
+         [ qt:query  <path_seeded_zero_or_one_forward.rq> ;
+           qt:data   <path_seeded_closure_steps.ttl> ] ;
+    mf:result  <path_seeded_zero_or_one_forward.srx> .
+
+:path_seeded_zero_or_one_backward rdf:type mf:QueryEvaluationTest ;
+    mf:name "A zero-or-one path followed by a predicate" ;
+    mf:action
+         [ qt:query  <path_seeded_zero_or_one_backward.rq> ;
+           qt:data   <path_seeded_closure_steps.ttl> ] ;
+    mf:result  <path_seeded_zero_or_one_backward.srx> .

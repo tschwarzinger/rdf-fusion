@@ -1,0 +1,41 @@
+<?xml version="1.0"?>
+<sparql xmlns="http://www.w3.org/2005/sparql-results#">
+  <head>
+    <variable name="g"/>
+    <variable name="y"/>
+  </head>
+  <results>
+    <result>
+      <binding name="g">
+        <uri>http://example.com/g1</uri>
+      </binding>
+      <binding name="y">
+        <uri>http://example.com/a</uri>
+      </binding>
+    </result>
+    <result>
+      <binding name="g">
+        <uri>http://example.com/g1</uri>
+      </binding>
+      <binding name="y">
+        <uri>http://example.com/b</uri>
+      </binding>
+    </result>
+    <result>
+      <binding name="g">
+        <uri>http://example.com/g1</uri>
+      </binding>
+      <binding name="y">
+        <uri>http://example.com/c</uri>
+      </binding>
+    </result>
+    <result>
+      <binding name="g">
+        <uri>http://example.com/g2</uri>
+      </binding>
+      <binding name="y">
+        <uri>http://example.com/a</uri>
+      </binding>
+    </result>
+  </results>
+</sparql>

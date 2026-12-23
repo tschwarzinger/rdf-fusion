@@ -1,0 +1,3 @@
+PREFIX : <http://example.com/>
+
+SELECT ?x ?y WHERE { ?x :s?/:t ?y }

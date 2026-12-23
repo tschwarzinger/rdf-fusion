@@ -1,0 +1,6 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+PropertyPath: ?g ?x (<http://example.com/q>)+ ?y

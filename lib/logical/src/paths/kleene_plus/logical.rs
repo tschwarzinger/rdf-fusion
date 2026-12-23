@@ -1,9 +1,10 @@
-use crate::paths::PATH_TABLE_DFSCHEMA;
+use crate::paths::is_valid_path_schema;
 use datafusion::common::{DFSchemaRef, plan_err};
 use datafusion::logical_expr::{Expr, LogicalPlan, UserDefinedLogicalNodeCore};
 use rdf_fusion_common::DFResult;
 use std::cmp::Ordering;
 use std::fmt;
+use std::sync::Arc;
 
 /// Represents a Kleene-plus path closure node. This node computes the Kleene plus closure
 /// of the inner paths. This closure is the result of the `+` operator in SPARQL property paths.
@@ -32,20 +33,17 @@ impl KleenePlusClosureNode {
         inner: LogicalPlan,
         disallow_cross_graph_paths: bool,
     ) -> DFResult<Self> {
-        let matches_path_schema = inner
-            .schema()
-            .logically_equivalent_names_and_types(PATH_TABLE_DFSCHEMA.as_ref());
-        if !matches_path_schema {
+        if !is_valid_path_schema(inner.schema().as_arrow()) {
             return plan_err!(
-                "Unexpected schema for inner path node. Expected: {:?} Schema: {:?}",
-                PATH_TABLE_DFSCHEMA.as_ref(),
+                "Unexpected schema for inner path node: {:?}",
                 inner.schema()
             );
         }
 
+        let schema = Arc::clone(inner.schema());
         Ok(Self {
             inner,
-            schema: PATH_TABLE_DFSCHEMA.clone(),
+            schema,
             disallow_cross_graph_paths,
         })
     }

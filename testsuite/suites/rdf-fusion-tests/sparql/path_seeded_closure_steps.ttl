@@ -1,0 +1,9 @@
+@prefix : <http://example.com/> .
+
+# Two seeds (:m1, :m2) of :a reach the same nodes. :n2 and :m1 form a cycle.
+:a :p :m1 , :m2 .
+:m1 :s :n1 .
+:m2 :s :n1 .
+:n1 :t :n2 .
+:n2 :q :n3 .
+:n2 :s :m1 .

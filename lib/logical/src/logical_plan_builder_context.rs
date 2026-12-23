@@ -301,8 +301,14 @@ impl RdfFusionLogicalPlanBuilderContext {
         subject: TermPattern,
         object: TermPattern,
     ) -> RdfFusionLogicalPlanBuilder {
-        let node =
-            PropertyPathNode::new(active_graph, graph_variable, subject, path, object);
+        let node = PropertyPathNode::new(
+            self.storage_encoding(),
+            active_graph,
+            graph_variable,
+            subject,
+            path,
+            object,
+        );
         RdfFusionLogicalPlanBuilder::new(self.clone(), create_extension_plan(node))
     }
 }

@@ -1,15 +1,18 @@
 use crate::ActiveGraph;
-use crate::paths::PATH_TABLE_DFSCHEMA;
+use crate::paths::create_path_table_schema;
+use crate::paths::path_node::rewrite::path_encoding_for;
 use crate::patterns::compute_schema_for_pattern;
 use datafusion::common::{DFSchemaRef, plan_err};
 use datafusion::logical_expr::{Expr, LogicalPlan, UserDefinedLogicalNodeCore};
 use rdf_fusion_common::{BlankNodeMatchingMode, DFResult};
 use rdf_fusion_common::{PropertyPathExpression, TermPattern, Variable};
+use rdf_fusion_encoding::QuadStorageEncoding;
 use std::cmp::Ordering;
 use std::fmt;
 
 #[derive(PartialEq, Eq, Hash)]
 pub struct PropertyPathNode {
+    encoding: QuadStorageEncoding,
     active_graph: ActiveGraph,
     graph_name_var: Option<Variable>,
     subject: TermPattern,
@@ -20,14 +23,18 @@ pub struct PropertyPathNode {
 
 impl PropertyPathNode {
     pub fn new(
+        storage_encoding: &QuadStorageEncoding,
         active_graph: ActiveGraph,
         graph_name_var: Option<Variable>,
         subject: TermPattern,
         path: PropertyPathExpression,
         object: TermPattern,
     ) -> Self {
-        let schema = compute_schema(graph_name_var.as_ref(), &subject, &object);
+        let encoding = path_encoding_for(storage_encoding, &subject, &path, &object);
+        let schema =
+            compute_schema(&encoding, graph_name_var.as_ref(), &subject, &object);
         Self {
+            encoding,
             active_graph,
             graph_name_var,
             subject,
@@ -35,6 +42,10 @@ impl PropertyPathNode {
             object,
             schema,
         }
+    }
+
+    pub fn encoding(&self) -> &QuadStorageEncoding {
+        &self.encoding
     }
 
     pub fn active_graph(&self) -> &ActiveGraph {
@@ -112,6 +123,7 @@ impl UserDefinedLogicalNodeCore for PropertyPathNode {
             return plan_err!("Expected 0 expressions but got {}", exprs.len());
         }
         Ok(Self::new(
+            &self.encoding,
             self.active_graph.clone(),
             self.graph_name_var.clone(),
             self.subject.clone(),
@@ -122,6 +134,7 @@ impl UserDefinedLogicalNodeCore for PropertyPathNode {
 }
 
 fn compute_schema(
+    encoding: &QuadStorageEncoding,
     graph: Option<&Variable>,
     subject: &TermPattern,
     object: &TermPattern,
@@ -132,9 +145,6 @@ fn compute_schema(
         Some(object.clone()),
     ];
 
-    compute_schema_for_pattern(
-        &PATH_TABLE_DFSCHEMA,
-        &patterns,
-        BlankNodeMatchingMode::Variable,
-    )
+    let path_schema = create_path_table_schema(encoding);
+    compute_schema_for_pattern(&path_schema, &patterns, BlankNodeMatchingMode::Variable)
 }
