@@ -1,4 +1,6 @@
+use crate::aggregates::distinct::DistinctTypedFamilyAccumulator;
 use crate::aggregates::numeric_state::NumericState;
+use crate::aggregates::ungrouped::UngroupedAccumulator;
 use datafusion::arrow::array::{Array, ArrayRef, AsArray, BooleanArray};
 use datafusion::arrow::datatypes::{DataType, Field};
 use datafusion::common::{DataFusionError, exec_err};
@@ -7,15 +9,14 @@ use datafusion::logical_expr::utils::format_state_name;
 use datafusion::logical_expr::{
     AggregateUDF, AggregateUDFImpl, EmitTo, GroupsAccumulator, Signature, Volatility,
 };
-use datafusion::scalar::ScalarValue;
 use datafusion::{error::Result, physical_plan::Accumulator};
 use rdf_fusion_common::Decimal;
 use rdf_fusion_common::{DFResult, Numeric};
 use rdf_fusion_encoding::typed_family::{
     FamilyArray, NumericFamily, NumericFamilyArray, NumericFamilyArrayElementBuilder,
-    NumericFamilyArrayParts, TypedFamilyEncodingRef, TypedFamilyId, TypedFamilyScalar,
+    NumericFamilyArrayParts, TypedFamilyEncodingRef, TypedFamilyId,
 };
-use rdf_fusion_encoding::{EncodingArray, EncodingScalar, TermEncoding};
+use rdf_fusion_encoding::{EncodingArray, TermEncoding};
 use rdf_fusion_extensions::functions::BuiltinName;
 use std::sync::Arc;
 
@@ -71,17 +72,30 @@ impl AggregateUDFImpl for SumSparqlUDAF {
 
     fn accumulator(
         &self,
-        _acc_args: AccumulatorArgs,
+        acc_args: AccumulatorArgs,
     ) -> Result<Box<dyn Accumulator>, DataFusionError> {
-        Ok(Box::new(SparqlSumAccumulator::new(Arc::clone(
-            &self.encoding,
-        ))))
+        let groups = SparqlSumGroupsAccumulator::new(Arc::clone(&self.encoding));
+        let accumulator = UngroupedAccumulator::try_new(groups, &self.data_type)?;
+        if acc_args.is_distinct {
+            return Ok(Box::new(DistinctTypedFamilyAccumulator::new(
+                Box::new(accumulator),
+                Arc::clone(&self.encoding),
+                TypedFamilyId::Numeric,
+            )));
+        }
+        Ok(Box::new(accumulator))
     }
 
     fn state_fields(
         &self,
         args: StateFieldsArgs,
     ) -> Result<Vec<Arc<Field>>, DataFusionError> {
+        if args.is_distinct {
+            return Ok(vec![DistinctTypedFamilyAccumulator::state_field(
+                args.name,
+                &self.data_type,
+            )]);
+        }
         Ok(vec![Arc::new(Field::new(
             format_state_name(args.name, "sum"),
             self.data_type.clone(),
@@ -104,59 +118,6 @@ impl AggregateUDFImpl for SumSparqlUDAF {
 }
 
 #[derive(Debug)]
-pub(crate) struct SparqlSumAccumulator {
-    encoding: TypedFamilyEncodingRef,
-    sum: NumericState,
-}
-
-impl SparqlSumAccumulator {
-    /// Creates a new [`SparqlSumAccumulator`].
-    pub fn new(encoding: TypedFamilyEncodingRef) -> Self {
-        SparqlSumAccumulator {
-            encoding,
-            sum: NumericState::new_untouched_integer(0),
-        }
-    }
-
-    /// Evaluates the sum.
-    fn evaluate_sum(&self) -> DFResult<TypedFamilyScalar> {
-        match self.sum.to_numeric() {
-            Ok(numeric) => {
-                let numeric_scalar = NumericFamilyArray::new_scalar_from_numeric(numeric);
-                self.encoding.create_scalar_from_family::<NumericFamily>(
-                    numeric_scalar.to_scalar_value(),
-                )
-            }
-            Err(_) => Ok(self.encoding.create_scalar_null()),
-        }
-    }
-}
-
-impl Accumulator for SparqlSumAccumulator {
-    fn update_batch(&mut self, values: &[ArrayRef]) -> Result<()> {
-        self.sum.acc_sum(&self.encoding, &values[0], true)?;
-        Ok(())
-    }
-
-    fn evaluate(&mut self) -> DFResult<ScalarValue> {
-        Ok(self.evaluate_sum()?.into_scalar_value())
-    }
-
-    fn size(&self) -> usize {
-        size_of_val(self)
-    }
-
-    fn state(&mut self) -> DFResult<Vec<ScalarValue>> {
-        Ok(vec![self.evaluate_sum()?.into_scalar_value()])
-    }
-
-    fn merge_batch(&mut self, states: &[ArrayRef]) -> Result<()> {
-        self.sum.acc_sum(&self.encoding, &states[0], false)?;
-        Ok(())
-    }
-}
-
-#[derive(Debug)]
 pub(crate) struct SparqlSumGroupsAccumulator {
     encoding: TypedFamilyEncodingRef,
     /// Holds the running sum for each group
@@ -172,9 +133,14 @@ impl SparqlSumGroupsAccumulator {
         }
     }
 
-    fn update_batch_impl<const IGNORE_NULLS: bool>(
+    /// Removes the groups from the accumulator and returns their sums.
+    pub fn emit(&mut self, emit_to: EmitTo) -> Vec<NumericState> {
+        emit_to.take_needed(&mut self.sums)
+    }
+
+    fn add_values(
         &mut self,
-        values: &[ArrayRef],
+        values: &ArrayRef,
         group_indices: &[usize],
         opt_filter: Option<&BooleanArray>,
         total_num_groups: usize,
@@ -182,9 +148,8 @@ impl SparqlSumGroupsAccumulator {
         self.sums
             .resize(total_num_groups, NumericState::new_untouched_integer(0));
 
-        let arr = self.encoding.try_new_array(Arc::clone(&values[0]))?;
+        let arr = self.encoding.try_new_array(Arc::clone(values))?;
 
-        let null_type_id = self.encoding.null_family_type_id();
         let numeric_type_id = self
             .encoding
             .find_typed_family_type_id(TypedFamilyId::Numeric)
@@ -201,13 +166,12 @@ impl SparqlSumGroupsAccumulator {
         match opt_filter {
             None => {
                 for (row_idx, &group_idx) in group_indices.iter().enumerate() {
-                    process_numeric_row::<IGNORE_NULLS>(
+                    process_numeric_row(
                         &mut self.sums,
                         row_idx,
                         group_idx,
                         type_ids,
                         offsets,
-                        null_type_id,
                         numeric_type_id,
                         &numeric_family_parts,
                     )?;
@@ -217,13 +181,12 @@ impl SparqlSumGroupsAccumulator {
                 for (row_idx, &group_idx) in group_indices.iter().enumerate() {
                     // Combine the validity and boolean check for cleaner logic
                     if filter.is_valid(row_idx) && filter.value(row_idx) {
-                        process_numeric_row::<IGNORE_NULLS>(
+                        process_numeric_row(
                             &mut self.sums,
                             row_idx,
                             group_idx,
                             type_ids,
                             offsets,
-                            null_type_id,
                             numeric_type_id,
                             &numeric_family_parts,
                         )?;
@@ -237,23 +200,18 @@ impl SparqlSumGroupsAccumulator {
         /// Implements the processing logic for a single row.
         #[inline(always)]
         #[allow(clippy::too_many_arguments)]
-        fn process_numeric_row<const IGNORE_NULLS: bool>(
+        fn process_numeric_row(
             sums: &mut [NumericState],
             row_idx: usize,
             group_idx: usize,
             type_ids: &[i8],
             offsets: &[i32],
-            null_type_id: i8,
             numeric_type_id: i8,
             numeric_family_parts: &NumericFamilyArrayParts<'_>,
         ) -> Result<(), DataFusionError> {
             let top_type_id = type_ids[row_idx];
 
-            if top_type_id == null_type_id {
-                if !IGNORE_NULLS {
-                    sums[group_idx] = NumericState::error();
-                }
-            } else if top_type_id == numeric_type_id {
+            if top_type_id == numeric_type_id {
                 let offset = offsets[row_idx] as usize;
                 let num_type_id = numeric_family_parts.type_ids[offset];
                 let num_offset = numeric_family_parts.offsets[offset] as usize;
@@ -285,7 +243,7 @@ impl SparqlSumGroupsAccumulator {
                     }
                 }
             } else {
-                // Set an error if the type is not numeric or ignored
+                // Adding an unbound value or a value that is not numeric is an error.
                 sums[group_idx] = NumericState::error();
             }
 
@@ -302,16 +260,11 @@ impl GroupsAccumulator for SparqlSumGroupsAccumulator {
         opt_filter: Option<&BooleanArray>,
         total_num_groups: usize,
     ) -> Result<(), DataFusionError> {
-        self.update_batch_impl::<true>(
-            values,
-            group_indices,
-            opt_filter,
-            total_num_groups,
-        )
+        self.add_values(&values[0], group_indices, opt_filter, total_num_groups)
     }
 
     fn evaluate(&mut self, emit_to: EmitTo) -> Result<ArrayRef, DataFusionError> {
-        let states = emit_to.take_needed(&mut self.sums);
+        let states = self.emit(emit_to);
         let mut builder = NumericFamilyArrayElementBuilder::with_capacity(states.len());
 
         for state in states {
@@ -338,7 +291,7 @@ impl GroupsAccumulator for SparqlSumGroupsAccumulator {
         group_indices: &[usize],
         total_num_groups: usize,
     ) -> Result<(), DataFusionError> {
-        self.update_batch_impl::<false>(states, group_indices, None, total_num_groups)
+        self.add_values(&states[0], group_indices, None, total_num_groups)
     }
 
     /// Converts each row of a batch to the state of a group that consists only of this row.
@@ -352,16 +305,14 @@ impl GroupsAccumulator for SparqlSumGroupsAccumulator {
         values: &[ArrayRef],
         opt_filter: Option<&BooleanArray>,
     ) -> Result<Vec<ArrayRef>, DataFusionError> {
-        let array = self.encoding.try_new_array(Arc::clone(&values[0]))?;
-        let null_type_id = self.encoding.null_family_type_id();
-        if opt_filter.is_none() && !array.type_ids().contains(&null_type_id) {
+        // A value is the sum of itself. Unbound values and values that are not numeric remain errors.
+        if opt_filter.is_none() {
             return Ok(vec![Arc::clone(&values[0])]);
         }
 
-        // Values are valid states, except for unbound values: they must be ignored, while a null
-        // state represents an error. Hence, let `update_batch` compute the states, with a separate
-        // group for each row.
-        let num_rows = array.len();
+        // The sum of a row that does not pass the filter is 0. Hence, let `update_batch` compute the
+        // states, with a separate group for each row.
+        let num_rows = values[0].len();
         let group_indices = (0..num_rows).collect::<Vec<_>>();
         let mut groups = Self::new(Arc::clone(&self.encoding));
         groups.update_batch(values, &group_indices, opt_filter, num_rows)?;
@@ -420,11 +371,11 @@ mod tests {
         assert_snapshot!(
             run_test(typed_array).await,
             @"
-        +----------------------------------+
-        | SUM(?table?.a)                   |
-        +----------------------------------+
-        | {rdf-fusion.numeric={integer=3}} |
-        +----------------------------------+
+        +--------------------+
+        | SUM(?table?.a)     |
+        +--------------------+
+        | {rdf-fusion.null=} |
+        +--------------------+
         ");
 
         Ok(())
@@ -472,7 +423,7 @@ mod tests {
 
         // Map rows to groups:
         // Group 0: 10, 30 -> Sum: 40
-        // Group 1: 20, Null -> Sum: 20 (Null ignored)
+        // Group 1: 20, Null -> Sum: Null (adding an unbound value is an error)
         // Group 2: 50 -> Sum: 50
         let group_indices = vec![0, 1, 0, 1, 2];
         let total_num_groups = 3;
@@ -487,7 +438,7 @@ mod tests {
         | result                            |
         +-----------------------------------+
         | {rdf-fusion.numeric={integer=40}} |
-        | {rdf-fusion.numeric={integer=20}} |
+        | {rdf-fusion.null=}                |
         | {rdf-fusion.numeric={integer=50}} |
         +-----------------------------------+
         "

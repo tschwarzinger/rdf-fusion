@@ -1,19 +1,21 @@
-use crate::aggregates::{sparql_count, sparql_sum};
-use datafusion::arrow::array::{ArrayRef, BooleanArray};
-use datafusion::arrow::datatypes::{DataType, Field};
-use datafusion::common::DataFusionError;
+use crate::aggregates::distinct::DistinctTypedFamilyAccumulator;
+use crate::aggregates::sum::SparqlSumGroupsAccumulator;
+use crate::aggregates::ungrouped::UngroupedAccumulator;
+use datafusion::arrow::array::{Array, ArrayRef, AsArray, BooleanArray, Int64Array};
+use datafusion::arrow::datatypes::{DataType, Field, Int64Type};
 use datafusion::logical_expr::function::{AccumulatorArgs, StateFieldsArgs};
+use datafusion::logical_expr::utils::format_state_name;
 use datafusion::logical_expr::{
     AggregateUDF, AggregateUDFImpl, EmitTo, GroupsAccumulator, Signature, Volatility,
 };
 use datafusion::physical_plan::Accumulator;
 use datafusion::scalar::ScalarValue;
-use rdf_fusion_common::DFResult;
-use rdf_fusion_compute::numeric::{NumericBinaryOp, apply_typed_family_binary};
+use rdf_fusion_common::{DFResult, Numeric};
 use rdf_fusion_encoding::typed_family::{
-    NumericFamily, NumericFamilyArray, TypedFamilyArgs, TypedFamilyEncodingRef,
+    NumericFamily, NumericFamilyArray, NumericFamilyArrayElementBuilder,
+    TypedFamilyEncodingRef, TypedFamilyId,
 };
-use rdf_fusion_encoding::{EncodingArray, EncodingDatum, EncodingScalar, TermEncoding};
+use rdf_fusion_encoding::{EncodingArray, EncodingScalar, TermEncoding};
 use rdf_fusion_extensions::functions::BuiltinName;
 use std::sync::Arc;
 
@@ -31,8 +33,6 @@ pub struct SparqlAvgUDAF {
     signature: Signature,
     encoding: TypedFamilyEncodingRef,
     data_type: DataType,
-    sum_inner: AggregateUDF,
-    count_inner: AggregateUDF,
 }
 
 // The signature is derived from the other fields and expensive to hash.
@@ -41,8 +41,6 @@ impl std::hash::Hash for SparqlAvgUDAF {
         self.name.hash(state);
         self.encoding.hash(state);
         self.data_type.hash(state);
-        self.sum_inner.hash(state);
-        self.count_inner.hash(state);
     }
 }
 
@@ -50,16 +48,11 @@ impl SparqlAvgUDAF {
     pub fn new(encoding: TypedFamilyEncodingRef) -> Self {
         let data_type = encoding.data_type().clone();
 
-        let sum_inner = sparql_sum(Arc::clone(&encoding));
-        let count_inner = sparql_count(Arc::clone(&encoding));
-
         Self {
             name: BuiltinName::Avg.to_string(),
             signature: Signature::exact(vec![data_type.clone()], Volatility::Immutable),
             encoding,
             data_type,
-            sum_inner,
-            count_inner,
         }
     }
 }
@@ -78,53 +71,50 @@ impl AggregateUDFImpl for SparqlAvgUDAF {
     }
 
     fn accumulator(&self, acc_args: AccumulatorArgs) -> DFResult<Box<dyn Accumulator>> {
-        let sum_acc = self.sum_inner.inner().accumulator(acc_args.clone())?;
-        let count_acc = self.count_inner.inner().accumulator(acc_args)?;
-        Ok(Box::new(SparqlAvgAccumulator::new(
-            Arc::clone(&self.encoding),
-            sum_acc,
-            count_acc,
-        )))
+        let groups = SparqlAvgGroupsAccumulator::new(Arc::clone(&self.encoding));
+        let accumulator = UngroupedAccumulator::try_new(groups, &self.data_type)?;
+        if acc_args.is_distinct {
+            return Ok(Box::new(DistinctTypedFamilyAccumulator::new(
+                Box::new(accumulator),
+                Arc::clone(&self.encoding),
+                TypedFamilyId::Numeric,
+            )));
+        }
+        Ok(Box::new(accumulator))
     }
 
     fn state_fields(&self, args: StateFieldsArgs) -> DFResult<Vec<Arc<Field>>> {
-        let args_clone = StateFieldsArgs {
-            name: args.name,
-            input_fields: args.input_fields,
-            return_field: Arc::clone(&args.return_field),
-            ordering_fields: args.ordering_fields,
-            is_distinct: args.is_distinct,
-        };
-
-        let mut fields = self.sum_inner.inner().state_fields(args)?;
-        let mut count_fields = self.count_inner.inner().state_fields(args_clone)?;
-        fields.append(&mut count_fields);
-
-        Ok(fields)
+        if args.is_distinct {
+            return Ok(vec![DistinctTypedFamilyAccumulator::state_field(
+                args.name,
+                &self.data_type,
+            )]);
+        }
+        Ok(vec![
+            Arc::new(Field::new(
+                format_state_name(args.name, "sum"),
+                self.data_type.clone(),
+                true,
+            )),
+            Arc::new(Field::new(
+                format_state_name(args.name, "count"),
+                DataType::Int64,
+                false,
+            )),
+        ])
     }
 
     fn groups_accumulator_supported(&self, args: AccumulatorArgs) -> bool {
-        self.sum_inner
-            .inner()
-            .groups_accumulator_supported(args.clone())
-            && self.count_inner.inner().groups_accumulator_supported(args)
+        !args.is_distinct
     }
 
     fn create_groups_accumulator(
         &self,
-        args: AccumulatorArgs,
+        _args: AccumulatorArgs,
     ) -> DFResult<Box<dyn GroupsAccumulator>> {
-        let sum_acc = self
-            .sum_inner
-            .inner()
-            .create_groups_accumulator(args.clone())?;
-        let count_acc = self.count_inner.inner().create_groups_accumulator(args)?;
-
-        Ok(Box::new(SparqlAvgGroupsAccumulator::new(
-            Arc::clone(&self.encoding),
-            sum_acc,
-            count_acc,
-        )))
+        Ok(Box::new(SparqlAvgGroupsAccumulator::new(Arc::clone(
+            &self.encoding,
+        ))))
     }
 
     fn default_value(&self, _data_type: &DataType) -> DFResult<ScalarValue> {
@@ -135,103 +125,28 @@ impl AggregateUDFImpl for SparqlAvgUDAF {
     }
 }
 
+/// Computes the [average](https://www.w3.org/TR/sparql11-query/#defn_aggAvg) of each group:
+///
+/// - 0 if there are no values
+/// - unbound if any value is unbound or not numeric, as their sum is an error
+/// - `Sum(M) / Count(M)` otherwise
+///
+/// By the definition in the specification, the average of only unbound values is 0, as `Count` does
+/// not include them. We deliberately return unbound to be consistent with `SUM` and Oxigraph.
 #[derive(Debug)]
-pub(crate) struct SparqlAvgAccumulator {
-    encoding: TypedFamilyEncodingRef,
-    sum_acc: Box<dyn Accumulator>,
-    count_acc: Box<dyn Accumulator>,
-}
-
-impl SparqlAvgAccumulator {
-    pub fn new(
-        encoding: TypedFamilyEncodingRef,
-        sum_acc: Box<dyn Accumulator>,
-        count_acc: Box<dyn Accumulator>,
-    ) -> Self {
-        Self {
-            encoding,
-            sum_acc,
-            count_acc,
-        }
-    }
-}
-
-impl Accumulator for SparqlAvgAccumulator {
-    fn update_batch(&mut self, values: &[ArrayRef]) -> DFResult<()> {
-        self.sum_acc.update_batch(values)?;
-        self.count_acc.update_batch(values)?;
-        Ok(())
-    }
-
-    fn evaluate(&mut self) -> DFResult<ScalarValue> {
-        let sum_res = self.sum_acc.evaluate()?;
-        let count_res = self.count_acc.evaluate()?;
-
-        // Construct the expected '0' scalar for comparison and fallback
-        let zero = NumericFamilyArray::new_integer_scalar(0);
-        let zero_scalar = self
-            .encoding
-            .create_scalar_from_family::<NumericFamily>(zero.to_scalar_value())
-            .map(|tf| tf.into_scalar_value())?;
-
-        // If the multiset is empty (Count == 0), AVG is 0.
-        if count_res == zero_scalar {
-            return Ok(zero_scalar);
-        }
-
-        let sum_res_tf = self.encoding.try_new_scalar(sum_res)?;
-        let count_res_tf = self.encoding.try_new_scalar(count_res)?;
-
-        let args = TypedFamilyArgs::new_unchecked(
-            1,
-            vec![
-                EncodingDatum::Scalar(sum_res_tf),
-                EncodingDatum::Scalar(count_res_tf),
-            ],
-        );
-        let div = apply_typed_family_binary(&args, NumericBinaryOp::Div)?;
-        let scalar = div.try_as_scalar(0).expect("length is valid");
-        Ok(scalar.into_scalar_value())
-    }
-
-    fn size(&self) -> usize {
-        size_of_val(self)
-            + (self.sum_acc.size() - size_of_val(&self.sum_acc))
-            + (self.count_acc.size() - size_of_val(&self.count_acc))
-    }
-
-    fn state(&mut self) -> DFResult<Vec<ScalarValue>> {
-        let mut state = self.sum_acc.state()?;
-        state.append(&mut self.count_acc.state()?);
-        Ok(state)
-    }
-
-    fn merge_batch(&mut self, states: &[ArrayRef]) -> DFResult<()> {
-        let sum_states = &states[0..1];
-        let count_states = &states[1..];
-
-        self.sum_acc.merge_batch(sum_states)?;
-        self.count_acc.merge_batch(count_states)?;
-        Ok(())
-    }
-}
-
 pub(crate) struct SparqlAvgGroupsAccumulator {
     encoding: TypedFamilyEncodingRef,
-    sum_acc: Box<dyn GroupsAccumulator>,
-    count_acc: Box<dyn GroupsAccumulator>,
+    sums: SparqlSumGroupsAccumulator,
+    /// The number of values of each group.
+    counts: Vec<i64>,
 }
 
 impl SparqlAvgGroupsAccumulator {
-    pub fn new(
-        encoding: TypedFamilyEncodingRef,
-        sum_acc: Box<dyn GroupsAccumulator>,
-        count_acc: Box<dyn GroupsAccumulator>,
-    ) -> Self {
+    pub fn new(encoding: TypedFamilyEncodingRef) -> Self {
         Self {
+            sums: SparqlSumGroupsAccumulator::new(Arc::clone(&encoding)),
             encoding,
-            sum_acc,
-            count_acc,
+            counts: Vec::new(),
         }
     }
 }
@@ -244,45 +159,42 @@ impl GroupsAccumulator for SparqlAvgGroupsAccumulator {
         opt_filter: Option<&BooleanArray>,
         total_num_groups: usize,
     ) -> DFResult<()> {
-        self.sum_acc
+        self.sums
             .update_batch(values, group_indices, opt_filter, total_num_groups)?;
-        self.count_acc.update_batch(
-            values,
-            group_indices,
-            opt_filter,
-            total_num_groups,
-        )?;
+
+        self.counts.resize(total_num_groups, 0);
+        let is_selected = is_selected(values[0].len(), opt_filter);
+        for (&group, is_selected) in group_indices.iter().zip(is_selected) {
+            self.counts[group] += i64::from(is_selected);
+        }
         Ok(())
     }
 
     fn evaluate(&mut self, emit_to: EmitTo) -> DFResult<ArrayRef> {
-        let sum_res = self.sum_acc.evaluate(emit_to)?;
-        let count_res = self.count_acc.evaluate(emit_to)?;
+        let sums = self.sums.emit(emit_to);
+        let counts = emit_to.take_needed(&mut self.counts);
 
-        assert_eq!(
-            sum_res.len(),
-            count_res.len(),
-            "Both accumulators must return the same length."
-        );
-        let len = sum_res.len();
-
-        let sum_res = self.encoding.try_new_array(sum_res)?;
-        let count_res = self.encoding.try_new_array(count_res)?;
-
-        let args = TypedFamilyArgs::new_unchecked(
-            len,
-            vec![
-                EncodingDatum::Array(sum_res),
-                EncodingDatum::Array(count_res),
-            ],
-        );
-        let div = apply_typed_family_binary(&args, NumericBinaryOp::Div)?;
-        Ok(div.into_array_ref())
+        let mut builder = NumericFamilyArrayElementBuilder::with_capacity(sums.len());
+        for (sum, count) in sums.into_iter().zip(counts) {
+            if sum.is_error {
+                builder.append_null();
+            } else if count == 0 {
+                builder.append_numeric(Numeric::Integer(0.into()));
+            } else {
+                match sum.value.div(Numeric::Integer(count.into())) {
+                    Ok(average) => builder.append_numeric(average),
+                    Err(_) => builder.append_null(),
+                }
+            }
+        }
+        let averages = self.encoding.create_array_from_family(builder.finish())?;
+        Ok(averages.into_array_ref())
     }
 
     fn state(&mut self, emit_to: EmitTo) -> DFResult<Vec<ArrayRef>> {
-        let mut state = self.sum_acc.state(emit_to)?;
-        state.append(&mut self.count_acc.state(emit_to)?);
+        let mut state = self.sums.state(emit_to)?;
+        let counts = emit_to.take_needed(&mut self.counts);
+        state.push(Arc::new(Int64Array::from(counts)));
         Ok(state)
     }
 
@@ -291,14 +203,15 @@ impl GroupsAccumulator for SparqlAvgGroupsAccumulator {
         states: &[ArrayRef],
         group_indices: &[usize],
         total_num_groups: usize,
-    ) -> Result<(), DataFusionError> {
-        let sum_states = &states[0..1];
-        let count_states = &states[1..];
+    ) -> DFResult<()> {
+        self.sums
+            .merge_batch(&states[..1], group_indices, total_num_groups)?;
 
-        self.sum_acc
-            .merge_batch(sum_states, group_indices, total_num_groups)?;
-        self.count_acc
-            .merge_batch(count_states, group_indices, total_num_groups)?;
+        self.counts.resize(total_num_groups, 0);
+        let counts = states[1].as_primitive::<Int64Type>();
+        for (&group, &count) in group_indices.iter().zip(counts.values()) {
+            self.counts[group] += count;
+        }
         Ok(())
     }
 
@@ -306,13 +219,25 @@ impl GroupsAccumulator for SparqlAvgGroupsAccumulator {
         &self,
         values: &[ArrayRef],
         opt_filter: Option<&BooleanArray>,
-    ) -> Result<Vec<ArrayRef>, DataFusionError> {
-        let mut state = self.sum_acc.convert_to_state(values, opt_filter)?;
-        state.append(&mut self.count_acc.convert_to_state(values, opt_filter)?);
+    ) -> DFResult<Vec<ArrayRef>> {
+        let mut state = self.sums.convert_to_state(values, opt_filter)?;
+        let is_selected = is_selected(values[0].len(), opt_filter);
+        let counts = is_selected.map(i64::from).collect::<Vec<_>>();
+        state.push(Arc::new(Int64Array::from(counts)));
         Ok(state)
     }
 
     fn size(&self) -> usize {
-        size_of_val(self) + self.sum_acc.size() + self.count_acc.size()
+        size_of_val(self) + self.sums.size() + self.counts.capacity() * size_of::<i64>()
     }
+}
+
+/// Returns for each of the rows whether it passes the filter.
+fn is_selected(
+    num_rows: usize,
+    opt_filter: Option<&BooleanArray>,
+) -> impl Iterator<Item = bool> {
+    (0..num_rows).map(move |row| {
+        opt_filter.is_none_or(|filter| filter.is_valid(row) && filter.value(row))
+    })
 }

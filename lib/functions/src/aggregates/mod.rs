@@ -1,9 +1,11 @@
 mod avg;
 mod count;
+mod distinct;
 mod group_concat;
 mod min_max;
 mod numeric_state;
 mod sum;
+mod ungrouped;
 
 pub use avg::*;
 pub use count::*;

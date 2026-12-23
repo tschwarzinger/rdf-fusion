@@ -435,8 +435,9 @@ impl NumericFamilyArray {
             return NumericFamilyArray::new_null_scalar();
         }
 
+        let parts = self.as_parts();
         for i in 0..self.union_array().len() {
-            sum = match sum.checked_add(self.get_numeric(i)) {
+            sum = match sum.checked_add(parts.get_numeric(i)) {
                 Ok(v) => v,
                 Err(_) => return NumericFamilyArray::new_null_scalar(),
             }
@@ -450,12 +451,13 @@ impl NumericFamilyArray {
     {
         let len = self.union_array().len();
         let is_null = self.null_buffer();
+        let parts = self.as_parts();
         let mut builder = NumericFamilyArrayElementBuilder::with_capacity(len);
         for i in 0..len {
             if is_null.is_null(i) {
                 builder.append_null();
             } else {
-                let res = f(self.get_numeric(i));
+                let res = f(parts.get_numeric(i));
                 match res {
                     Ok(v) => builder.append_numeric(v),
                     Err(_) => builder.append_null(),
@@ -503,11 +505,12 @@ impl NumericFamilyArray {
     pub fn is_not_zero(&self) -> AResult<BooleanArray> {
         let mut builder = BooleanBuilder::with_capacity(self.inner().len());
         let is_null = self.null_buffer();
+        let parts = self.as_parts();
         for i in 0..self.inner().len() {
             if is_null.is_null(i) {
                 builder.append_null();
             } else {
-                let is_not_zero = !self.get_numeric(i).is_zero();
+                let is_not_zero = !parts.get_numeric(i).is_zero();
                 builder.append_value(is_not_zero);
             }
         }
@@ -544,15 +547,15 @@ impl FamilyArray for NumericFamilyArray {
     }
 
     fn comparator(&self, other: &Self) -> Option<FamilyComparator> {
-        let lhs = self.clone();
         let lhs_nulls = self.null_buffer();
-
-        let rhs = other.clone();
         let rhs_nulls = other.null_buffer();
 
+        let lhs = NumericAccessor::new(self);
+        let rhs = NumericAccessor::new(other);
+
         let inner: FamilyComparator = Box::new(move |lhs_idx, rhs_idx| {
-            let lhs_val = lhs.get_numeric(lhs_idx);
-            let rhs_val = rhs.get_numeric(rhs_idx);
+            let lhs_val = lhs.get(lhs_idx);
+            let rhs_val = rhs.get(rhs_idx);
             lhs_val.partial_cmp(&rhs_val)
         });
 
@@ -566,12 +569,13 @@ impl FamilyArray for NumericFamilyArray {
     fn pretty_print(&self) -> Result<StringArray, ArrowError> {
         let len = self.inner_ref().len();
         let is_null = self.null_buffer();
+        let parts = self.as_parts();
         Ok((0..len)
             .map(|i| {
                 if is_null.is_null(i) {
                     None
                 } else {
-                    Some(self.get_numeric(i).to_string())
+                    Some(parts.get_numeric(i).to_string())
                 }
             })
             .collect::<StringArray>())
@@ -619,11 +623,12 @@ impl FamilyArray for NumericFamilyArray {
             self.inner_ref().len() * 8,
         );
         let is_null = self.null_buffer();
+        let parts = self.as_parts();
         for i in 0..self.inner_ref().len() {
             if is_null.is_null(i) {
                 builder.append_null();
             } else {
-                let n = self.get_numeric(i);
+                let n = parts.get_numeric(i);
                 let d = Double::from(n);
                 builder.append_value(d.to_be_bytes());
             }
@@ -640,6 +645,74 @@ pub struct NumericFamilyArrayParts<'arr> {
     pub decimals: &'arr Decimal128Array,
     pub ints: &'arr Int32Array,
     pub integers: &'arr Int64Array,
+}
+
+impl NumericFamilyArrayParts<'_> {
+    /// Returns the non-null numeric value at `index` without downcasting child arrays.
+    #[inline]
+    pub fn get_numeric(&self, index: usize) -> Numeric {
+        let offset = self.offsets[index] as usize;
+        match self.type_ids[index] {
+            NumericFamily::FLOAT_TYPE_ID => {
+                Numeric::Float(self.floats.value(offset).into())
+            }
+            NumericFamily::DOUBLE_TYPE_ID => {
+                Numeric::Double(self.doubles.value(offset).into())
+            }
+            NumericFamily::DECIMAL_TYPE_ID => Numeric::Decimal(Decimal::from_be_bytes(
+                self.decimals.value(offset).to_be_bytes(),
+            )),
+            NumericFamily::INT_TYPE_ID => Numeric::Int(self.ints.value(offset).into()),
+            NumericFamily::INTEGER_TYPE_ID => {
+                Numeric::Integer(self.integers.value(offset).into())
+            }
+            _ => unreachable!(),
+        }
+    }
+}
+
+/// Provides fast, downcast-free access to the values of a [`NumericFamilyArray`].
+struct NumericAccessor {
+    type_ids: ScalarBuffer<i8>,
+    offsets: ScalarBuffer<i32>,
+    floats: ScalarBuffer<f32>,
+    doubles: ScalarBuffer<f64>,
+    decimals: ScalarBuffer<i128>,
+    ints: ScalarBuffer<i32>,
+    integers: ScalarBuffer<i64>,
+}
+
+impl NumericAccessor {
+    fn new(array: &NumericFamilyArray) -> Self {
+        let parts = array.as_parts();
+        Self {
+            type_ids: parts.type_ids.clone(),
+            offsets: parts.offsets.clone(),
+            floats: parts.floats.values().clone(),
+            doubles: parts.doubles.values().clone(),
+            decimals: parts.decimals.values().clone(),
+            ints: parts.ints.values().clone(),
+            integers: parts.integers.values().clone(),
+        }
+    }
+
+    /// Returns the non-null numeric value at `index`.
+    #[inline]
+    fn get(&self, index: usize) -> Numeric {
+        let offset = self.offsets[index] as usize;
+        match self.type_ids[index] {
+            NumericFamily::FLOAT_TYPE_ID => Numeric::Float(self.floats[offset].into()),
+            NumericFamily::DOUBLE_TYPE_ID => Numeric::Double(self.doubles[offset].into()),
+            NumericFamily::DECIMAL_TYPE_ID => Numeric::Decimal(Decimal::from_be_bytes(
+                self.decimals[offset].to_be_bytes(),
+            )),
+            NumericFamily::INT_TYPE_ID => Numeric::Int(self.ints[offset].into()),
+            NumericFamily::INTEGER_TYPE_ID => {
+                Numeric::Integer(self.integers[offset].into())
+            }
+            _ => unreachable!(),
+        }
+    }
 }
 
 /// A builder for creating an array of the [`NumericFamily`].
@@ -870,6 +943,7 @@ mod tests {
     use datafusion::arrow::record_batch::RecordBatch;
     use datafusion::arrow::util::pretty::pretty_format_batches;
     use insta::assert_snapshot;
+    use std::cmp::Ordering;
 
     #[test]
     fn test_numeric_family_pretty_print() {
@@ -910,5 +984,24 @@ mod tests {
 
         assert!(!null_buffer.is_null(0));
         assert!(null_buffer.is_null(1));
+    }
+
+    #[test]
+    fn comparator_compares_integers_with_each_other_and_other_types() {
+        let mut builder = NumericFamilyArrayElementBuilder::with_capacity(4);
+        builder.append_numeric(Numeric::Integer(1.into()));
+        builder.append_numeric(Numeric::Integer(3.into()));
+        builder.append_numeric(Numeric::Double(2.5.into()));
+        builder.append_null();
+        let array = builder.finish();
+
+        let compare = array.comparator(&array).unwrap();
+
+        assert_eq!(compare(0, 1), Some(Ordering::Less));
+        assert_eq!(compare(1, 1), Some(Ordering::Equal));
+        assert_eq!(compare(1, 2), Some(Ordering::Greater));
+        assert_eq!(compare(2, 0), Some(Ordering::Greater));
+        // Nulls are the smallest values.
+        assert_eq!(compare(0, 3), Some(Ordering::Greater));
     }
 }

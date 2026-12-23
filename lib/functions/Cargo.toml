@@ -18,6 +18,7 @@ rdf-fusion-compute.workspace = true
 rdf-fusion-extensions.workspace = true
 rdf-fusion-encoding.workspace = true
 rdf-fusion-common.workspace = true
+indexmap.workspace = true
 itertools.workspace = true
 md-5.workspace = true
 sha1.workspace = true
@@ -43,4 +44,8 @@ harness = false
 
 [[bench]]
 name = "scalar_binary"
+harness = false
+
+[[bench]]
+name = "aggregate"
 harness = false

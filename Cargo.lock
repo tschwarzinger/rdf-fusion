@@ -5181,6 +5181,7 @@ dependencies = [
  "criterion",
  "datafusion",
  "futures",
+ "indexmap",
  "insta",
  "itertools 0.15.0",
  "md-5 0.11.0",
