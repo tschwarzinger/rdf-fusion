@@ -20,15 +20,19 @@ use std::str::FromStr;
 use std::sync::Arc;
 use tower_http::trace::{HttpMakeClassifier, TraceLayer};
 use tracing::{Level, error};
+use utoipa::OpenApi;
+use utoipa_axum::router::OpenApiRouter;
 
 mod app;
 mod config;
 mod error;
+mod openapi;
 mod repositories;
 mod state;
 mod task_stream;
 
 use crate::app::create_app_routes;
+use crate::openapi::{ApiDoc, SWAGGER_UI_PATH, create_swagger_ui};
 use crate::repositories::create_repositories_routes;
 pub use config::ServerConfig;
 pub use state::AppState;
@@ -77,10 +81,16 @@ pub async fn serve(
 }
 
 pub fn create_router(app_state: AppState) -> Router {
-    Router::new()
-        .route("/", get(|| async { Redirect::permanent("/app") }))
-        .nest("/app", create_app_routes())
+    let (api_routes, api) = OpenApiRouter::with_openapi(ApiDoc::openapi())
         .nest("/repositories", create_repositories_routes())
+        .split_for_parts();
+
+    Router::new()
+        // Not permanent, as browsers would cache the redirect once there is an app to redirect to.
+        .route("/", get(|| async { Redirect::temporary(SWAGGER_UI_PATH) }))
+        .nest("/app", create_app_routes())
+        .merge(api_routes)
+        .merge(create_swagger_ui(api))
         .with_state(app_state)
         .layer(DefaultBodyLimit::disable())
         .layer(create_tracing_layer())

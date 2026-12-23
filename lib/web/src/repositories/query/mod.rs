@@ -3,6 +3,7 @@ mod results;
 
 use crate::AppState;
 use crate::error::RdfFusionServerError;
+use crate::openapi::{QUERY_EXAMPLE, QueryForm, QueryResponses};
 use crate::repositories::query::evaluate::evaluate_sparql_query;
 use crate::repositories::query::results::HandleQueryResponse;
 use crate::repositories::service_description::{
@@ -14,7 +15,17 @@ use axum::http::header::CONTENT_TYPE;
 use oxrdfio::RdfFormat;
 use rdf_fusion::execution::results::QueryResultsFormat;
 
-/// Implements the query GET API.
+/// Run a query (GET)
+///
+/// Evaluates a query as defined by the
+/// [SPARQL 1.1 Protocol](https://www.w3.org/TR/sparql11-protocol/#query-operation).
+#[utoipa::path(
+    get,
+    path = "/default/query",
+    tag = "Query",
+    params(SparqlQueryParamsRaw),
+    responses(QueryResponses)
+)]
 pub async fn handle_query_get(
     State(state): State<AppState>,
     query_params: SparqlQueryParams,
@@ -24,7 +35,32 @@ pub async fn handle_query_get(
     handle_query(&state, &query_params, rdf_format, query_format).await
 }
 
-/// Implements the query POST API.
+/// Run a query (POST)
+///
+/// Evaluates a query as defined by the
+/// [SPARQL 1.1 Protocol](https://www.w3.org/TR/sparql11-protocol/#query-operation). Use this
+/// operation for queries that are too long for a URL.
+///
+/// With `application/sparql-query`, the body is the query and the graphs are passed as URL
+/// parameters. With `application/x-www-form-urlencoded`, the body contains the query
+/// and all other parameters.
+#[utoipa::path(
+    post,
+    path = "/default/query",
+    tag = "Query",
+    params(
+        ("union-default-graph" = Option<bool>, Query, nullable = false, description = "See `GET`. Only for `application/sparql-query`."),
+        ("default-graph-uri" = Option<Vec<String>>, Query, nullable = false, description = "See `GET`. Only for `application/sparql-query`."),
+        ("named-graph-uri" = Option<Vec<String>>, Query, nullable = false, description = "See `GET`. Only for `application/sparql-query`."),
+    ),
+    request_body(
+        content(
+            (String = "application/sparql-query", example = json!(QUERY_EXAMPLE)),
+            (QueryForm = "application/x-www-form-urlencoded"),
+        ),
+    ),
+    responses(QueryResponses),
+)]
 pub async fn handle_query_post(
     State(state): State<AppState>,
     query_params: SparqlQueryParams,

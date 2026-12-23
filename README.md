@@ -98,6 +98,7 @@ By default, the image serves a read-write `delta-quads` database stored in `/dat
 podman run --rm -p 7878:7878 -v rdf-fusion-data:/data codeberg.org/rdf-fusion/rdf-fusion:latest
 ```
 
+
 The examples use Podman, but `docker` accepts the same arguments.
 The image runs as the unprivileged user `65532`.
 Named volumes (as above) work out of the box, while a bind-mounted host directory must be writable by that user

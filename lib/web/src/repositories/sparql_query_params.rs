@@ -1,23 +1,35 @@
 use crate::AppState;
 use crate::error::RdfFusionServerError;
+use crate::openapi::QUERY_EXAMPLE;
 use axum::RequestPartsExt;
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 // In contrast to the extractor of `axum`, this one supports repeated parameters.
 use axum_extra::extract::Query;
 use serde::Deserialize;
+use utoipa::IntoParams;
 
 /// The parameters of a query operation as they appear in the query string or the form body.
 ///
 /// See <https://www.w3.org/TR/sparql11-protocol/#query-operation>
-#[derive(Deserialize)]
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct SparqlQueryParamsRaw {
+    /// The SPARQL query. Without a query, `GET` returns the service description.
+    #[param(nullable = false, example = json!(QUERY_EXAMPLE))]
     pub query: Option<String>,
-    /// Not part of the SPARQL protocol.
+    /// Whether the default graph is the union of all graphs. Defaults to the setting of the
+    /// server and cannot be combined with `default-graph-uri` or `named-graph-uri`.
+    ///
+    /// Not part of the SPARQL protocol. The query engine does not support this option yet and
+    /// ignores it.
+    #[param(nullable = false)]
     #[serde(rename = "union-default-graph")]
     pub union_default_graph: Option<bool>,
+    /// The graphs that make up the default graph. Takes precedence over `FROM`.
     #[serde(default, rename = "default-graph-uri")]
     pub default_graph_uris: Vec<String>,
+    /// The graphs that are available as named graphs. Takes precedence over `FROM NAMED`.
     #[serde(default, rename = "named-graph-uri")]
     pub named_graph_uris: Vec<String>,
 }

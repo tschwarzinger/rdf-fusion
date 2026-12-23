@@ -80,6 +80,6 @@ rustdoc:
     RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items
 
 # Starts a webserver that can answer SPARQL queries
-serve location="memory:///" profile="profiling-nonlto":
-    RUSTFLAGS="-C target-cpu=native" cargo run --profile {{ profile }} --bin rdf-fusion -- --location {{ location }} serve --bind 0.0.0.0:7878 --cors
+serve profile="profiling-nonlto":
+    RUSTFLAGS="-C target-cpu=native" cargo run --profile {{ profile }} --bin rdf-fusion -- --storage-type "delta-quads" --location "memory:///" serve --bind 0.0.0.0:7878 --cors
 

@@ -28,6 +28,9 @@ tokio.workspace = true
 tokio-util.workspace = true
 anyhow.workspace = true
 tokio-stream = "0.1.18"
+utoipa.workspace = true
+utoipa-axum.workspace = true
+utoipa-swagger-ui.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true

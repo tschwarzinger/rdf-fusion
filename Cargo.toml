@@ -96,6 +96,10 @@ js-sys = "0.3"
 mediatype = "0.21"
 tower-http = { version = "0.7", features = ["cors", "trace"] }
 serde_html_form = "0.2"
+utoipa = "6.0"
+utoipa-axum = "0.3"
+# `vendored` embeds the assets of Swagger UI. Otherwise, the build script downloads them.
+utoipa-swagger-ui = { version = "10.0", features = ["axum", "vendored"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 web-sys = "0.3"

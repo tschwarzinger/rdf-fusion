@@ -1,5 +1,8 @@
 use crate::AppState;
 use crate::error::RdfFusionServerError;
+use crate::openapi::{
+    NQUADS_EXAMPLE, NTRIPLES_EXAMPLE, RDF_XML_EXAMPLE, TRIG_EXAMPLE, TURTLE_EXAMPLE,
+};
 use anyhow::anyhow;
 use axum::body::Body;
 use axum::extract::State;
@@ -13,7 +16,33 @@ use rdf_fusion::error::LoaderError;
 use rdf_fusion::storage::rdf_files::RdfFileScanOptions;
 use tokio_util::io::StreamReader;
 
+/// Insert RDF data
+///
 /// Inserts the RDF data into the store and optimizes it.
+///
+/// **This modifies the database**, also when executed from this page. The request fails with `403`
+/// if the server is read-only.
+#[utoipa::path(
+    post,
+    path = "/default/data",
+    tag = "Data",
+    request_body(
+        description = "The RDF document to insert. Swagger UI cannot show the example for RDF/XML and shows a placeholder without any data instead.",
+        content(
+            (String = "text/turtle", example = json!(TURTLE_EXAMPLE)),
+            (String = "application/trig", example = json!(TRIG_EXAMPLE)),
+            (String = "application/n-triples", example = json!(NTRIPLES_EXAMPLE)),
+            (String = "application/n-quads", example = json!(NQUADS_EXAMPLE)),
+            (String = "application/rdf+xml", example = json!(RDF_XML_EXAMPLE)),
+        ),
+    ),
+    responses(
+        (status = NO_CONTENT, description = "The data has been inserted."),
+        (status = BAD_REQUEST, description = "The content type is not supported or the document is invalid.", body = String, content_type = "text/plain"),
+        (status = FORBIDDEN, description = "The server is read-only.", body = String, content_type = "text/plain"),
+        (status = INTERNAL_SERVER_ERROR, description = "The data could not be stored.", body = String, content_type = "text/plain"),
+    ),
+)]
 pub async fn handle_data_post(
     content_type: TypedHeader<ContentType>,
     State(state): State<AppState>,
