@@ -40,6 +40,7 @@ use rdf_fusion_logical::quad_pattern::{
 use rdf_fusion_physical::distinct::SortedDistinctExec;
 use rdf_fusion_storage::block_cache::BlockCache;
 use rdf_fusion_storage::quad_tables::QuadTableName;
+use rdf_fusion_storage_parquet::pruning::EdgePageCache;
 use rdf_fusion_storage_parquet::switch::{QuadTableSwitch, SwitchableQuadTables};
 use rdf_fusion_storage_parquet::{ParquetQuadScanBuilder, PushdownProjection};
 use std::sync::Arc;
@@ -65,6 +66,7 @@ pub struct DeltaQuadsStorageScanPlanBuilder {
     changeset: Option<DeltaQuadsStorageLogChangesetRef>,
     projection_indices: Option<Vec<usize>>,
     cache: Option<Arc<BlockCache>>,
+    edge_page_cache: Option<Arc<EdgePageCache>>,
 }
 
 impl DeltaQuadsStorageScanPlanBuilder {
@@ -82,6 +84,7 @@ impl DeltaQuadsStorageScanPlanBuilder {
             changeset: None,
             projection_indices: None,
             cache: None,
+            edge_page_cache: None,
         }
     }
 
@@ -136,6 +139,16 @@ impl DeltaQuadsStorageScanPlanBuilder {
 
     pub fn with_cache(mut self, cache: Option<Arc<BlockCache>>) -> Self {
         self.cache = cache;
+        self
+    }
+
+    /// Shares the rows that edge page refinement decodes with the other scans of the snapshot (see
+    /// [`EdgePageCache`]).
+    pub fn with_edge_page_cache(
+        mut self,
+        edge_page_cache: Option<Arc<EdgePageCache>>,
+    ) -> Self {
+        self.edge_page_cache = edge_page_cache;
         self
     }
 
@@ -443,6 +456,7 @@ impl DeltaQuadsStorageScanPlanBuilder {
             quad_tables: self.switchable_quad_tables.clone(),
             encoding: self.encoding.clone(),
             cache: self.cache.clone(),
+            edge_page_cache: self.edge_page_cache.clone(),
         };
         let mut builder = quad_tables.scan_builder(
             quad_table,
@@ -543,6 +557,7 @@ struct DeltaSwitchableQuadTables {
     quad_tables: Vec<DeltaQuadsQuadTableSnapshot>,
     encoding: QuadStorageEncoding,
     cache: Option<Arc<BlockCache>>,
+    edge_page_cache: Option<Arc<EdgePageCache>>,
 }
 
 impl DeltaSwitchableQuadTables {
@@ -578,6 +593,7 @@ impl DeltaSwitchableQuadTables {
         .with_quad_pattern(pattern.clone())
         .with_pushdown_projection(projection)
         .with_block_cache(self.cache.clone())
+        .with_edge_page_cache(self.edge_page_cache.clone())
         .with_eager_pruning(true))
     }
 }
@@ -608,7 +624,7 @@ impl SwitchableQuadTables for DeltaSwitchableQuadTables {
             num_partitions,
         )
         .map_err(|e| datafusion::error::DataFusionError::External(Box::new(e)))?
-        .with_key_refinement(false)
+        .with_edge_page_refinement(false)
         .with_additional_filter(filter)
         .build()
         .await

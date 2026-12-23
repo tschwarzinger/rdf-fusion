@@ -22,6 +22,7 @@ use rdf_fusion_extensions::RdfFusionContextView;
 use rdf_fusion_extensions::storage::QuadStorageSnapshot;
 use rdf_fusion_logical::quad_pattern::QuadPattern;
 use rdf_fusion_storage::block_cache::BlockCache;
+use rdf_fusion_storage_parquet::pruning::EdgePageCache;
 use std::sync::Arc;
 
 /// A snapshot of a [`DeltaQuadsStorage`](crate::DeltaQuadsStorage).
@@ -35,6 +36,8 @@ pub struct DeltaQuadsStorageSnapshot {
     options: DeltaStorageOptions,
     transactional_changeset: Option<DeltaQuadsStorageLogChangesetRef>,
     cache: Option<Arc<BlockCache>>,
+    /// Shared by the scans of the snapshot (see [`EdgePageCache`]).
+    edge_page_cache: Arc<EdgePageCache>,
 }
 
 impl DeltaQuadsStorageSnapshot {
@@ -57,6 +60,7 @@ impl DeltaQuadsStorageSnapshot {
             options,
             transactional_changeset: None,
             cache,
+            edge_page_cache: Arc::new(EdgePageCache::new()),
         }
     }
 
@@ -109,6 +113,7 @@ impl DeltaQuadsStorageSnapshot {
             self.encoding().clone(),
         )
         .with_cache(self.cache.clone())
+        .with_edge_page_cache(Some(Arc::clone(&self.edge_page_cache)))
         .with_best_quad_table(self.quad_tables())
         .map_err(|e| StorageError::Other(Box::new(e)))?
         .with_changeset_for_log(self.log(), Some(self.version))
@@ -185,6 +190,7 @@ impl QuadStorageSnapshot for DeltaQuadsStorageSnapshot {
             self.encoding.clone(),
         )
         .with_cache(self.cache.clone())
+        .with_edge_page_cache(Some(Arc::clone(&self.edge_page_cache)))
         .with_best_quad_table(&self.quad_tables)
         .map_err(|e| StorageError::Other(Box::new(e)))?
         .with_changeset_for_log(&self.log, Some(self.version))

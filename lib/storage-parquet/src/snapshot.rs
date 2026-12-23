@@ -1,3 +1,4 @@
+use crate::pruning::EdgePageCache;
 use crate::scan_builder::{ParquetQuadScanBuilder, PushdownProjection};
 #[allow(unused_imports)]
 use crate::storage::ParquetQuadStorage;
@@ -37,6 +38,8 @@ pub struct ParquetQuadStorageSnapshot {
     object_store_url: ObjectStoreUrl,
     quad_tables: Arc<Vec<ParquetQuadTable>>,
     block_cache: Option<Arc<BlockCache>>,
+    /// Shared by the scans of the snapshot (see [`EdgePageCache`]).
+    edge_page_cache: Arc<EdgePageCache>,
 }
 
 impl ParquetQuadStorageSnapshot {
@@ -54,6 +57,7 @@ impl ParquetQuadStorageSnapshot {
             object_store_url,
             quad_tables,
             block_cache,
+            edge_page_cache: Arc::new(EdgePageCache::new()),
         }
     }
 
@@ -127,6 +131,7 @@ impl ParquetQuadStorageSnapshot {
         )
         .with_quad_pattern(pattern.clone())
         .with_block_cache(self.block_cache.clone())
+        .with_edge_page_cache(Some(Arc::clone(&self.edge_page_cache)))
         .with_eager_pruning(true)
         .with_split_file_groups(num_partitions)
         .with_pushdown_projection(projection)
@@ -155,7 +160,7 @@ impl SwitchableQuadTables for ParquetQuadStorageSnapshot {
         num_partitions: usize,
     ) -> DFResult<Arc<dyn ExecutionPlan>> {
         self.scan_builder(idx, pattern, projection, state, num_partitions)
-            .with_key_refinement(false)
+            .with_edge_page_refinement(false)
             .with_additional_filter(filter)
             .build()
             .await

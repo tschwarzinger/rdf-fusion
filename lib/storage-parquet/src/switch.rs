@@ -46,7 +46,7 @@ pub trait SwitchableQuadTables: Debug + Send + Sync {
     /// Builds the scan of the `pattern` from the quad table at `idx`, applying the `filter` in
     /// addition to the filters of the pattern. The files are split into (at most)
     /// `num_partitions` groups. The scan must not switch itself, and it must be pruned eagerly
-    /// (without key refinement, as counting pages only needs page-index pruning).
+    /// (without edge page refinement, as counting pages only needs page-index pruning).
     async fn build_scan(
         &self,
         idx: usize,
@@ -806,7 +806,7 @@ fn count_file_pages(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sorted_pruning::SimpleFilter;
+    use crate::pruning::SimpleFilter;
     use datafusion::arrow::array::{ArrayRef, StringArray, StructArray};
     use datafusion::arrow::datatypes::{DataType, Field, Fields, Schema};
     use datafusion::config::ConfigOptions;
