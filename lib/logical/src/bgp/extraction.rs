@@ -33,8 +33,8 @@ use std::sync::Arc;
 ///   columns are removed.
 /// - The multiplicity of the solutions must not change.
 /// - A replacement must not contain the claimed patterns and filters in a form that matches again.
-///   The number of replacements is limited by the number of patterns and filters in the plan.
-///   Exceeding this limit is an error.
+///   The number of replacements is limited in proportion to the number of patterns and filters in the
+///   plan. Exceeding this limit is an error.
 /// - Filters and projections are not pushed into the BGPs of a replacement. Hence, the extraction
 ///   should set them when creating a [`BgpNode`].
 ///
@@ -430,6 +430,10 @@ impl BgpExtractionRule {
     }
 }
 
+/// The maximum number of replacements for each pattern and filter in a plan. A replacement can contain
+/// patterns and filters that are replaced by other extractions.
+const MAX_REPLACEMENTS_PER_ITEM: usize = 8;
+
 /// The state of a single run of the [`BgpExtractionRule`].
 struct ExtractionState<'a> {
     context: BgpExtractionContext<'a>,
@@ -452,7 +456,8 @@ impl OptimizerRule for BgpExtractionRule {
                 view: &self.view,
                 config,
             },
-            remaining_replacements: count_patterns_and_filters(&plan)?,
+            remaining_replacements: count_patterns_and_filters(&plan)?
+                * MAX_REPLACEMENTS_PER_ITEM,
         };
         self.rewrite_plan(plan, &mut state)
     }

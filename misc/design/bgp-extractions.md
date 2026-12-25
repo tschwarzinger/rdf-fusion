@@ -2,7 +2,7 @@
 
 BGP extractions allow extensions to take over the evaluation of a part of a basic graph pattern (BGP). For example, the
 GeoSPARQL extension replaces two groups of patterns that are only connected by `FILTER(geof:sfWithin(?a, ?b))` with a spatial
-join. The mechanism itself is independent of any use case: the core crates know neither spatial joins nor indexes.
+join, and the pattern `?a geo:sfWithin ?b` with a plan that computes the relation from the geometries. The mechanism itself is independent of any use case: the core crates know neither spatial joins nor indexes.
 
 ## Overview
 
@@ -63,9 +63,11 @@ Then, the remaining BGP is offered to all extractions again, followed by the BGP
 extraction must be able to deal with inputs that are not quad patterns. If the claims of two extractions overlap, the second one
 no longer finds the claimed parts.
 
-**Termination.** The number of replacements is limited by the number of patterns and filters in the original plan. This is
-sufficient for extractions that claim a filter or a quad pattern, unless the replacement contains it in a form that matches
-again (e.g., the claimed filter above the claimed quad pattern). If the limit is exceeded, planning fails with an error that
+**Termination.** The number of replacements is limited to eight for each pattern and filter in the original plan. This is
+sufficient for extractions that claim a filter or a quad pattern, even if the replacement contains new patterns and filters for
+other extractions (e.g., a topological property is replaced with a filter that becomes a spatial join). However, the replacement
+must not contain a claimed pattern or filter in a form that matches again (e.g., the claimed filter above the claimed quad
+pattern). If the limit is exceeded, planning fails with an error that
 names the extraction. The optimizer runs the rule repeatedly. Thus, an extraction that does not claim anything must detect that
 its input has already been added.
 
