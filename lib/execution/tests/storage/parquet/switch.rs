@@ -138,7 +138,7 @@ async fn test_join_keys_look_up_values_in_planned_table() {
     assert!(
         run.result
             .plan
-            .contains("join_keys=[32 values of object, scanning 4200 rows"),
+            .contains("join_keys=[32 values of object, scanning 4191 rows"),
         "{}",
         run.result.plan
     );
@@ -277,7 +277,14 @@ async fn test_switch_multi_column_join_switches_probe_scan() {
       [?author ex:name ?name] (filter: subject IN) -> [switched to Native(GSPO) for 3 values of subject, reading 3 instead of 199 pages]
       [?author ex:name ?name] (filter: struct(subject, object) IN) -> [kept: the planned scan reads only 3 pages]
     ");
-    run.assert_scanned_less_by(4);
+    // Without switching, the second scan of the names is still pruned with the join keys. Hence,
+    // only the first scan reads fewer pages.
+    run.assert_scanned_less_by(3);
+    assert!(
+        run.result.rows_decoded <= 1_000,
+        "decoded {} rows",
+        run.result.rows_decoded
+    );
 }
 
 #[tokio::test]
