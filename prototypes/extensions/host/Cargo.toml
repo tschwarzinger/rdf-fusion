@@ -1,0 +1,38 @@
+[package]
+name = "rdf-fusion-ext-host"
+description = "Prototype of the host side of native RDF Fusion extensions"
+publish = false
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "rdf-fusion-ext"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+arrow.workspace = true
+async-trait.workspace = true
+clap.workspace = true
+datafusion.workspace = true
+futures.workspace = true
+libloading.workspace = true
+object_store.workspace = true
+rdf-fusion.workspace = true
+rdf-fusion-common.workspace = true
+rdf-fusion-encoding.workspace = true
+rdf-fusion-execution.workspace = true
+rdf-fusion-ext-sdk.workspace = true
+rdf-fusion-extensions.workspace = true
+rdf-fusion-logical.workspace = true
+rdf-fusion-storage.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+rdf-fusion-ext-usecases.workspace = true
+tempfile.workspace = true
