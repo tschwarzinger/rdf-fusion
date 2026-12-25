@@ -1,6 +1,6 @@
 # Cost-based join optimizer for BGPs
 
-Status: draft. The evaluation and the deviations from this plan are recorded at the end.
+Status: implemented. The evaluation is recorded at the end.
 
 ## Problem
 
@@ -25,9 +25,9 @@ What already works well and must stay:
 
 One `QuadStatistics` value describes a multiset of quads:
 
-- Totals: quads, distinct subjects and objects (sketches), and quads per graph (top graphs).
-- Per predicate: quads, a sketch of the subjects, a sketch of the objects, and the most frequent
-  objects with their counts.
+- Totals: quads and quads per graph (top graphs).
+- Per predicate: quads, a sketch of the subjects, a sketch of the objects, and the 32 most frequent
+  objects with their counts. Objects with at least 64 quads also have a sketch of their subjects.
 - A remainder bucket (`other`) for the predicates that do not fit the size limit.
 
 Terms are represented by a stable 64-bit hash of their *encoded* value (object id, string, or plain
@@ -40,17 +40,26 @@ HyperLogLog with 1024 registers (standard error 3.25%). Merging is the register-
 commutative, associative, and idempotent. Small sets are stored sparsely (2 bytes per non-zero
 register), others take 1 KiB in memory and 768 bytes on disk.
 
-Because sketches can be united, they also estimate the *overlap* of two term sets by inclusion-
-exclusion: `|A ∩ B| = |A| + |B| - |A ∪ B|`. This tells apart predicates whose subjects never meet
-(products vs. reviews) and works for star joins (subject-subject) *and* chains (object-subject).
-Overlaps below the error of the union are noise and are bounded from below instead of becoming 0.
+Two sketches also estimate the *overlap* of two term sets. This tells apart predicates whose
+subjects never meet (products vs. reviews) and works for star joins (subject-subject) *and* chains
+(object-subject). Inclusion-exclusion (`|A| + |B| - |A ∪ B|`) is useless if the sizes of the sets
+differ, as its error is relative to the larger set. Instead, the estimate is derived from the number
+of registers that the smaller set increases in the larger one: none if it is contained, and a
+predictable number if the sets are disjoint. If the smaller set is too small for any evidence, the
+optimizer falls back to the containment assumption. Overlaps below the noise are bounded from below
+instead of becoming 0.
 
 ### Characteristic sets
 
 Characteristic sets count the subjects per set of predicates. They capture correlations between
 more than two predicates but (a) a subject's quads can be split across files (always, for `GPOS`),
 such that merging per-file sets is wrong, (b) an incremental insert of a single quad moves a subject
-to another set, and (c) their number is unbounded for heterogeneous data. They are only added if they clearly beat pairwise sketch overlaps in the q-error evaluation.
+to another set, and (c) their number is unbounded for heterogeneous data.
+
+Decision: **not added**. The subject sketches of frequent objects capture the most important
+correlation (class vs. predicates), are mergeable, and also work for chains. Exact characteristic
+sets of the entire dataset (an upper bound for what could be stored) are not clearly better, see the
+evaluation.
 
 ### Placement: footer metadata vs. blob in the body
 
@@ -63,8 +72,8 @@ to another set, and (c) their number is unbounded for heterogeneous data. They a
 | Writer | trivial if known before closing | needs access to the raw output |
 
 Decision: **blob in the body**, written after the last row group. The footer has the entry
-`rdf_fusion.parquet.quad_statistics = "v1;offset=..;length=..;checksum=.."`. Other readers ignore
-the bytes, just like they ignore unknown indexes.
+`rdf_fusion.parquet.quad_statistics = "v1;offset=..;length=.."`. The blob contains a checksum. Other
+readers ignore the bytes, just like they ignore unknown indexes.
 
 - Bounded: at most 256 KiB per file. If the statistics are larger, the predicates with the fewest
   quads are moved to the remainder bucket.
@@ -78,7 +87,8 @@ the bytes, just like they ignore unknown indexes.
 The collector consumes the encoded batches while they are written. It works on any sort order and
 exploits runs: equal neighboring values are hashed once, and runs of equal objects within a
 predicate (`GPOS`) are counted exactly. For other orders, the most frequent objects are found with a
-bounded counter (SpaceSaving) that reports lower bounds. Every file of every quad table gets
+bounded counter (Misra-Gries) that reports lower bounds, and the subjects are only collected once an
+object is known to be frequent. Every file of every quad table gets
 statistics, such that a table can be used on its own. The planner reads those of *one* table, since
 all tables store the same quads (it prefers a table that clusters by predicate, then object).
 
@@ -118,7 +128,7 @@ Decoded statistics are cached per file, the merged result is cached per version 
 file: statistics are collected from the changeset (cached per version range) and merged. For removed
 quads and cleared graphs, only the *counts* are reduced. Distinct counts are capped by the counts
 but otherwise remain upper bounds. Large lazy changesets are not materialized for planning; in this
-case, only the statistics of the quad tables are used.
+case, the snapshot has no statistics and the planner uses the heuristic.
 
 ## Optimizer
 
@@ -134,9 +144,11 @@ case, only the statistics of the quad tables are used.
 
 ### Enumeration
 
-Dynamic programming over connected subsets (bushy) for small BGPs, greedy operator ordering beyond.
+Dynamic programming over connected subsets (bushy) for up to 8 patterns, greedy operator ordering
+beyond. For 10 patterns with a common variable, the enumeration would take 4 ms.
 Disconnected components are optimized separately. If the heuristic's plan is estimated to be cheap,
-the enumeration is skipped, so that short queries do not pay for it.
+the enumeration is skipped, so that short queries do not pay for it. The heuristic's plan is also kept
+unless the new plan is estimated to be at least 20% and about 0.2 ms cheaper.
 
 ### Cost model
 
@@ -144,10 +156,16 @@ Rows read from scans + rows inserted into hash tables (weighted) + probed rows +
 following choices are part of the model:
 
 - **Build side.** Both orientations are considered for each join.
-- **Sort order / SIP.** The probe side of a hash join is either scanned completely or, if a sort
-  order of the storage starts with the bound columns followed by the join column and there are few
-  keys, looked up. This mirrors `QuadTableSwitch` and makes "small build side, large probe side"
-  plans as cheap as they are.
+- **Sort order / SIP.** The engine pushes the join keys of the build side into the scans of the probe
+  side as a list if there are at most 150 distinct values. The probe side is then looked up if a sort
+  order starts with the bound columns followed by the join column (`QuadTableSwitch`). The model
+  mirrors this decision but cannot influence it. Pushing a list is not free: pruning and evaluating
+  it takes about 40 µs *per value*, as much as scanning 4000 rows of object ids. Hence, a plan that
+  passes 100 keys through 10 joins is slower than one that scans 10 small predicates.
+- **Encoding.** Processing a row of strings is far more expensive than a row of object ids, while the
+  cost of pushing values is similar. The cost per row is 20 times higher without object ids.
+- **Filters.** With object ids, filters on values are evaluated after all joins, as the terms must be
+  decoded first. They do not reduce the intermediate results in the model.
 - **Join algorithm.** Hash joins (`CollectLeft` vs. `Partitioned`) and nested loop joins for
   patterns that are only connected by a filter. Sort-merge joins need both inputs ordered by the
   join key. With `GSPO`, `GPOS`, and `GOSP`, this is only the case for `?s <p1> <o1> . ?s <p2> <o2>`,
@@ -167,9 +185,104 @@ optimizer is disabled via `rdf_fusion.execution.join_optimizer`.
   before joining. Makes the plan robust against bad orders, but reads the inputs before joining.
 - Worst-case optimal joins (leapfrog triejoin): need all orders (`GOPS`, `GPSO`, ... are missing).
 
-The first is part of the cost model. The others are discussed with the evaluation results.
+The first is part of the cost model. The others are discussed below.
 
 ## Evaluation
 
-BSBM Explore, BSBM BI, the ontology benchmark, and a set of skewed queries; planning time, execution
-time, load time, file size (repeated runs, before/after), and the q-error of the join estimates.
+Measured with `cargo run --profile profiling-nonlto --example join_optimizer` (in `bench`) on 4 cores.
+*Off* is the heuristic and *on* the optimizer, both on the same files. Off and on are executed
+alternately. The numbers are sums of the medians over all queries.
+
+### Execution and planning time
+
+| Benchmark | Storage | Repetitions | Off (ms) | On (ms) | Changed join orders |
+| --- | --- | ---: | ---: | ---: | --- |
+| BSBM explore, 1000 products | Delta | 11 | 142.5 | 138.1 | 9, 0.85x to 1.05x |
+| BSBM BI, 1000 products | Delta | 11 | 125.5 | 122.6 | 3, 0.91x to 0.95x |
+| BSBM explore, 10,000 products | Delta | 11 | 116.0 | 116.2 | 5, 0.92x to 1.06x |
+| BSBM BI, 10,000 products | Delta | 5 | 396.3 | 393.6 | none |
+| Ontology (one query) | Delta | 3 | 748.9 | 751.5 | none |
+| Skewed | Delta | 11 | 135.7 | 99.0 | 5, 0.37x to 0.80x |
+| BSBM explore, BSBM BI, skewed | Parquet | 3 | 3237.7 | 3262.1 | none |
+
+| Skewed query | Planning off / on (ms) | Execution off / on (ms) | Total |
+| --- | ---: | ---: | ---: |
+| LargeBgp | 3.60 / 3.66 | 37.51 / 11.47 | 0.37x |
+| RareObject | 1.52 / 1.64 | 9.86 / 4.05 | 0.50x |
+| ChainHub | 1.56 / 1.69 | 5.85 / 3.15 | 0.65x |
+| StarDisjoint | 1.43 / 1.59 | 2.35 / 1.01 | 0.69x |
+| StarLarge | 1.95 / 2.32 | 10.08 / 7.33 | 0.80x |
+
+**Where it does not pay off:**
+
+- BSBM is neutral. The scan size is a good proxy for its uniform data. The gains at 1000 products
+  mostly come from avoiding the per-value cost of pushed lists and shrink with 10,000 products.
+- The ontology query: the join order of the heuristic is kept.
+- The plain Parquet storage (strings, a single sort order): no plan changes. Patterns without a bound
+  subject read the entire file, which dominates the estimated cost of all join orders.
+- Planning takes 0 to 0.7 ms longer (up to about 10%) if the optimizer runs. Queries that read less
+  than 4096 rows skip it. In the worst case, Q4 of BSBM explore becomes 3% to 6% slower.
+- BI Q5 reads more bytes (4.5 MB instead of 2.6 MB in `bench/tests/parquet/scanned_bytes.rs` for
+  `String(POS)`), as it prefers scans over lookups. This may matter for remote object stores, whose
+  latency is not part of the model.
+
+### Loading and file size
+
+| Dataset | Storage | Load off / on | Size of the quad tables off / on |
+| --- | --- | ---: | ---: |
+| BSBM, 1000 products (375k triples) | Parquet | 624 / 650 ms (+4.1%) | 10.42 / 10.66 MB (+2.3%) |
+| BSBM, 10,000 products (3.6M triples) | Parquet | 4782 / 5002 ms (+4.6%) | 101.0 / 101.8 MB (+0.8%) |
+| Skewed | Parquet | 495 / 522 ms (+5.4%) | 4.73 / 4.83 MB (+2.2%) |
+| BSBM, 1000 products | Delta | 3470 / 3602 ms (+3.8%) | 2.84 / 3.26 MB (+14.8%) |
+| BSBM, 10,000 products | Delta | 38.5 / 35.6 s (2 repetitions, noise) | 27.1 / 27.8 MB (+2.8%) |
+
+The size of the statistics depends on the number of predicates and is at most 256 KiB per file.
+Hence, the relative overhead is large for small files with object ids.
+
+### Q-error
+
+`max(estimate / actual, actual / estimate)` for all connected subsets with up to 4 patterns and the
+entire BGPs, with values below 1 replaced by 1. Tables sorted by `GPOS` and `GSPO`:
+
+| Benchmark | Shape | Subsets | Median | p90 | p95 | Max |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| BSBM explore | all | 798 | 1.56 | 6.0 | 10.6 | 992 |
+| | pair | 16 | 1.04 | 25.6 | 25.6 | 973 |
+| | chain | 19 | 1.17 | 2.1 | 873 | 918 |
+| | star | 192 | 1.17 | 6.2 | 7.0 | 11.7 |
+| | star (characteristic sets) | 192 | 1.20 | 5.5 | 7.0 | 11.8 |
+| BSBM BI | all | 84 | 1.12 | 24.3 | 33.3 | 40.4 |
+| | chain | 22 | 3.79 | 33.3 | 34.4 | 40.4 |
+| | star | 11 | 1.06 | 24.3 | 24.3 | 24.3 |
+| | star (characteristic sets) | 11 | 1.00 | 5.2 | 5.2 | 5.2 |
+| Skewed | all | 515 | 1.02 | 4.0 | 25.1 | 733 |
+| | chain | 86 | 1.02 | 3.0 | 7.9 | 332 |
+| | star | 220 | 1.04 | 4.0 | 707 | 733 |
+| | star (characteristic sets) | 220 | 1.00 | 3.8 | 4.0 | 14,829 |
+| Ontology | all | 13 | 1.00 | 1.1 | 1.1 | 14.2 |
+
+With the default order of the Parquet storage, the subjects of an object are only sketched if it is
+very frequent. The chains of BSBM BI then have a median of 22 and a maximum of 921.
+
+- The largest errors are joins without results, whose estimate is the noise of the sketches
+  (StarDisjoint, explore Q7), and hubs that are correlated with a rare property (ChainHub).
+- Classes with fewer than 64 instances have no subject sketch. Their correlations are missed
+  (BSBM BI Q4 and Q5, factor 24 to 38).
+- Characteristic sets have the same median. They avoid some of the large errors for stars but add
+  others (`14,829`) and do not help for chains. This does not justify a format that cannot be merged.
+
+### Sideways information passing
+
+Reading and joining fewer rows does not make the queries faster in the current engine. For LargeBgp,
+a plan that reads 1978 rows took 54 ms, the heuristic read 121,619 rows in 41 ms, and the chosen plan
+reads 512,258 rows in 11 ms. A join that passes about 110 keys to a scan takes 3 to 5 ms, mostly for
+opening the file (pruning with a list of values), while scanning 60,000 rows takes 1 to 2 ms.
+
+- **Cheaper pruning for lists** is the most promising next step. It would speed up both the heuristic
+  and the optimizer, and `PUSHED_VALUE_COST` would have to be calibrated again.
+- **Predicate transfer / Yannakakis**: not implemented. It reads all inputs before joining to protect
+  against exploding intermediate results. In these benchmarks the scans dominate, and the join order
+  already avoids such results. It becomes interesting for cyclic queries or bad estimates, e.g., as a
+  Bloom filter pass over the patterns that are scanned completely anyway.
+- **Worst-case optimal joins**: not implemented. Only cyclic queries (Triangle) benefit, and they need
+  sort orders that are not stored.
