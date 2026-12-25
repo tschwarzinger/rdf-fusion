@@ -40,6 +40,12 @@ impl PanicRecorder {
             if std::env::var_os("RUST_BACKTRACE").is_some() {
                 eprintln!("{message}\n{backtrace}");
             }
+            // The fuzzer also catches panics. Its frames do not tell anything about the engine.
+            let backtrace = backtrace
+                .lines()
+                .take_while(|line| !line.contains("rdf_fusion_fuzz::"))
+                .collect::<Vec<_>>()
+                .join("\n");
             // Catches the panics of the parquet crate for corrupt files.
             if CAUGHT_IN
                 .iter()
@@ -58,10 +64,17 @@ impl PanicRecorder {
                 .take(6)
                 .collect::<Vec<_>>()
                 .join("\n");
+            // The innermost frame of an engine tells which one panicked.
+            let innermost = backtrace
+                .lines()
+                .filter(|line| !line.contains("rdf_fusion_fuzz"))
+                .find(|line| line.contains("spareval::") || line.contains("rdf_fusion"));
+            let is_oxigraph = innermost.is_some_and(|line| line.contains("spareval::"));
+            let origin = if is_oxigraph { " in Oxigraph" } else { "" };
             first
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .get_or_insert(format!("{message} (at {location})\n{frames}"));
+                .get_or_insert(format!("{message} (at {location}{origin})\n{frames}"));
         }));
         recorder
     }

@@ -192,6 +192,16 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         not_in_case: &[],
     },
     KnownIssue {
+        id: "oxigraph-order-by-panic",
+        owner: Owner::Oxigraph,
+        description: "Oxigraph panics for ORDER BY if the terms are not totally ordered (e.g., for a \
+                      mix of numbers, durations, and ill-typed literals)",
+        kinds: &[FailureKind::Panic],
+        message: r"does not correctly implement a total order.*in Oxigraph\)",
+        case: &[r"(?i)ORDER\s*BY"],
+        not_in_case: &[],
+    },
+    KnownIssue {
         id: "accessors-of-gregorian-types",
         owner: Owner::Disputed,
         description: "Oxigraph supports functions such as YEAR and TZ for xsd:gYear, etc. The \
@@ -419,8 +429,18 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         description: "Oxigraph does not use the longest match for tokens (e.g., it accepts GROUPBY, \
                       PREFIX:<p:>, GRAPH:{}, ?x<?a&&?b>?y, and - 1 as a literal)",
         kinds: &[FailureKind::Acceptance],
-        message: r"^(valid|memory)\n.*(row values defined here|found `(<[^>]*>|[A-Za-z0-9]{6,}|[A-Za-z]+:|-|\{|end of input)`|function or aggregate: (LIMIT|OFFSET)\d+|expected BY, found `BY(ASC|DESC))",
+        message: r"^(valid|memory)\n.*(row values defined here|found `(<[^>]*>|[A-Za-z0-9]{6,}|[A-Za-z]+:|-|\{|end of input)`|found `(true|false)[A-Za-z]+`|Prefix 'NAMED' not found|function or aggregate: (LIMIT|OFFSET)\d+|expected BY, found `BY(ASC|DESC))",
         case: &[],
+        not_in_case: &[],
+    },
+    KnownIssue {
+        id: "oxigraph-longest-match-of-a",
+        owner: Owner::Oxigraph,
+        description: "See oxigraph-longest-match. Oxigraph parses ?s aex: as the predicate a and the \
+                      object ex:",
+        kinds: &[FailureKind::Acceptance],
+        message: r"^valid\n.*expected a term or variable",
+        case: &[r"\sa[A-Za-z]+:"],
         not_in_case: &[],
     },
     KnownIssue {

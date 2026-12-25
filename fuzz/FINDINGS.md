@@ -58,6 +58,7 @@ None of these have been reported. See the issues with the owner `Oxigraph` for a
 - `GROUP_CONCAT` returns a language-tagged string if all strings have the same language.
 - `SELECT DISTINCT` with `GROUP BY (expression AS ?variable)` and a trailing `VALUES` returns no solutions.
 - `MINUS` in `EXISTS` uses the outer variables as shared variables.
+- `ORDER BY` can panic if the solutions have terms of different kinds, as the comparison is not a total order.
 - `NaN <= NaN` is true, and `<` does not support `xsd:boolean`.
 - The effective boolean value of ill-typed literals raises an error.
 - The parser rejects `GROUP BY` for `ASK`, `CONSTRUCT`, and `DESCRIBE`, the projection of `GROUP BY` aliases, `!()`, and
