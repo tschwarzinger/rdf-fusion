@@ -1,0 +1,21 @@
+[package]
+name = "ext-faulty"
+publish = false
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+arrow.workspace = true
+async-trait.workspace = true
+datafusion.workspace = true
+futures.workspace = true
+rdf-fusion-encoding.workspace = true
+rdf-fusion-ext-sdk.workspace = true
+rdf-fusion-ext-usecases.workspace = true
+tokio.workspace = true
+tracing.workspace = true
