@@ -101,7 +101,7 @@ impl ScalarUDFImpl for CastBooleanSparqlUDF {
                 tf_args
                     .map_children_tf_unary(|child| match child.as_downcast_array() {
                         DowncastTypedFamilyArray::Numeric(array) => {
-                            let bools = array.is_not_zero()?;
+                            let bools = array.as_booleans()?;
                             encoding
                                 .create_array_from_family(BooleanFamilyArray::from(bools))
                         }

@@ -54,6 +54,7 @@
         :exists_nested_with_outer_variable
         :exists_nested_groups_with_outer_variable
         :date_year_overflow
+        :ebv_nan
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -370,3 +371,10 @@
          [ qt:query  <date_year_overflow.rq> ;
            qt:data   <date_year_overflow.ttl> ] ;
     mf:result  <date_year_overflow.srx> .
+
+:ebv_nan rdf:type mf:QueryEvaluationTest ;
+    mf:name "The effective boolean value of NaN is false" ;
+    mf:action
+         [ qt:query  <ebv_nan.rq> ;
+           qt:data   <ebv_nan.ttl> ] ;
+    mf:result  <ebv_nan.srx> .

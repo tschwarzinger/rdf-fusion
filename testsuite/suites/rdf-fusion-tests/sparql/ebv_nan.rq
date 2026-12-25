@@ -1,0 +1,2 @@
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+SELECT (IF(?x, 1, 2) AS ?a) (!?x AS ?b) (xsd:boolean(?x) AS ?c) { VALUES ?x { "NaN"^^xsd:double "NaN"^^xsd:float } }

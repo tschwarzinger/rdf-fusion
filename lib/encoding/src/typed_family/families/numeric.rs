@@ -503,7 +503,7 @@ impl NumericFamilyArray {
         })
     }
 
-    pub fn is_not_zero(&self) -> AResult<BooleanArray> {
+    pub fn as_booleans(&self) -> AResult<BooleanArray> {
         let mut builder = BooleanBuilder::with_capacity(self.inner().len());
         let is_null = self.null_buffer();
         let parts = self.as_parts();
@@ -511,8 +511,13 @@ impl NumericFamilyArray {
             if is_null.is_null(i) {
                 builder.append_null();
             } else {
-                let is_not_zero = !parts.get_numeric(i).is_zero();
-                builder.append_value(is_not_zero);
+                let value = parts.get_numeric(i);
+                let is_nan = match value {
+                    Numeric::Float(value) => value.is_nan(),
+                    Numeric::Double(value) => value.is_nan(),
+                    _ => false,
+                };
+                builder.append_value(!value.is_zero() && !is_nan);
             }
         }
         Ok(builder.finish())
@@ -583,7 +588,7 @@ impl FamilyArray for NumericFamilyArray {
     }
 
     fn effective_boolean_value(&self) -> Result<BooleanArray, ArrowError> {
-        self.is_not_zero()
+        self.as_booleans()
     }
 
     fn literal_data_types(&self) -> Result<StringArray, ArrowError> {
