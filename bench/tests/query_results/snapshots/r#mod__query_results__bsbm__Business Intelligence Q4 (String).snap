@@ -74,7 +74,7 @@ expression: "run_select_query(&store, &query_str).await"
         "priceRatio": {
           "datatype": "http://www.w3.org/2001/XMLSchema#float",
           "type": "literal",
-          "value": "1.186319"
+          "value": "1.1863192"
         }
       },
       {
@@ -85,7 +85,7 @@ expression: "run_select_query(&store, &query_str).await"
         "priceRatio": {
           "datatype": "http://www.w3.org/2001/XMLSchema#float",
           "type": "literal",
-          "value": "1.1813655"
+          "value": "1.1813654"
         }
       },
       {
@@ -96,7 +96,7 @@ expression: "run_select_query(&store, &query_str).await"
         "priceRatio": {
           "datatype": "http://www.w3.org/2001/XMLSchema#float",
           "type": "literal",
-          "value": "1.1295546"
+          "value": "1.1295545"
         }
       },
       {
@@ -118,7 +118,7 @@ expression: "run_select_query(&store, &query_str).await"
         "priceRatio": {
           "datatype": "http://www.w3.org/2001/XMLSchema#float",
           "type": "literal",
-          "value": "1.0916777"
+          "value": "1.0916775"
         }
       }
     ]
