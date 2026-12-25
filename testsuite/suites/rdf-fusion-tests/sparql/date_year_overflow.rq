@@ -1,0 +1,2 @@
+PREFIX : <http://example.org/>
+SELECT ?s { ?s :p ?o FILTER(isLITERAL(?o) && STRLEN(STR(?o)) > 20) }

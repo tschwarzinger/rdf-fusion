@@ -1,0 +1,1 @@
+@prefix : <http://example.org/> . @prefix xsd: <http://www.w3.org/2001/XMLSchema#> . :a :p "99999999999999999999-01-01"^^xsd:date . :b :p "2020-01-01"^^xsd:date .

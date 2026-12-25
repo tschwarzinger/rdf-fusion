@@ -2276,7 +2276,8 @@ fn year_frag(input: &str) -> Result<(i64, &str), ParseDateTimeError> {
             "The years value must not start with 0 if it can be encoded in at least 4 digits",
         ));
     }
-    let number = i64::from_str(number_str).expect("valid integer");
+    let number = i64::from_str(number_str)
+        .map_err(|_| ParseDateTimeError::msg("The year is too large"))?;
     Ok((sign * number, input))
 }
 
@@ -2858,6 +2859,14 @@ mod tests {
                 .is_none()
         );
         Ok(())
+    }
+
+    #[test]
+    fn year_overflow() {
+        for year in ["99999999999999999999", "-99999999999999999999"] {
+            assert!(Date::from_str(&format!("{year}-01-01")).is_err());
+            assert!(GYear::from_str(year).is_err());
+        }
     }
 
     #[test]

@@ -53,6 +53,7 @@
         :optional_false_aggregate
         :exists_nested_with_outer_variable
         :exists_nested_groups_with_outer_variable
+        :date_year_overflow
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -362,3 +363,10 @@
          [ qt:query  <exists_nested_groups_with_outer_variable.rq> ;
            qt:data   <exists_nested_groups_with_outer_variable.ttl> ] ;
     mf:result  <exists_nested_groups_with_outer_variable.srx> .
+
+:date_year_overflow rdf:type mf:QueryEvaluationTest ;
+    mf:name "Dates with too large years are ill-typed literals" ;
+    mf:action
+         [ qt:query  <date_year_overflow.rq> ;
+           qt:data   <date_year_overflow.ttl> ] ;
+    mf:result  <date_year_overflow.srx> .
