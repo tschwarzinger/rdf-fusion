@@ -293,24 +293,6 @@ mod tests {
     }
 
     #[test]
-    fn same_term_requires_two_arguments() {
-        let ctx = test_context_view();
-        for arguments in ["", "?s", "?s, ?p, ?o"] {
-            let query = format!("SELECT * {{ ?s ?p ?o FILTER(sameTerm({arguments})) }}");
-            let ast = SparqlParser::new(&query, Arc::clone(ctx.functions()))
-                .parse_query()
-                .unwrap();
-            let error = QueryRewriter::new(ctx.clone())
-                .rewrite(&ast, &ParserOptions::default())
-                .unwrap_err();
-            assert!(
-                error.to_string().contains("requires exactly two arguments"),
-                "{error}"
-            );
-        }
-    }
-
-    #[test]
     fn test_select_star_excludes_property_path_intermediate_blank_nodes() {
         let ctx = test_context_view();
         let query_str = "

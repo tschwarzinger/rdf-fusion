@@ -13,6 +13,7 @@ use crate::span::{Span, Spanned};
 use rdf_fusion_common::NamedNode;
 use rdf_fusion_extensions::functions::{BuiltinName, FunctionName as CommonFunctionName};
 use std::borrow::Cow;
+use std::ops::RangeInclusive;
 
 enum CallKind {
     Aggregate,
@@ -324,10 +325,14 @@ impl<'a> SparqlParser<'a> {
         }
 
         if let Ok(builtin) = BuiltinName::try_from(kw) {
+            // The names of internal functions (e.g., for `+`) are not part of SPARQL.
+            let is_sparql = AGGREGATES.contains(&kw_upper.as_str())
+                || expected_number_of_arguments(&kw_upper).is_some();
             let fn_name = CommonFunctionName::Builtin(builtin);
-            if let Some(kind) = self.classify_call(&fn_name) {
-                return kind;
-            }
+            return is_sparql
+                .then(|| self.classify_call(&fn_name))
+                .flatten()
+                .unwrap_or_else(|| CallKind::Unknown(kw.to_string()));
         }
 
         let custom_name =
@@ -385,7 +390,7 @@ impl<'a> SparqlParser<'a> {
             CallKind::Aggregate => {
                 self.expect_operator("(")?;
                 let distinct = self.parse_keyword("DISTINCT");
-                let (star, args) = self.parse_aggregate_args()?;
+                let (star, args) = self.parse_aggregate_args(&name)?;
                 self.expect_operator(")")?;
                 Ok(Expression::Aggregate(Aggregate {
                     name,
@@ -434,6 +439,7 @@ impl<'a> SparqlParser<'a> {
     /// ```
     fn parse_aggregate_args(
         &mut self,
+        function: &FunctionName<'a>,
     ) -> Result<(bool, Vec<FunctionArg<'a>>), SparqlSyntaxError> {
         if self.peek_operator("*") {
             self.bump();
@@ -450,11 +456,18 @@ impl<'a> SparqlParser<'a> {
                 self.bump();
                 self.expect_operator("=")?;
                 let value = self.parse_expr()?;
+                let is_separator = name.eq_ignore_ascii_case("SEPARATOR");
+                if matches!(function, FunctionName::BuiltIn(_)) && !is_separator {
+                    return Err(SparqlSyntaxError::single(Diagnostic::error(
+                        name_span,
+                        format!("Unknown parameter: {name}"),
+                    )));
+                }
                 let is_string = matches!(
                     value.value,
                     Expression::Literal(crate::ast::Literal::String(_))
                 );
-                if name.eq_ignore_ascii_case("SEPARATOR") && !is_string {
+                if is_separator && !is_string {
                     return Err(SparqlSyntaxError::single(Diagnostic::error(
                         value.span,
                         "The separator must be a string",
@@ -710,15 +723,21 @@ impl<'a> SparqlParser<'a> {
     }
 }
 
-/// Checks the number of arguments of a built-in function.
-///
-/// The numbers are part of the grammar (see `BuiltInCall`). Functions that are not defined in the
-/// SPARQL specification are not checked.
-fn check_number_of_arguments(
-    name: &Spanned<&str>,
-    actual: usize,
-) -> Result<(), SparqlSyntaxError> {
-    let expected = match name.value.to_ascii_uppercase().as_str() {
+/// The aggregates of the SPARQL specification.
+const AGGREGATES: &[&str] = &[
+    "COUNT",
+    "SUM",
+    "MIN",
+    "MAX",
+    "AVG",
+    "SAMPLE",
+    "GROUP_CONCAT",
+];
+
+/// Returns the number of arguments of a scalar function according to the grammar (see
+/// `BuiltInCall`), or [`None`] if the SPARQL specification does not define the function.
+fn expected_number_of_arguments(upper_name: &str) -> Option<RangeInclusive<usize>> {
+    Some(match upper_name {
         "RAND" | "NOW" | "UUID" | "STRUUID" => 0..=0,
         "BNODE" => 0..=1,
         "STR" | "LANG" | "DATATYPE" | "BOUND" | "IRI" | "URI" | "ABS" | "CEIL"
@@ -731,7 +750,21 @@ fn check_number_of_arguments(
         "SUBSTR" | "REGEX" => 2..=3,
         "REPLACE" => 3..=4,
         "IF" => 3..=3,
-        _ => return Ok(()),
+        "COALESCE" | "CONCAT" => 0..=usize::MAX,
+        _ => return None,
+    })
+}
+
+/// Checks the number of arguments of a built-in function.
+///
+/// Functions that are not defined in the SPARQL specification are not checked.
+fn check_number_of_arguments(
+    name: &Spanned<&str>,
+    actual: usize,
+) -> Result<(), SparqlSyntaxError> {
+    let Some(expected) = expected_number_of_arguments(&name.value.to_ascii_uppercase())
+    else {
+        return Ok(());
     };
     if expected.contains(&actual) {
         return Ok(());
@@ -924,14 +957,24 @@ mod tests {
             "REPLACE(?a, ?b)",
             "IF(?a, ?b)",
             "CONCAT(?a, )",
+            "SAMETERM(?a)",
+            "SAMETERM(?a, ?b, ?c)",
             "BOUND(1)",
             "BOUND((?a))",
             "BOUND(?a + 1)",
             "GROUP_CONCAT(?a; )",
+            "GROUP_CONCAT(?a; S = \"a\")",
             "GROUP_CONCAT(?a; SEPARATOR = ?b)",
             "GROUP_CONCAT(?a; SEPARATOR = \"a\"@en)",
         ] {
             assert!(is_invalid_expr(invalid), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn internal_functions_are_unknown() {
+        for expression in ["SUB(1)", "ADD(1, 2)", "EBV(?a)", "ENC_TF(?a)"] {
+            assert!(is_invalid_expr(expression), "{expression}");
         }
     }
 
