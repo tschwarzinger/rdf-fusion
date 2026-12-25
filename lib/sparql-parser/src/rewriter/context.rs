@@ -78,7 +78,12 @@ impl RewriterContext {
                 if let Some(prefix_iri) = self.prefixes.get(prefix) {
                     let mut resolved_iri = prefix_iri.as_str().to_string();
                     resolved_iri.push_str(local_name);
-                    Ok(NamedNode::new_unchecked(resolved_iri))
+                    // Appending the local name can result in an invalid IRI, e.g., if it extends the port.
+                    NamedNode::new(&resolved_iri).map_err(|e| {
+                        SparqlParseError::new_without_span(format!(
+                            "Invalid IRI '{resolved_iri}': {e}"
+                        ))
+                    })
                 } else {
                     Err(SparqlParseError::new_without_span(format!(
                         "Prefix '{prefix}' not found"

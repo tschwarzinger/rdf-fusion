@@ -596,3 +596,19 @@ async fn test_order_by_with_many_solutions() -> Result<(), Box<dyn Error>> {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn test_invalid_queries_are_rejected() -> Result<(), Box<dyn Error>> {
+    let store = Store::new_in_memory();
+    #[expect(clippy::single_element_loop)]
+    for (query, expected) in [(
+        "PREFIX : <p://:> SELECT * { ?s :p ?o }",
+        "Invalid IRI 'p://:p'",
+    )] {
+        let Err(error) = store.query(query).await else {
+            panic!("{query} was accepted.");
+        };
+        assert!(error.to_string().contains(expected), "{query}: {error}");
+    }
+    Ok(())
+}
