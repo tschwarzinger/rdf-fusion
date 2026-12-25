@@ -17,7 +17,7 @@ use datafusion::common::{
 };
 use datafusion::common::{ExprSchema, ScalarValue};
 use datafusion::functions_aggregate::first_last::first_value;
-use datafusion::logical_expr::utils::{expr_to_columns, split_conjunction};
+use datafusion::logical_expr::utils::expr_to_columns;
 use datafusion::logical_expr::{
     BinaryExpr, Expr, Extension, LogicalPlan, LogicalPlanBuilder, Operator, Sort,
     SortExpr, UserDefinedLogicalNode, col,
@@ -151,8 +151,7 @@ impl RdfFusionLogicalPlanBuilder {
         };
         Ok(Self::new_with_builder(
             decoded.context.clone(),
-            protect_global_aggregates(decoded.plan_builder, &expression)?
-                .filter(expression)?,
+            protect_global_aggregates(decoded.plan_builder)?.filter(expression)?,
         ))
     }
 
@@ -215,9 +214,8 @@ impl RdfFusionLogicalPlanBuilder {
 
         let (lhs, rhs) = lhs.align_encodings_of_common_columns(rhs)?;
         let rhs = match &filter {
-            Some(filter) => {
-                protect_global_aggregates(LogicalPlanBuilder::new(rhs), filter)?
-                    .build()?
+            Some(_) => {
+                protect_global_aggregates(LogicalPlanBuilder::new(rhs))?.build()?
             }
             None => rhs,
         };
@@ -1052,22 +1050,16 @@ fn expect_expressions<const N: usize>(exprs: Vec<Expr>) -> DFResult<[Expr; N]> {
         .map_err(|_| internal_datafusion_err!("Unexpected number of expressions."))
 }
 
-/// Prevents that DataFusion pushes `filter` into the input of an aggregation without groups.
+/// Prevents that DataFusion pushes filters into the input of an aggregation without groups.
 ///
 /// DataFusion pushes filters that do not reference a column into the input of all aggregations.
 /// This is wrong if the aggregation does not have groups, as it also returns a row for an empty
 /// input. Filters are not pushed through limits. A limit of one row does not change the result, as
 /// these aggregations always return a single row.
-fn protect_global_aggregates(
-    plan: LogicalPlanBuilder,
-    filter: &Expr,
-) -> DFResult<LogicalPlanBuilder> {
-    let is_affected = split_conjunction(filter)
-        .iter()
-        .any(|expr| expr.column_refs().is_empty());
-    if !is_affected {
-        return Ok(plan);
-    }
+///
+/// Filters that reference a column are also affected, as the column can be a constant (e.g., `BIND`).
+/// They could not be pushed into the input anyway.
+fn protect_global_aggregates(plan: LogicalPlanBuilder) -> DFResult<LogicalPlanBuilder> {
     let plan = plan.build()?.transform_down(|plan| {
         Ok(match &plan {
             LogicalPlan::Aggregate(a) if a.group_expr.is_empty() => {
