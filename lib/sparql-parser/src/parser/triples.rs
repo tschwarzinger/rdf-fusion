@@ -183,10 +183,10 @@ impl<'a> SparqlParser<'a> {
     /// ```
     pub fn parse_graph_node(&mut self) -> Result<GraphNode<'a>, SparqlSyntaxError> {
         if self.peek_operator("[") {
-            return self.parse_blank_node_property_list();
+            return self.parse_nested(Self::parse_blank_node_property_list);
         }
         if self.peek_operator("(") {
-            return self.parse_collection_or_nil();
+            return self.parse_nested(Self::parse_collection_or_nil);
         }
         Ok(GraphNode::VarOrTerm(self.parse_var_or_term()?))
     }

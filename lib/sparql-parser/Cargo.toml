@@ -19,6 +19,7 @@ rdf-fusion-common.workspace = true
 rdf-fusion-encoding.workspace = true
 rdf-fusion-extensions.workspace = true
 rdf-fusion-logical.workspace = true
+recursive.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

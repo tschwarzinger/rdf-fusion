@@ -18,6 +18,21 @@ use rdf_fusion_common::Iri;
 use rdf_fusion_extensions::functions::RdfFusionFunctionRegistryRef;
 use std::collections::HashMap;
 
+/// The maximum nesting depth of groups, expressions, property lists, collections, and paths.
+///
+/// The parser, the planner, and the operators of a query are recursive. As a stack overflow aborts
+/// the process, the parser must reject inputs that are nested too deeply. The parser and the
+/// rewriter allocate additional stack space if necessary (see [`recursive`]). However, this is not
+/// the case for all steps of the planning and the execution.
+const MAX_NESTING_DEPTH: usize = 128;
+
+/// The maximum number of binary operators in an expression. As binary operators are
+/// left-associative, `1 + 1 + 1` is as deep as `((1 + 1) + 1)`. See [`MAX_NESTING_DEPTH`].
+const MAX_EXPRESSION_OPERATORS: usize = 1024;
+
+/// The maximum number of `/` and `|` in a property path. See [`MAX_NESTING_DEPTH`].
+const MAX_PATH_OPERATORS: usize = 128;
+
 /// A SPARQL parser for a single query.
 pub struct SparqlParser<'a> {
     /// The raw source text. The tokens only point into this string, thus requiring the lifetime.
@@ -30,6 +45,14 @@ pub struct SparqlParser<'a> {
     prefixes: HashMap<String, String>,
     /// Base IRI declared in the prologue.
     base_iri: Option<Iri<String>>,
+    /// The current nesting depth. See [`MAX_NESTING_DEPTH`].
+    depth: usize,
+    /// The number of expressions that are currently parsed.
+    open_expressions: usize,
+    /// The number of binary operators in the current outermost expression.
+    expression_operators: usize,
+    /// The number of binary operators in the current outermost path.
+    path_operators: usize,
 }
 
 impl<'a> SparqlParser<'a> {
@@ -43,11 +66,63 @@ impl<'a> SparqlParser<'a> {
             registry,
             prefixes: HashMap::new(),
             base_iri: None,
+            depth: 0,
+            open_expressions: 0,
+            expression_operators: 0,
+            path_operators: 0,
         }
     }
 }
 
 impl<'a> SparqlParser<'a> {
+    /// Runs `parse` one nesting level deeper. All recursive rules must use this method.
+    ///
+    /// Returns an error if the input is nested too deeply.
+    #[recursive::recursive]
+    pub(crate) fn parse_nested<T>(
+        &mut self,
+        parse: impl FnOnce(&mut Self) -> Result<T, SparqlSyntaxError>,
+    ) -> Result<T, SparqlSyntaxError> {
+        if self.depth >= MAX_NESTING_DEPTH {
+            return Err(SparqlSyntaxError::single(Diagnostic::error(
+                self.current_span(),
+                format!(
+                    "more than {MAX_NESTING_DEPTH} nested elements are not supported"
+                ),
+            )));
+        }
+        self.depth += 1;
+        let result = parse(self);
+        self.depth -= 1;
+        result
+    }
+
+    /// Counts a binary operator of an expression and returns an error if there are too many.
+    pub(crate) fn count_expression_operator(&mut self) -> Result<(), SparqlSyntaxError> {
+        self.expression_operators += 1;
+        self.check_operators(self.expression_operators, MAX_EXPRESSION_OPERATORS)
+    }
+
+    /// Counts a binary operator of a property path and returns an error if there are too many.
+    pub(crate) fn count_path_operator(&mut self) -> Result<(), SparqlSyntaxError> {
+        self.path_operators += 1;
+        self.check_operators(self.path_operators, MAX_PATH_OPERATORS)
+    }
+
+    fn check_operators(
+        &self,
+        count: usize,
+        limit: usize,
+    ) -> Result<(), SparqlSyntaxError> {
+        if count <= limit {
+            return Ok(());
+        }
+        Err(SparqlSyntaxError::single(Diagnostic::error(
+            self.current_span(),
+            format!("more than {limit} consecutive operators are not supported"),
+        )))
+    }
+
     /// Returns a reference to the current (first unprocessed) token, if any.
     pub fn peek(&self) -> Option<&Spanned<Token<'a>>> {
         self.cursor.peek()
@@ -204,5 +279,95 @@ impl<'a> SparqlParser<'a> {
             self.current_span(),
             format!("expected {what}, found `{}`", self.found()),
         )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parser::test_helpers::{default_registry, render};
+
+    fn repeat(
+        prefix: &str,
+        open: &str,
+        inner: &str,
+        close: &str,
+        count: usize,
+    ) -> String {
+        let (open, close) = (open.repeat(count), close.repeat(count));
+        format!("ASK WHERE {{ {prefix}{open}{inner}{close} }}")
+    }
+
+    fn check(query: &str) -> Result<String, SparqlSyntaxError> {
+        SparqlParser::new(query, default_registry())
+            .parse_query()
+            .map(|query| render(&query))
+    }
+
+    #[test]
+    fn nesting_is_limited() {
+        for (prefix, open, inner, close) in [
+            ("", "{ ", "?s ?p ?o", " }"),
+            ("", "OPTIONAL { ", "?s ?p ?o", " }"),
+            ("", "FILTER EXISTS { ", "?s ?p ?o", " }"),
+            ("", "{ SELECT * WHERE { ", "?s ?p ?o", " } }"),
+            ("BIND", "(", "1", " AS ?x)"),
+            ("FILTER ", "(", "1", ")"),
+            ("FILTER (1 = ", "!", "1", ""),
+            ("FILTER (1 = ", "- ", "1", ""),
+            ("FILTER ", "ABS(", "1", ")"),
+            ("FILTER (1 = ", "1 IN (", "1", ")"),
+            ("?s ?p ", "[ ?p ", "1", " ]"),
+            ("?s ?p ", "( ", "1", " )"),
+            ("?s ", "(", "<p>", ")"),
+        ] {
+            let query = repeat(prefix, open, inner, close, 100_000);
+            assert!(check(&query).is_err(), "{prefix}{open}");
+        }
+    }
+
+    #[test]
+    fn number_of_operators_is_limited() {
+        for (prefix, operand, end, limit) in [
+            ("FILTER (", "1 + ", "1)", MAX_EXPRESSION_OPERATORS),
+            ("FILTER (", "1 +", "1)", MAX_EXPRESSION_OPERATORS),
+            ("FILTER (", "?x || ", "1)", MAX_EXPRESSION_OPERATORS),
+            ("FILTER (", "?x && 1 = ", "1)", MAX_EXPRESSION_OPERATORS / 2),
+            ("?s ", "<p>/", "<p> ?o", MAX_PATH_OPERATORS),
+            ("?s ", "<p>|", "<p> ?o", MAX_PATH_OPERATORS),
+        ] {
+            let printed = check(&repeat(prefix, operand, end, "", limit)).unwrap();
+            assert!(printed.starts_with("ASK"));
+            let error = check(&repeat(prefix, operand, end, "", limit + 1)).unwrap_err();
+            let message = error.to_string();
+            assert!(message.contains("consecutive operators"), "{message}");
+        }
+    }
+
+    #[test]
+    fn limits_do_not_apply_to_siblings() {
+        let mut query = "ASK WHERE { ".to_owned();
+        for _ in 0..2 * MAX_EXPRESSION_OPERATORS {
+            query.push_str("{ ?s <p>/<q> [ ?p ( 1 ) ] FILTER(ABS(1) = 1 + 1) } ");
+        }
+        query.push('}');
+        assert!(check(&query).is_ok());
+    }
+
+    #[test]
+    fn deepest_supported_input_is_parsed() {
+        for (prefix, open, inner, close) in [
+            ("", "{ ", "?s ?p ?o", " }"),
+            ("", "FILTER EXISTS { ", "?s ?p ?o", " }"),
+            ("", "{ SELECT * WHERE { ", "?s ?p ?o", " } }"),
+            ("FILTER ", "(", "1", ")"),
+            ("FILTER ", "ABS(", "1", ")"),
+            ("?s ?p ", "[ ?p ", "1", " ]"),
+        ] {
+            let is_accepted =
+                |count| check(&repeat(prefix, open, inner, close, count)).is_ok();
+            assert!(is_accepted(MAX_NESTING_DEPTH / 2 - 1), "{prefix}{open}");
+            assert!(!is_accepted(MAX_NESTING_DEPTH + 1), "{prefix}{open}");
+        }
     }
 }

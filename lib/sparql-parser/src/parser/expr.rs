@@ -101,7 +101,13 @@ impl<'a> SparqlParser<'a> {
     /// Expression ::= ConditionalOrExpression
     /// ```
     pub fn parse_expr(&mut self) -> Result<Spanned<Expression<'a>>, SparqlSyntaxError> {
-        self.parse_bp(0)
+        if self.open_expressions == 0 {
+            self.expression_operators = 0;
+        }
+        self.open_expressions += 1;
+        let result = self.parse_bp(0);
+        self.open_expressions -= 1;
+        result
     }
 
     /// Pratt core: parse one expression, then consume any infix operators whose
@@ -132,6 +138,7 @@ impl<'a> SparqlParser<'a> {
                     return Err(self.chained_relational_operator());
                 }
                 lhs_is_relational = op.is_relational();
+                self.count_expression_operator()?;
                 self.bump();
                 let rhs = self.parse_bp(r_bp)?;
                 let span = Span::new(lhs.span.start, rhs.span.end);
@@ -146,6 +153,7 @@ impl<'a> SparqlParser<'a> {
                     break;
                 }
                 lhs_is_relational = false;
+                self.count_expression_operator()?;
                 self.bump();
                 let span = literal.span();
                 let primary = Spanned {
@@ -166,8 +174,9 @@ impl<'a> SparqlParser<'a> {
                     return Err(self.chained_relational_operator());
                 }
                 lhs_is_relational = true;
+                self.count_expression_operator()?;
                 self.consume_in(negated)?;
-                let list = self.parse_expression_list()?;
+                let list = self.parse_nested(Self::parse_expression_list)?;
                 let start = lhs.span.start;
                 let end = self.previous().map(|token| token.span.end).unwrap_or(start);
                 lhs = Spanned {
@@ -208,7 +217,7 @@ impl<'a> SparqlParser<'a> {
 
         let start = self.current_span().start;
         self.bump();
-        let operand = self.parse_bp(UNARY_BP)?;
+        let operand = self.parse_nested(|parser| parser.parse_bp(UNARY_BP))?;
         let span = Span::new(start, operand.span.end);
         Ok(Spanned {
             value: value_ctor(Box::new(operand)),
@@ -226,7 +235,7 @@ impl<'a> SparqlParser<'a> {
         match self.peek().map(|token| token.value) {
             Some(Token::Operator("(")) => {
                 let open = self.bump().expect("expected '('");
-                let inner = self.parse_expr()?;
+                let inner = self.parse_nested(Self::parse_expr)?;
                 let close = self.expect_operator(")").map(|_| {
                     self.previous().map(|t| t.span.end).unwrap_or(open.span.end)
                 })?;
@@ -347,6 +356,14 @@ impl<'a> SparqlParser<'a> {
     /// scalar parameters (e.g. `GROUP_CONCAT(?x; SEPARATOR = ";")`) or a bare `*`
     /// argument.
     fn parse_call(
+        &mut self,
+        name: FunctionName<'a>,
+        kind: CallKind,
+    ) -> Result<Expression<'a>, SparqlSyntaxError> {
+        self.parse_nested(|parser| parser.parse_call_arguments(name, kind))
+    }
+
+    fn parse_call_arguments(
         &mut self,
         name: FunctionName<'a>,
         kind: CallKind,

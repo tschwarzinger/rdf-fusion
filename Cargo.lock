@@ -5317,6 +5317,7 @@ dependencies = [
  "rdf-fusion-extensions",
  "rdf-fusion-functions",
  "rdf-fusion-logical",
+ "recursive",
  "thiserror 2.0.21",
 ]
 

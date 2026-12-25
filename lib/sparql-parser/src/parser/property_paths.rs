@@ -42,7 +42,10 @@ impl<'a> SparqlParser<'a> {
             Some(v) if v.is_var() => Ok(VarOrPath::Var(
                 self.parse_var().expect("peeked a variable token"),
             )),
-            _ => Ok(VarOrPath::Path(self.parse_path()?)),
+            _ => {
+                self.path_operators = 0;
+                Ok(VarOrPath::Path(self.parse_path()?))
+            }
         }
     }
 
@@ -89,10 +92,10 @@ impl<'a> SparqlParser<'a> {
         &mut self,
     ) -> Result<GraphNodePath<'a>, SparqlSyntaxError> {
         if self.peek_operator("[") {
-            return self.parse_blank_node_property_list_path();
+            return self.parse_nested(Self::parse_blank_node_property_list_path);
         }
         if self.peek_operator("(") {
-            return self.parse_collection_or_nil_path();
+            return self.parse_nested(Self::parse_collection_or_nil_path);
         }
         Ok(GraphNodePath::VarOrTerm(self.parse_var_or_term()?))
     }
@@ -179,6 +182,7 @@ impl<'a> SparqlParser<'a> {
     fn parse_path_alternative(&mut self) -> Result<Path<'a>, SparqlSyntaxError> {
         let mut path = self.parse_path_sequence()?;
         while self.consume_operator("|") {
+            self.count_path_operator()?;
             let right = self.parse_path_sequence()?;
             path = Path::Alternative(Box::new(path), Box::new(right));
         }
@@ -193,6 +197,7 @@ impl<'a> SparqlParser<'a> {
     fn parse_path_sequence(&mut self) -> Result<Path<'a>, SparqlSyntaxError> {
         let mut path = self.parse_path_elt_or_inverse()?;
         while self.consume_operator("/") {
+            self.count_path_operator()?;
             let right = self.parse_path_elt_or_inverse()?;
             path = Path::Sequence(Box::new(path), Box::new(right));
         }
@@ -256,7 +261,7 @@ impl<'a> SparqlParser<'a> {
             }
             Some(Token::Operator("(")) => {
                 self.bump();
-                let path = self.parse_path()?;
+                let path = self.parse_nested(Self::parse_path)?;
                 self.expect_path_close_paren()?;
                 Ok(path)
             }

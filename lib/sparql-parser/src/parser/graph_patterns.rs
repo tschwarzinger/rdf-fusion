@@ -17,12 +17,13 @@ impl<'a> SparqlParser<'a> {
         &mut self,
     ) -> Result<GraphPattern<'a>, SparqlSyntaxError> {
         self.expect_operator("{")?;
-        let pattern = if self.peek_keyword("SELECT") {
-            GraphPattern::SubSelect(Box::new(self.parse_sub_select()?))
-        } else {
-            let elements = self.parse_group_graph_pattern_sub()?;
-            GraphPattern::Group(elements)
-        };
+        let pattern = self.parse_nested(|parser| {
+            Ok(if parser.peek_keyword("SELECT") {
+                GraphPattern::SubSelect(Box::new(parser.parse_sub_select()?))
+            } else {
+                GraphPattern::Group(parser.parse_group_graph_pattern_sub()?)
+            })
+        })?;
         self.expect_operator("}")?;
         Ok(pattern)
     }

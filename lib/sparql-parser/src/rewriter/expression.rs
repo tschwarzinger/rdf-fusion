@@ -85,6 +85,7 @@ impl<'rewriter> ExpressionRewriter<'rewriter> {
         Ok(self.rewrite_internal(expression)?.build()?)
     }
 
+    #[recursive::recursive]
     pub fn rewrite_scalar_expr_to_boolean(
         &self,
         expression: &ast::Expression,
@@ -118,6 +119,7 @@ impl<'rewriter> ExpressionRewriter<'rewriter> {
         }
     }
 
+    #[recursive::recursive]
     fn rewrite_internal(
         &self,
         expression: &ast::Expression,

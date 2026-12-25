@@ -108,6 +108,7 @@ impl GraphPatternRewriter {
     ///
     /// This method does consider the scoping rules of SPARQL filters. All filters will be evaluated
     /// last.
+    #[recursive::recursive]
     pub fn rewrite_graph_pattern(
         &self,
         pattern: &ast::GraphPattern,
@@ -151,6 +152,7 @@ impl GraphPatternRewriter {
     /// Evaluates a graph pattern but DEFERS the application of FILTER expressions.
     /// This is required because FILTERs inside an OPTIONAL block must be applied as
     /// LEFT JOIN conditions rather than standard Filter operators.
+    #[recursive::recursive]
     fn rewrite_pattern_internal<'a>(
         &self,
         pattern: &'a ast::GraphPattern,
@@ -860,15 +862,7 @@ impl GraphPatternRewriter {
                 self.build_bgp_plan(&bgp_patterns, path_plans)
             }
             ast::GraphPatternElement::Union(patterns) => {
-                if patterns.is_empty() {
-                    return Ok(self.builder_context.create_empty_solution());
-                }
-                let mut plan = self.rewrite_graph_pattern(&patterns[0])?;
-                for pattern in patterns.iter().skip(1) {
-                    let right = self.rewrite_graph_pattern(pattern)?;
-                    plan = plan.union(right.build()?)?;
-                }
-                Ok(plan)
+                self.rewrite_union(patterns)
             }
             ast::GraphPatternElement::Values(values) => self.rewrite_values_clause(values),
             ast::GraphPatternElement::Graph { name, pattern } => {
@@ -962,6 +956,24 @@ impl GraphPatternRewriter {
                 Err(SparqlParseError::new_without_span("SPARQL federated queries are not yet supported in RDF Fusion. See https://codeberg.org/rdf-fusion/rdf-fusion/issues/131".to_string()))
             }
             _ => Err(SparqlParseError::new_without_span("Graph pattern element not yet implemented".to_string())),
+        }
+    }
+
+    /// Rewrites the union of `patterns`.
+    ///
+    /// Creates a balanced tree. Otherwise, a query with many alternatives overflows the stack.
+    fn rewrite_union(
+        &self,
+        patterns: &[ast::GraphPattern],
+    ) -> Result<RdfFusionLogicalPlanBuilder, SparqlParseError> {
+        match patterns {
+            [] => Ok(self.builder_context.create_empty_solution()),
+            [pattern] => self.rewrite_graph_pattern(pattern),
+            _ => {
+                let (left, right) = patterns.split_at(patterns.len() / 2);
+                let right = self.rewrite_union(right)?.build()?;
+                Ok(self.rewrite_union(left)?.union(right)?)
+            }
         }
     }
 
@@ -2023,6 +2035,7 @@ fn walk_element<'a, V: GraphPatternVisitor<'a> + ?Sized>(
 }
 
 /// Default structural traversal of an expression.
+#[recursive::recursive]
 fn walk_expression<'a, V: GraphPatternVisitor<'a> + ?Sized>(
     visitor: &mut V,
     expr: &'a ast::Expression<'a>,
