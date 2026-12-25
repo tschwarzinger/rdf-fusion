@@ -446,7 +446,7 @@ mod tests {
 
     #[test]
     fn props_multiple_objects() {
-        assert_eq!(render_props("ex:p ?o1, ?o2"), "ex:p ?o1 ?o2");
+        assert_eq!(render_props("ex:p ?o1, ?o2"), "ex:p ?o1, ?o2");
     }
 
     #[test]

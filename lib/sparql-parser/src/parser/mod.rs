@@ -9,7 +9,7 @@ mod triples;
 mod update;
 
 #[cfg(test)]
-mod test_helpers;
+pub(crate) mod test_helpers;
 
 use crate::lexer::{Token, TokenCursor, lex_sparql};
 use crate::span::{Span, Spanned};

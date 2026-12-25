@@ -135,7 +135,10 @@ impl SparqlPrettyPrintable for AstString<'_> {
 
 impl SparqlPrettyPrintable for BlankNode<'_> {
     fn pretty_print(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f, "_:{}", self.0.unwrap_or(""))
+        match self.0 {
+            Some(label) => write!(f, "_:{label}"),
+            None => write!(f, "[]"),
+        }
     }
 }
 
@@ -211,7 +214,7 @@ impl SparqlPrettyPrintable for GraphNode<'_> {
 }
 
 /// Renders a property list as semicolon-separated `verb object...` groups, with
-/// the objects of each verb space-separated.
+/// the objects of each verb comma-separated.
 fn render_property_groups<'a, V, O>(
     f: &mut Formatter<'_>,
     groups: impl IntoIterator<Item = &'a (V, Vec<O>)>,
@@ -228,7 +231,7 @@ where
             f,
             "{} {}",
             pretty_printable(verb),
-            objects.iter().map(pretty_printable).format(" ")
+            objects.iter().map(pretty_printable).format(", ")
         )?;
     }
     Ok(())
@@ -244,8 +247,9 @@ impl SparqlPrettyPrintable for Path<'_> {
 /// pretty-printing (lower binds looser).
 const ALT_LEVEL: u8 = 1;
 const SEQ_LEVEL: u8 = 2;
-const UNARY_LEVEL: u8 = 3;
-const ATOM_LEVEL: u8 = 4;
+const INVERSE_LEVEL: u8 = 3;
+const MODIFIER_LEVEL: u8 = 4;
+const ATOM_LEVEL: u8 = 5;
 
 /// Renders `path`, surrounding it in parentheses if its precedence is weaker
 /// than `parent_level` (the context it appears in).
@@ -254,27 +258,28 @@ fn render_path(f: &mut Formatter<'_>, path: &Path<'_>, parent_level: u8) -> fmt:
         Path::Alternative(left, right) => write_parens(f, ALT_LEVEL, parent_level, |f| {
             render_path(f, left, ALT_LEVEL)?;
             write!(f, "|")?;
-            render_path(f, right, ALT_LEVEL)
+            // The operator is left-associative.
+            render_path(f, right, SEQ_LEVEL)
         }),
         Path::Sequence(left, right) => write_parens(f, SEQ_LEVEL, parent_level, |f| {
             render_path(f, left, SEQ_LEVEL)?;
             write!(f, "/")?;
-            render_path(f, right, SEQ_LEVEL)
+            render_path(f, right, INVERSE_LEVEL)
         }),
-        Path::Inverse(path) => write_parens(f, UNARY_LEVEL, parent_level, |f| {
+        Path::Inverse(path) => write_parens(f, INVERSE_LEVEL, parent_level, |f| {
             write!(f, "^")?;
-            render_path(f, path, UNARY_LEVEL)
+            render_path(f, path, MODIFIER_LEVEL)
         }),
-        Path::ZeroOrOne(path) => write_parens(f, UNARY_LEVEL, parent_level, |f| {
-            render_path(f, path, UNARY_LEVEL)?;
+        Path::ZeroOrOne(path) => write_parens(f, MODIFIER_LEVEL, parent_level, |f| {
+            render_path(f, path, ATOM_LEVEL)?;
             write!(f, "?")
         }),
-        Path::ZeroOrMore(path) => write_parens(f, UNARY_LEVEL, parent_level, |f| {
-            render_path(f, path, UNARY_LEVEL)?;
+        Path::ZeroOrMore(path) => write_parens(f, MODIFIER_LEVEL, parent_level, |f| {
+            render_path(f, path, ATOM_LEVEL)?;
             write!(f, "*")
         }),
-        Path::OneOrMore(path) => write_parens(f, UNARY_LEVEL, parent_level, |f| {
-            render_path(f, path, UNARY_LEVEL)?;
+        Path::OneOrMore(path) => write_parens(f, MODIFIER_LEVEL, parent_level, |f| {
+            render_path(f, path, ATOM_LEVEL)?;
             write!(f, "+")
         }),
         Path::Iri(iri) => {
@@ -621,8 +626,8 @@ impl SparqlPrettyPrintable for Expression<'_> {
             Expression::Divide(l, r) => {
                 write!(f, "({} / {})", pretty_printable(&l), pretty_printable(&r))
             }
-            Expression::UnaryPlus(e) => write!(f, "+{}", pretty_printable(&e)),
-            Expression::UnaryMinus(e) => write!(f, "-{}", pretty_printable(&e)),
+            Expression::UnaryPlus(e) => render_sign(f, "+", e),
+            Expression::UnaryMinus(e) => render_sign(f, "-", e),
             Expression::Not(e) => write!(f, "!{}", pretty_printable(&e)),
             Expression::Aggregate(a) => a.pretty_print(f),
             Expression::Iri(i) => i.pretty_print(f),
@@ -648,6 +653,27 @@ impl SparqlPrettyPrintable for Expression<'_> {
                 write!(f, ")")
             }
         }
+    }
+}
+
+/// Renders a unary `+` or `-`. An unsigned number needs parentheses because `-1` is a literal.
+fn render_sign(
+    f: &mut Formatter<'_>,
+    sign: &str,
+    operand: &Spanned<Expression<'_>>,
+) -> fmt::Result {
+    let is_unsigned_number = match &operand.value {
+        Expression::Literal(
+            Literal::Integer(_, lexeme)
+            | Literal::Decimal(_, lexeme)
+            | Literal::Double(_, lexeme),
+        ) => !lexeme.starts_with(['+', '-']),
+        _ => false,
+    };
+    if is_unsigned_number {
+        write!(f, "{sign}({})", pretty_printable(operand))
+    } else {
+        write!(f, "{sign}{}", pretty_printable(operand))
     }
 }
 
@@ -773,10 +799,11 @@ impl SparqlPrettyPrintable for Update<'_> {
             }
             operation.pretty_print(f)?;
         }
+        if !self.operations.is_empty() && !self.trailing_prologue.is_empty() {
+            write!(f, " ;")?;
+        }
         for decl in &self.trailing_prologue {
-            if !self.operations.is_empty() {
-                write!(f, " ; ")?;
-            }
+            write!(f, " ")?;
             decl.pretty_print(f)?;
         }
         Ok(())
@@ -865,7 +892,8 @@ impl SparqlPrettyPrintable for Update1<'_> {
                     delete.pretty_print(f)?;
                     write!(f, " ")?;
                 }
-                if !insert.is_empty() {
+                // At least one of the clauses is mandatory.
+                if !insert.is_empty() || delete.is_empty() {
                     write!(f, "INSERT ")?;
                     insert.pretty_print(f)?;
                     write!(f, " ")?;
@@ -1036,7 +1064,7 @@ impl SparqlPrettyPrintable for DescribeQuery<'_> {
 
 impl SparqlPrettyPrintable for AskQuery<'_> {
     fn pretty_print(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f, "ASK ")?;
+        write!(f, "ASK")?;
         for clause in &self.dataset_clause {
             write!(f, " FROM ")?;
             clause.pretty_print(f)?;
@@ -1177,4 +1205,78 @@ fn render_solution_modifier(
         write!(f, " ")?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::parser::test_helpers::{parse, render};
+
+    fn query(input: &str) -> String {
+        render(&parse(input, |p| p.parse_query()))
+    }
+
+    fn update(input: &str) -> String {
+        render(&parse(input, |p| p.parse_update()))
+    }
+
+    fn assert_query_is_printed_as(input: &str, expected: &str) {
+        let printed = query(input);
+        assert_eq!(printed, expected);
+        assert_eq!(query(&printed), expected);
+    }
+
+    fn assert_update_is_printed_as(input: &str, expected: &str) {
+        let printed = update(input);
+        assert_eq!(printed, expected);
+        assert_eq!(update(&printed), expected);
+    }
+
+    #[test]
+    fn objects_of_blank_node_property_lists_are_separated() {
+        assert_query_is_printed_as(
+            "ASK { [ <p> 1, 2 ] <q> 3 }",
+            "ASK WHERE { [<p> 1, 2] <q> 3 }",
+        );
+    }
+
+    #[test]
+    fn nested_path_operators_keep_parentheses() {
+        for path in [
+            "(<p>*)*",
+            "(<p>+)?",
+            "(^<p>)*",
+            "^(^<p>)",
+            "^<p>*",
+            "<p>/(<q>/<r>)",
+            "<p>|(<q>|<r>)",
+            "<p>/<q>|<r>",
+            "(<p>|<q>)/<r>",
+        ] {
+            let query = format!("ASK WHERE {{ ?s {path} ?o }}");
+            assert_query_is_printed_as(&query, &query);
+        }
+    }
+
+    #[test]
+    fn sign_of_a_number_is_not_part_of_the_literal() {
+        assert_query_is_printed_as("ASK { FILTER(-(1)) }", "ASK WHERE { FILTER (-(1)) }");
+        assert_query_is_printed_as("ASK { FILTER(-1) }", "ASK WHERE { FILTER (-1) }");
+        assert_query_is_printed_as("ASK { FILTER(- -1) }", "ASK WHERE { FILTER (--1) }");
+    }
+
+    #[test]
+    fn empty_templates_are_printed() {
+        assert_update_is_printed_as(
+            "DELETE {} WHERE { ?s ?p ?o }",
+            "INSERT { } WHERE { ?s ?p ?o }",
+        );
+    }
+
+    #[test]
+    fn trailing_prologue_has_a_single_separator() {
+        assert_update_is_printed_as(
+            "CLEAR ALL ; PREFIX a: <a> PREFIX b: <b>",
+            "CLEAR ALL ; PREFIX a: <a> PREFIX b: <b>",
+        );
+    }
 }
