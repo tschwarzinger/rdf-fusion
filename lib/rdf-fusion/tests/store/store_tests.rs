@@ -3,6 +3,7 @@
 
 use crate::common::StoreTestContext;
 use crate::store::create_store_for_result;
+use datafusion::prelude::SessionConfig;
 use deltalake::arrow::util::pretty::pretty_format_batches;
 use futures::StreamExt;
 use insta::assert_snapshot;
@@ -12,12 +13,13 @@ use rdf_fusion::error::LoaderError;
 use rdf_fusion::execution::results::QueryResults;
 use rdf_fusion::storage::delta::DeltaQuadsStorage;
 use rdf_fusion::store::{RdfDumpOptions, Store};
+use rdf_fusion_common::config::RdfFusionOptions;
 use rdf_fusion_common::{
     BlankNode, GraphName, NamedNode, Quad, RdfDumpFormat, RdfFormat,
 };
 use rdf_fusion_encoding::{EncodingName, QuadStorageEncodingName};
 use rdf_fusion_execution::RdfFusionContextBuilder;
-use rdf_fusion_execution::sparql::QueryOptions;
+use rdf_fusion_execution::sparql::{OptimizationLevel, QueryOptions};
 use rdf_fusion_storage::rdf_files::RdfFileScanOptions;
 use std::error::Error;
 use std::sync::Arc;
@@ -544,5 +546,53 @@ async fn test_join_on_repeated_variable() -> Result<(), Box<dyn Error>> {
         10,
     )
     .await;
+    Ok(())
+}
+
+/// The conversion of the sorted solutions to the plain term encoding is evaluated in parallel for
+/// many solutions, which must not change their order.
+#[tokio::test]
+async fn test_order_by_with_many_solutions() -> Result<(), Box<dyn Error>> {
+    const LEN: usize = 200;
+    for level in [
+        OptimizationLevel::None,
+        OptimizationLevel::Default,
+        OptimizationLevel::Full,
+    ] {
+        let mut options = RdfFusionOptions::default();
+        options.execution.optimization_level = level;
+        let config = SessionConfig::new()
+            .with_target_partitions(4)
+            .with_batch_size(2)
+            .with_option_extension(options);
+        let ctx = StoreTestContext::new_in_memory_with_config(config);
+        let predicate = NamedNode::new_unchecked("http://example.com/p");
+        let quads = (0..LEN).map(|i| {
+            Quad::new(
+                NamedNode::new_unchecked(format!(
+                    "http://example.com/{:03}",
+                    i * 7 % LEN
+                )),
+                predicate.clone(),
+                predicate.clone(),
+                GraphName::DefaultGraph,
+            )
+        });
+        ctx.store.extend(quads).await?;
+
+        for order in ["?s", "?unbound ?s"] {
+            let query = format!("SELECT ?s {{ ?s ?p ?o }} ORDER BY {order}");
+            let QueryResults::Solutions(mut solutions) = ctx.store.query(&query).await?
+            else {
+                panic!("Expected solutions");
+            };
+            let mut subjects = Vec::new();
+            while let Some(solution) = solutions.next().await {
+                subjects.push(solution?.get("s").unwrap().to_string());
+            }
+            assert_eq!(subjects.len(), LEN);
+            assert!(subjects.is_sorted(), "{level:?}, {query}");
+        }
+    }
     Ok(())
 }

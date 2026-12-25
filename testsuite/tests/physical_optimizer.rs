@@ -20,7 +20,9 @@ use datafusion::physical_plan::{ExecutionPlan, ExecutionPlanProperties, displaya
 use rdf_fusion::common::DFResult;
 use rdf_fusion::common::config::OptimizationLevel;
 use rdf_fusion::encoding::QuadStorageEncodingName;
-use rdf_fusion::execution::sparql::optimizer::FastJoinSelection;
+use rdf_fusion::execution::sparql::optimizer::{
+    FastJoinSelection, RemoveOutputRequirements,
+};
 use rdf_fusion::execution::sparql::{
     QueryOptions, create_optimizer_rules, create_pyhsical_optimizer_rules,
 };
@@ -367,7 +369,8 @@ fn wrap_with_verification(
                 fast: vec![rule, limit_rule, proj_rule],
                 reference: vec![
                     Arc::new(ProjectionPushdown::new()),
-                    Arc::new(OutputRequirements::new_remove_mode()),
+                    // In contrast to DataFusion's rule, it also keeps the order of the result.
+                    Arc::new(RemoveOutputRequirements::new()),
                     Arc::new(LimitPushdown::new()),
                     Arc::new(ProjectionPushdown::new()),
                 ],

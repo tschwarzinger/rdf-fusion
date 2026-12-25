@@ -1,4 +1,5 @@
 mod fast_join_selection;
+mod remove_output_requirements;
 mod single_pass_projection_pushdown;
 mod skippable_aggregate_statistics;
 mod skippable_ensure_requirements;
@@ -9,6 +10,7 @@ mod skippable_optimize_aggregate_order;
 mod skippable_pushdown_sort;
 
 pub use fast_join_selection::FastJoinSelection;
+pub use remove_output_requirements::RemoveOutputRequirements;
 pub use single_pass_projection_pushdown::SinglePassProjectionPushdown;
 pub use skippable_aggregate_statistics::SkippableAggregateStatistics;
 pub use skippable_ensure_requirements::SkippableEnsureRequirements;
@@ -151,14 +153,22 @@ pub fn create_pyhsical_optimizer_rules(
     match optimization_level {
         OptimizationLevel::None => create_essential_physical_optimizers(),
         OptimizationLevel::Default => create_default_physical_optimizers(),
-        OptimizationLevel::Full => PhysicalOptimizer::new().rules,
+        OptimizationLevel::Full => {
+            let mut rules = PhysicalOptimizer::new().rules;
+            // The first rule with this name adds the requirements and the last one removes them.
+            let name = OutputRequirements::new_remove_mode().name().to_owned();
+            if let Some(rule) = rules.iter_mut().rfind(|rule| rule.name() == name) {
+                *rule = Arc::new(RemoveOutputRequirements::new());
+            }
+            rules
+        }
     }
 }
 
 /// The physical optimizer rules that are necessary for executing a query.
 ///
-/// - [`OutputRequirements`] (added and removed again) preserves the ordering and distribution of
-///   the query's result (e.g., for `ORDER BY`).
+/// - [`OutputRequirements`] and [`RemoveOutputRequirements`] preserve the ordering and distribution
+///   of the query's result (e.g., for `ORDER BY`).
 /// - [`FastJoinSelection`] resolves the partition mode of hash joins. Hash joins in the `Auto`
 ///   mode cannot be executed.
 /// - [`SkippableEnsureRequirements`] inserts the repartitioning and sorting that operators require
@@ -172,7 +182,7 @@ fn create_essential_physical_optimizers() -> Vec<PhysicalOptimizerRuleRef> {
         Arc::new(OutputRequirements::new_add_mode()),
         Arc::new(FastJoinSelection::new()),
         Arc::new(SkippableEnsureRequirements::new()),
-        Arc::new(OutputRequirements::new_remove_mode()),
+        Arc::new(RemoveOutputRequirements::new()),
         Arc::new(EnsureCooperative::new()),
         Arc::new(SanityCheckPlan::new()),
     ]
@@ -213,7 +223,7 @@ fn create_default_physical_optimizers() -> Vec<PhysicalOptimizerRuleRef> {
         Arc::new(SkippableEnsureRequirements::new()),
         Arc::new(CombinePartialFinalAggregate::new()),
         Arc::new(SkippableOptimizeAggregateOrder::new()),
-        Arc::new(OutputRequirements::new_remove_mode()),
+        Arc::new(RemoveOutputRequirements::new()),
         Arc::new(SkippableLimitPushdown::new()),
         Arc::new(SinglePassProjectionPushdown::new()),
         Arc::new(SkippablePushdownSort::new()),
