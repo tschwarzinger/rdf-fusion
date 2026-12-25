@@ -1,0 +1,8 @@
+PREFIX : <http://example.org/>
+SELECT ?o ?x ?y ?z {
+  { :a :p ?o FILTER EXISTS { ?x :q ?v } MINUS { ?y :q ?o } }
+  { SELECT ?o { ?o :p ?z } }
+  BIND(1 AS ?x)
+  BIND(1 AS ?y)
+  BIND(1 AS ?z)
+}

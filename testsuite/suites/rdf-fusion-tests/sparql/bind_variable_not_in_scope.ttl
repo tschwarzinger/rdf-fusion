@@ -1,0 +1,3 @@
+@prefix : <http://example.org/> .
+:a :p :b ; :q 1 .
+:b :p :c .

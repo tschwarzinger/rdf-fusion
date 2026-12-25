@@ -164,6 +164,7 @@ impl GraphPatternRewriter {
             ast::GraphPattern::Group(elements) => {
                 let mut deferred_filters = Vec::new();
                 let mut used_vars = std::collections::HashMap::new();
+                let mut in_scope_vars = HashSet::new();
 
                 // 1. Pre-scan: extract filters and validate variable bindings
                 for element in elements {
@@ -172,7 +173,9 @@ impl GraphPatternRewriter {
                             deferred_filters.push(&expr.value);
                         }
                         ast::GraphPatternElement::Bind(_, var) => {
-                            if let Some(&prev_span) = used_vars.get(var.value) {
+                            if in_scope_vars.contains(var.value) {
+                                let prev_span =
+                                    used_vars.get(var.value).copied().unwrap_or(var.span);
                                 return Err(SparqlParseError::new_with_info(
                                     var.span,
                                     format!("Variable ?{} used here", var.value),
@@ -193,6 +196,10 @@ impl GraphPatternRewriter {
                             collect_variables(&element.value, &mut used_vars);
                         }
                     }
+                    InScopeCollection {
+                        set: &mut in_scope_vars,
+                    }
+                    .visit_element(&element.value);
                 }
 
                 // 2. Build the logical plan. A `BgpBuilder` owns the running plan and the

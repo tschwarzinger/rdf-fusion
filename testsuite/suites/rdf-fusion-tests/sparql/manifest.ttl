@@ -25,6 +25,7 @@
         :path_seeded_zero_or_one_backward
         :not_exists_disjoint
         :exists_property_path_disjoint
+        :bind_variable_not_in_scope
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -138,3 +139,10 @@
          [ qt:query  <exists_property_path_disjoint.rq> ;
            qt:data   <exists_property_path_disjoint.ttl> ] ;
     mf:result  <exists_property_path_disjoint.srx> .
+
+:bind_variable_not_in_scope rdf:type mf:QueryEvaluationTest ;
+    mf:name "BIND can assign variables that only occur in FILTER, MINUS, or hidden in a subquery" ;
+    mf:action
+         [ qt:query  <bind_variable_not_in_scope.rq> ;
+           qt:data   <bind_variable_not_in_scope.ttl> ] ;
+    mf:result  <bind_variable_not_in_scope.srx> .
