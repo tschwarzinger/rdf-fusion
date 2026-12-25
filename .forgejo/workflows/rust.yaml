@@ -42,6 +42,26 @@ jobs:
       - name: Test Examples
         run: just test-examples
 
+  # A separate job, as the crate requires GEOS >= 3.12 and SedonaDB (see lib/geosparql/README.md).
+  geosparql:
+    runs-on: tuw-runner
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Rust Environment
+        uses: ./.forgejo/actions/setup-rust
+        with:
+          extra-system-packages: 'libgeos-dev pkg-config'
+          tools: 'just'
+
+      - name: Tests
+        run: just test-geosparql ci
+
+      - name: Lints
+        run: just lint-geosparql ci
+
   lint:
     runs-on: tuw-runner
 

@@ -9,6 +9,7 @@ members = [
   "lib/encoding",
   "lib/execution",
   "lib/functions",
+  "lib/geosparql",
   "lib/logical",
   "lib/sparql-parser",
   "lib/physical",
@@ -129,6 +130,24 @@ oxrdfio = { version = "0.2", features = ["async-tokio"] }
 sparesults = { version = "0.3", features = ["async-tokio"] }
 spareval = "0.2"
 spargebra = "0.4"
+
+# Geospatial dependencies (only used by the unpublished `rdf-fusion-geosparql` crate)
+#
+# This is an unreleased commit of SedonaDB 0.6.0, as 0.5.0 requires an older version of DataFusion.
+# See `lib/geosparql/README.md` for switching to the release.
+
+geo = "0.34"
+geo-traits = "0.3"
+geos = "11.2"
+sedona-common = { git = "https://github.com/apache/sedona-db", rev = "4ddf68492fcc30db8e9b19c0ff7d58c15c9a739f" }
+sedona-expr = { git = "https://github.com/apache/sedona-db", rev = "4ddf68492fcc30db8e9b19c0ff7d58c15c9a739f" }
+sedona-functions = { git = "https://github.com/apache/sedona-db", rev = "4ddf68492fcc30db8e9b19c0ff7d58c15c9a739f" }
+sedona-geos = { git = "https://github.com/apache/sedona-db", rev = "4ddf68492fcc30db8e9b19c0ff7d58c15c9a739f" }
+sedona-query-planner = { git = "https://github.com/apache/sedona-db", rev = "4ddf68492fcc30db8e9b19c0ff7d58c15c9a739f" }
+sedona-schema = { git = "https://github.com/apache/sedona-db", rev = "4ddf68492fcc30db8e9b19c0ff7d58c15c9a739f" }
+sedona-spatial-join = { git = "https://github.com/apache/sedona-db", rev = "4ddf68492fcc30db8e9b19c0ff7d58c15c9a739f" }
+wkb = "0.9"
+wkt = "0.15"
 
 # Internal dependencies
 rdf-fusion-compute = { version = "=0.4.0-dev", path = "lib/compute" }

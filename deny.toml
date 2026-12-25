@@ -24,3 +24,7 @@ license-files = [{ path = "LICENSE", hash = 0xbd0eed23 }]
 
 [sources]
 unknown-registry = "deny"
+# Used by the unpublished `rdf-fusion-geosparql` crate until SedonaDB 0.6.0 is released. This crate
+# also links GEOS, which is licensed under the LGPL-2.1. cargo-deny cannot detect this, as GEOS is not
+# a Rust crate (see lib/geosparql/README.md).
+allow-git = ["https://github.com/apache/sedona-db"]

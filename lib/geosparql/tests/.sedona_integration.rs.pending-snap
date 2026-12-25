@@ -1,0 +1,6 @@
+{"run_id":"1798191191-436124330","line":85,"new":{"module_name":"sedona_integration","snapshot_name":"spatial_join","metadata":{"source":"lib/geosparql/tests/sedona_integration.rs","assertion_line":85,"expression":"pretty_format_batches(&batches)?"},"snapshot":"+------+------+\n| a_id | b_id |\n+------+------+\n| 0    | 0    |\n+------+------+"},"old":{"module_name":"sedona_integration","metadata":{},"snapshot":""}}
+{"run_id":"1798191191-436124330","line":39,"new":{"module_name":"sedona_integration","snapshot_name":"st_intersects","metadata":{"source":"lib/geosparql/tests/sedona_integration.rs","assertion_line":39,"expression":"pretty_format_batches(&batches)?"},"snapshot":"+------------+\n| intersects |\n+------------+\n| true       |\n| true       |\n+------------+"},"old":{"module_name":"sedona_integration","metadata":{},"snapshot":""}}
+{"run_id":"1798191201-162540328","line":39,"new":null,"old":null}
+{"run_id":"1798191201-162540328","line":90,"new":null,"old":null}
+{"run_id":"1798192650-507752018","line":90,"new":null,"old":null}
+{"run_id":"1798192650-507752018","line":39,"new":null,"old":null}

@@ -1,0 +1,47 @@
+[package]
+name = "rdf-fusion-geosparql"
+description = "GeoSPARQL support for RDF Fusion based on Apache SedonaDB"
+# crates.io does not accept git dependencies (see README.md for switching to SedonaDB 0.6.0).
+publish = false
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+
+[features]
+# Builds GEOS from source and links it statically instead of using the system library.
+static-geos = ["dep:geos"]
+
+[dependencies]
+datafusion.workspace = true
+geo.workspace = true
+geo-traits.workspace = true
+geos = { workspace = true, features = ["static"], optional = true }
+rdf-fusion-common.workspace = true
+rdf-fusion-encoding.workspace = true
+rdf-fusion-execution.workspace = true
+rdf-fusion-extensions.workspace = true
+rdf-fusion-functions.workspace = true
+rdf-fusion-logical.workspace = true
+sedona-common.workspace = true
+sedona-expr.workspace = true
+sedona-functions.workspace = true
+sedona-geos.workspace = true
+sedona-query-planner.workspace = true
+sedona-schema.workspace = true
+sedona-spatial-join.workspace = true
+wkb.workspace = true
+wkt.workspace = true
+
+[dev-dependencies]
+anyhow.workspace = true
+insta.workspace = true
+rdf-fusion.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

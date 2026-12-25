@@ -17,7 +17,12 @@ lint profile="dev": (lint-rust profile)
 lint-rust profile="dev":
     cargo fmt --all -- --check
     taplo fmt **.toml --check
-    cargo clippy --workspace --all-targets --profile {{ profile }} -- -D warnings -D clippy::all
+    cargo clippy --workspace --exclude rdf-fusion-geosparql --all-targets --profile {{ profile }} -- -D warnings -D clippy::all
+
+# Lint the GeoSPARQL crate and its documentation (requires GEOS >= 3.12, see lib/geosparql/README.md)
+lint-geosparql profile="dev":
+    cargo clippy --package rdf-fusion-geosparql --no-deps --all-targets --profile {{ profile }} -- -D warnings -D clippy::all
+    RUSTDOCFLAGS="-D warnings" cargo doc --package rdf-fusion-geosparql --no-deps --document-private-items
 
 # Lint the Wasm bindings (requires a Rust toolchain + wasm32 target).
 # Only used by the wasm CI workflow.
@@ -43,7 +48,11 @@ lint-web:
 
 # Run all regular tests
 test profile="test":
-    cargo test --workspace --exclude rdf-fusion-examples --exclude rdf-fusion-wasm --profile {{ profile }}
+    cargo test --workspace --exclude rdf-fusion-examples --exclude rdf-fusion-wasm --exclude rdf-fusion-geosparql --profile {{ profile }}
+
+# Run the tests of the GeoSPARQL crate (requires GEOS >= 3.12, see lib/geosparql/README.md)
+test-geosparql profile="test":
+    cargo test --package rdf-fusion-geosparql --all-targets --profile {{ profile }}
 
 # Builds the `rdf-fusion` binary and runs the integration tests (`cli/tests/integration.py`) that use
 # every command on the demo data, including smoke tests of the SPARQL endpoint.
@@ -77,7 +86,7 @@ test-examples:
 
 # Build and check documentation
 rustdoc:
-    RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items
+    RUSTDOCFLAGS="-D warnings" cargo doc --workspace --exclude rdf-fusion-geosparql --no-deps --document-private-items
 
 # Starts a webserver that can answer SPARQL queries
 serve profile="profiling-nonlto":
