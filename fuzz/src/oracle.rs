@@ -242,17 +242,32 @@ pub fn is_reference_exact(data: &[String], query: &str) -> bool {
         Regex::new(r"(?i)\b(STR|DATATYPE|GROUP_CONCAT|SAMETERM|xsd:string|IRI|URI)\s*\(")
             .expect("The regex is valid")
     });
+    static NUMBER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"[\s(,]([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\b")
+            .expect("The regex is valid")
+    });
     let mut originals = HashMap::new();
     let mut is_canonical = true;
     let mut is_injective = true;
-    for text in data.iter().map(String::as_str).chain([query]) {
-        for captures in TYPED_LITERAL.captures_iter(text) {
-            let term = typed_literal(&captures[1], &captures[2]);
-            let stored = stored_by_oxigraph(&term);
-            is_canonical &= term == stored;
-            is_injective &=
-                *originals.entry(stored).or_insert_with(|| term.clone()) == term;
-        }
+    let typed_literals = data
+        .iter()
+        .map(String::as_str)
+        .chain([query])
+        .flat_map(|text| TYPED_LITERAL.captures_iter(text))
+        .map(|captures| typed_literal(&captures[1], &captures[2]));
+    let numbers = NUMBER.captures_iter(query).map(|captures| {
+        let value = &captures[1];
+        let datatype = match value {
+            value if value.contains(['e', 'E']) => "double",
+            value if value.contains('.') => "decimal",
+            _ => "integer",
+        };
+        typed_literal(value, datatype)
+    });
+    for term in typed_literals.chain(numbers) {
+        let stored = stored_by_oxigraph(&term);
+        is_canonical &= term == stored;
+        is_injective &= *originals.entry(stored).or_insert_with(|| term.clone()) == term;
     }
     is_canonical || (is_injective && !SHOWS_LEXICAL_FORM.is_match(query))
 }
@@ -271,6 +286,16 @@ fn graph(rows: Vec<Vec<Option<Term>>>) -> Solutions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reference_is_not_exact_for_equal_numbers() {
+        let data = [
+            r#"<s> <p> "+1"^^<http://www.w3.org/2001/XMLSchema#integer> ."#.to_owned(),
+        ];
+        assert!(!is_reference_exact(&data, "SELECT ?s { ?s :p 1 }"));
+        assert!(is_reference_exact(&data, "SELECT ?s { ?s :p 2 }"));
+        assert!(!is_reference_exact(&[], "SELECT (1.0 = 1.00 AS ?x) { }"));
+    }
 
     #[test]
     fn literals_are_canonicalized() {

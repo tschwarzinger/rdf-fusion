@@ -177,7 +177,7 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         description: "Oxigraph does not bind the result of a COUNT if the expression raises an \
                       error. According to the specification, COUNT ignores errors",
         kinds: &[FailureKind::WrongResult],
-        message: r#"^(oxigraph|query|server|quads|update)\n(?s).*unexpected [^\n]*"0"\^\^<[^>]*integer>"#,
+        message: r#"^(oxigraph|query|server|quads|update)\n(?s).*unexpected [^\n]*"\d+"\^\^<[^>]*integer>"#,
         case: &[r"(?i)\bCOUNT\s*\(\s*(DISTINCT\s*)?([^?*\s]|\?\w+\s*[^\s)\w])"],
         not_in_case: &[],
     },
