@@ -2,6 +2,7 @@
 use crate::cli::{Args, Command};
 use anyhow::{Context, bail};
 use clap::Parser;
+use datafusion::common::runtime::SpawnedTask;
 use datafusion::datasource::object_store::ObjectStoreRegistry;
 use datafusion::execution::SessionStateBuilder;
 use datafusion::execution::cache::cache_manager::CacheManagerConfig;
@@ -43,8 +44,29 @@ mod commands;
 #[global_allocator]
 static ALLOC: snmalloc_rs::SnMalloc = snmalloc_rs::SnMalloc;
 
-#[tokio::main]
-pub async fn main() -> anyhow::Result<()> {
+/// The stack size of the threads that plan and execute queries.
+///
+/// The recursion in the plans of DataFusion depends on the size of the query. The default stack size
+/// of 2 MiB is too small for queries with hundreds of patterns. The operating system only allocates
+/// the used part of a stack.
+const THREAD_STACK_SIZE: usize = 32 * 1024 * 1024;
+
+pub fn main() -> anyhow::Result<()> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(THREAD_STACK_SIZE)
+        .build()?;
+    // The future passed to `block_on` is executed on the main thread. Its stack size is not
+    // configurable.
+    runtime.block_on(async {
+        SpawnedTask::spawn(run())
+            .join()
+            .await
+            .context("The command panicked")?
+    })
+}
+
+async fn run() -> anyhow::Result<()> {
     #[cfg(feature = "perf-debugging")]
     console_subscriber::init();
 
