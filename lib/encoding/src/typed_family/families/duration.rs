@@ -93,18 +93,18 @@ impl TypedFamily for DurationFamily {
 
             match typed_value {
                 Some(TypedValueRef::DurationLiteral(d)) => {
-                    months_builder.append_value(d.months());
+                    months_builder.append_value(d.all_months());
                     seconds_builder
-                        .append_value(i128::from_be_bytes(d.seconds().to_be_bytes()));
+                        .append_value(i128::from_be_bytes(d.all_seconds().to_be_bytes()));
                 }
                 Some(TypedValueRef::YearMonthDurationLiteral(d)) => {
-                    months_builder.append_value(d.months());
+                    months_builder.append_value(d.as_i64());
                     seconds_builder.append_null();
                 }
                 Some(TypedValueRef::DayTimeDurationLiteral(d)) => {
                     months_builder.append_null();
                     seconds_builder
-                        .append_value(i128::from_be_bytes(d.seconds().to_be_bytes()));
+                        .append_value(i128::from_be_bytes(d.as_seconds().to_be_bytes()));
                 }
                 _ => {
                     months_builder.append_null();

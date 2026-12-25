@@ -1,0 +1,2 @@
+PREFIX : <http://example.org/>
+SELECT ?x ?y { ?a :p ?x . ?b :p ?y FILTER(?x < ?y) }

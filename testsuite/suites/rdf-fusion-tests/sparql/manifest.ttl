@@ -64,6 +64,7 @@
         :using_overrides_with
         :duration_data_types
         :group_by_duration
+        :compare_durations
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -457,3 +458,10 @@
          [ qt:query  <group_by_duration.rq> ;
            qt:data   <group_by_duration.ttl> ] ;
     mf:result  <group_by_duration.srx> .
+
+:compare_durations rdf:type mf:QueryEvaluationTest ;
+    mf:name "Comparison of durations" ;
+    mf:action
+         [ qt:query  <compare_durations.rq> ;
+           qt:data   <compare_durations.ttl> ] ;
+    mf:result  <compare_durations.srx> .

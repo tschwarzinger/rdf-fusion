@@ -1,0 +1,57 @@
+<?xml version="1.0"?>
+<sparql xmlns="http://www.w3.org/2005/sparql-results#">
+  <head>
+    <variable name="x"/>
+    <variable name="y"/>
+  </head>
+  <results>
+    <result>
+      <binding name="x">
+        <literal datatype="http://www.w3.org/2001/XMLSchema#dayTimeDuration">PT2H</literal>
+      </binding>
+      <binding name="y">
+        <literal datatype="http://www.w3.org/2001/XMLSchema#dayTimeDuration">PT3H</literal>
+      </binding>
+    </result>
+    <result>
+      <binding name="x">
+        <literal datatype="http://www.w3.org/2001/XMLSchema#yearMonthDuration">P1Y6M</literal>
+      </binding>
+      <binding name="y">
+        <literal datatype="http://www.w3.org/2001/XMLSchema#yearMonthDuration">P2Y1M</literal>
+      </binding>
+    </result>
+    <result>
+      <binding name="x">
+        <literal datatype="http://www.w3.org/2001/XMLSchema#dayTimeDuration">PT2H</literal>
+      </binding>
+      <binding name="y">
+        <literal datatype="http://www.w3.org/2001/XMLSchema#yearMonthDuration">P1Y6M</literal>
+      </binding>
+    </result>
+    <result>
+      <binding name="x">
+        <literal datatype="http://www.w3.org/2001/XMLSchema#dayTimeDuration">PT2H</literal>
+      </binding>
+      <binding name="y">
+        <literal datatype="http://www.w3.org/2001/XMLSchema#yearMonthDuration">P2Y1M</literal>
+      </binding>
+    </result>
+    <result>
+      <binding name="x">
+        <literal datatype="http://www.w3.org/2001/XMLSchema#dayTimeDuration">PT3H</literal>
+      </binding>
+      <binding name="y">
+        <literal datatype="http://www.w3.org/2001/XMLSchema#yearMonthDuration">P1Y6M</literal>
+      </binding>
+    </result>
+    <result>
+      <binding name="x">
+        <literal datatype="http://www.w3.org/2001/XMLSchema#dayTimeDuration">PT3H</literal>
+      </binding>
+      <binding name="y">
+        <literal datatype="http://www.w3.org/2001/XMLSchema#yearMonthDuration">P2Y1M</literal>
+      </binding>
+    </result>
+  </results>
+</sparql>

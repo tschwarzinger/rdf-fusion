@@ -1,0 +1,3 @@
+@prefix : <http://example.org/> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+:a :p "PT2H"^^xsd:dayTimeDuration, "PT3H"^^xsd:dayTimeDuration, "P2Y1M"^^xsd:yearMonthDuration, "P1Y6M"^^xsd:yearMonthDuration .
