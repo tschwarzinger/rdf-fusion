@@ -519,3 +519,30 @@ async fn test_copy_keeps_the_order_of_the_operations() -> Result<(), Box<dyn Err
     }
     Ok(())
 }
+
+/// The variable occurs in two columns of the first scan, which is the union of several files.
+#[tokio::test]
+async fn test_join_on_repeated_variable() -> Result<(), Box<dyn Error>> {
+    let store = delta_store(QuadStorageEncodingName::PlainTerm).await?;
+    let prefix = "PREFIX : <http://example.com/>";
+    store
+        .update(&format!(
+            "{prefix} INSERT DATA {{ :a :p :a . :p :p :p . :b :p :a . :c :a :p }}"
+        ))
+        .await?;
+    store.optimize().await?;
+    store
+        .update(&format!(
+            "{prefix} INSERT DATA {{ :b :p :b . :p :p :b . :a :a :p }}"
+        ))
+        .await?;
+
+    let ctx = StoreTestContext::from_store(store);
+    // There are 2 (:a) + 2 (:b) + 1 (:p) solutions for ?s and ?z, and two solutions for ?o.
+    ctx.assert_solution_count(
+        &format!("{prefix} SELECT * {{ ?s ?p ?s . ?z :p ?s . ?o ?o :p }}"),
+        10,
+    )
+    .await;
+    Ok(())
+}

@@ -11,9 +11,9 @@ use datafusion::common::{DFSchema, JoinType, NullEquality, Result as DFResult};
 use datafusion::datasource::listing::PartitionedFile;
 use datafusion::datasource::physical_plan::FileGroup;
 use datafusion::execution::SessionState;
-use datafusion::logical_expr::Expr;
 use datafusion::logical_expr::physical_planning_context::PhysicalPlanningContext;
-use datafusion::logical_expr::utils::conjunction;
+use datafusion::logical_expr::utils::{conjunction, split_conjunction};
+use datafusion::logical_expr::{BinaryExpr, Expr, Operator};
 use datafusion::physical_expr::PhysicalExpr;
 use datafusion::physical_expr::PhysicalSortExpr;
 use datafusion::physical_expr::create_physical_expr;
@@ -404,8 +404,24 @@ impl DeltaQuadsStorageScanPlanBuilder {
             let mut sort_exprs = Vec::new();
             let schema = current_plan.schema();
 
+            // The columns of a pattern with repeated variables (e.g., `?s ?s ?o`) are equal. For
+            // these columns, the ordering only contains the first one of the filter. DataFusion also
+            // does this for the orderings of the inputs, but does not know that the columns are
+            // equal in the union.
+            let equal_columns = find_equal_columns(&filters);
+            let mut sorted_columns = Vec::new();
             for component in &components {
-                let name = component.column_name();
+                let mut name = component.column_name();
+                while let Some((first, _)) =
+                    equal_columns.iter().find(|(_, other)| other == name)
+                {
+                    name = first;
+                }
+                if sorted_columns.contains(&name) {
+                    continue;
+                }
+                sorted_columns.push(name);
+
                 let idx = schema.index_of(name)?;
                 sort_exprs.push(PhysicalSortExpr {
                     expr: Arc::new(PhysColumn::new(name, idx)) as Arc<dyn PhysicalExpr>,
@@ -629,4 +645,26 @@ impl SwitchableQuadTables for DeltaSwitchableQuadTables {
         .build()
         .await
     }
+}
+
+/// Returns the pairs of columns that are equal in all rows that satisfy the `filters`. The first
+/// column of a pair precedes the second one in the schema.
+fn find_equal_columns(filters: &[Expr]) -> Vec<(String, String)> {
+    filters
+        .iter()
+        .flat_map(split_conjunction)
+        .filter_map(|filter| match filter {
+            Expr::BinaryExpr(BinaryExpr {
+                left,
+                op: Operator::Eq,
+                right,
+            }) => match (left.as_ref(), right.as_ref()) {
+                (Expr::Column(left), Expr::Column(right)) => {
+                    Some((left.name.clone(), right.name.clone()))
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
 }
