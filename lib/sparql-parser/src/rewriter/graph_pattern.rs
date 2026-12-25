@@ -16,7 +16,8 @@ use rdf_fusion_encoding::EncodingName;
 use rdf_fusion_logical::ActiveGraph;
 use rdf_fusion_logical::join::SparqlJoinType;
 use rdf_fusion_logical::{
-    RdfFusionLogicalPlanBuilder, RdfFusionLogicalPlanBuilderContext,
+    RdfFusionExprBuilderContext, RdfFusionLogicalPlanBuilder,
+    RdfFusionLogicalPlanBuilderContext,
 };
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -114,7 +115,64 @@ impl GraphPatternRewriter {
         pattern: &ast::GraphPattern,
     ) -> Result<RdfFusionLogicalPlanBuilder, SparqlParseError> {
         let (plan, deferred_filters) = self.rewrite_pattern_internal(pattern)?;
+        self.apply_filters(plan, &deferred_filters)
+    }
 
+    /// Rewrites the graph pattern of an `EXISTS` expression.
+    ///
+    /// The variables of the current solution are substituted in this pattern. Therefore, its
+    /// filters can use variables that are only bound outside the pattern. The conjunction of these
+    /// filters is returned separately, as they cannot be evaluated by the returned plan.
+    ///
+    /// This is only supported for the filters of the outermost group. Other expressions treat the
+    /// outer variables as unbound if the pattern does not bind them.
+    pub(super) fn rewrite_exists_pattern(
+        &self,
+        pattern: &ast::GraphPattern,
+        outer: RdfFusionExprBuilderContext<'_>,
+    ) -> Result<(LogicalPlan, Option<Expr>), SparqlParseError> {
+        let (plan, filters) = self.rewrite_pattern_internal(pattern)?;
+
+        let is_correlated = |filter: &&ast::Expression<'_>| {
+            let mut variables = HashSet::new();
+            let mut collector = ExistsFilterVariables {
+                set: &mut variables,
+                has_exists: false,
+            };
+            collector.visit_expression(filter);
+            // The optimizer does not support nested correlated expressions.
+            !collector.has_exists
+                && variables.into_iter().any(|variable| {
+                    outer.schema().has_column_with_unqualified_name(variable)
+                        && plan
+                            .schema()
+                            .field_with_unqualified_name(variable)
+                            .map_or(true, |field| field.is_nullable())
+                })
+        };
+        let (correlated, filters) =
+            filters.into_iter().partition::<Vec<_>, _>(is_correlated);
+        let plan = self.apply_filters(plan, &filters)?.build()?;
+
+        let schema = outer.exists_filter_schema(plan.schema());
+        let expr_rewriter = ExpressionRewriter::new(
+            self,
+            self.builder_context
+                .expr_builder_context_with_schema(&schema),
+        );
+        let correlated = correlated
+            .into_iter()
+            .map(|filter| expr_rewriter.rewrite_scalar_expr_to_boolean(filter))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok((plan, conjunction(correlated)))
+    }
+
+    /// Applies the `filters` to `plan`.
+    fn apply_filters(
+        &self,
+        plan: RdfFusionLogicalPlanBuilder,
+        filters: &[&ast::Expression<'_>],
+    ) -> Result<RdfFusionLogicalPlanBuilder, SparqlParseError> {
         // Decode all columns referenced in the filters, leaving columns that are not referenced
         // untouched. Variables that are only referenced within `EXISTS` patterns are not decoded,
         // allowing `EXISTS` queries to be evaluated on object ids. If an `EXISTS` pattern requires
@@ -123,7 +181,7 @@ impl GraphPatternRewriter {
         let mut collector = FilterVariableCollection {
             set: &mut filter_variables,
         };
-        for filter in &deferred_filters {
+        for filter in filters {
             collector.visit_expression(filter);
         }
         let mut filter_variables = filter_variables.into_iter().collect::<Vec<_>>();
@@ -138,7 +196,7 @@ impl GraphPatternRewriter {
             .builder_context
             .expr_builder_context_with_schema(plan.schema());
         let expr_rewriter = ExpressionRewriter::new(self, expr_builder_ctx);
-        let actual_filters = deferred_filters
+        let actual_filters = filters
             .iter()
             .map(|exp| expr_rewriter.rewrite_scalar_expr_to_boolean(exp))
             .collect::<Result<Vec<_>, _>>()?;
@@ -2134,6 +2192,28 @@ impl<'a, 'm> GraphPatternVisitor<'a> for FilterVariableCollection<'a, 'm> {
                     (ast::Expression::Var(_), ast::Expression::Iri(_))
                         | (ast::Expression::Iri(_), ast::Expression::Var(_))
                 ) => {}
+            _ => walk_expression(self, expr),
+        }
+    }
+
+    fn visit_var(&mut self, var: &'a ast::Var<'a>) {
+        self.set.insert(var.value);
+    }
+}
+
+/// Collects the variables that are used by an expression outside of nested `EXISTS` patterns.
+struct ExistsFilterVariables<'a, 'm> {
+    set: &'m mut HashSet<&'a str>,
+    /// Whether the expression contains an `EXISTS` pattern.
+    has_exists: bool,
+}
+
+impl<'a, 'm> GraphPatternVisitor<'a> for ExistsFilterVariables<'a, 'm> {
+    fn visit_expression(&mut self, expr: &'a ast::Expression<'a>) {
+        match expr {
+            ast::Expression::Exists(_) | ast::Expression::NotExists(_) => {
+                self.has_exists = true;
+            }
             _ => walk_expression(self, expr),
         }
     }

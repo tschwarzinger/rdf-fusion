@@ -451,16 +451,24 @@ impl<'rewriter> ExpressionRewriter<'rewriter> {
         &self,
         inner: &ast::GraphPattern,
     ) -> Result<RdfFusionExprBuilder<'rewriter>, SparqlParseError> {
-        let exists_plan = self.graph_rewriter.rewrite(inner, None)?;
-        Ok(self.expr_builder_root.exists(exists_plan)?)
+        let (plan, filter) = self
+            .graph_rewriter
+            .rewrite_exists_pattern(inner, self.expr_builder_root)?;
+        Ok(self
+            .expr_builder_root
+            .exists_with_filter(plan, filter, false)?)
     }
 
     fn rewrite_not_exists(
         &self,
         inner: &ast::GraphPattern,
     ) -> Result<RdfFusionExprBuilder<'rewriter>, SparqlParseError> {
-        let exists_plan = self.graph_rewriter.rewrite(inner, None)?;
-        Ok(self.expr_builder_root.not_exists(exists_plan)?)
+        let (plan, filter) = self
+            .graph_rewriter
+            .rewrite_exists_pattern(inner, self.expr_builder_root)?;
+        Ok(self
+            .expr_builder_root
+            .exists_with_filter(plan, filter, true)?)
     }
 
     fn logical_expression(

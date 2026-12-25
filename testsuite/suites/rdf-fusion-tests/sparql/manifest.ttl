@@ -43,6 +43,8 @@
         :exists_disjoint_aggregate
         :exists_in_leading_optional
         :optional_filter_mixed_encodings
+        :exists_filter_with_outer_variable
+        :exists_filter_with_optional_outer_variable
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -282,3 +284,17 @@
          [ qt:query  <optional_filter_mixed_encodings.rq> ;
            qt:data   <optional_filter_mixed_encodings.ttl> ] ;
     mf:result  <optional_filter_mixed_encodings.srx> .
+
+:exists_filter_with_outer_variable rdf:type mf:QueryEvaluationTest ;
+    mf:name "Filter in NOT EXISTS uses a variable of the outer pattern" ;
+    mf:action
+         [ qt:query  <exists_filter_with_outer_variable.rq> ;
+           qt:data   <exists_filter_with_outer_variable.ttl> ] ;
+    mf:result  <exists_filter_with_outer_variable.srx> .
+
+:exists_filter_with_optional_outer_variable rdf:type mf:QueryEvaluationTest ;
+    mf:name "Filter in EXISTS uses an outer variable that is unbound in the inner pattern" ;
+    mf:action
+         [ qt:query  <exists_filter_with_optional_outer_variable.rq> ;
+           qt:data   <exists_filter_with_optional_outer_variable.ttl> ] ;
+    mf:result  <exists_filter_with_optional_outer_variable.srx> .

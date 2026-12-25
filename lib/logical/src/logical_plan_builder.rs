@@ -237,6 +237,12 @@ impl RdfFusionLogicalPlanBuilder {
 
         let filter_schema = Arc::clone(lhs.schema());
         let (lhs, rhs) = lhs.align_encodings_of_common_columns(rhs)?;
+        let filter = filter
+            .map(|filter| {
+                let builder = context.expr_builder_context_with_schema(lhs.schema());
+                restore_encodings(builder, &filter_schema, filter)
+            })
+            .transpose()?;
         let join_node = SparqlJoinNode::try_new(
             context.encodings().clone(),
             lhs.build()?,
@@ -266,13 +272,6 @@ impl RdfFusionLogicalPlanBuilder {
 
         let context = self.context.clone();
         let lhs_columns = self.schema().columns();
-        let lhs = self.plan_builder.build()?;
-
-        // The join can bind variables that are unbound in the left side.
-        let copies = lhs_columns
-            .iter()
-            .map(|c| col(c.clone()).alias(format!("{COPY_PREFIX}{}", c.name())));
-        let lhs_with_copies = LogicalPlanBuilder::new(lhs.clone())
         if lhs_columns.is_empty() {
             // The anti join requires at least one column.
             const PLACEHOLDER: &str = "__placeholder__";
@@ -284,6 +283,13 @@ impl RdfFusionLogicalPlanBuilder {
                 .select_columns(rhs_columns);
         }
 
+        let lhs = self.plan_builder.build()?;
+
+        // The join can bind variables that are unbound in the left side.
+        let copies = lhs_columns
+            .iter()
+            .map(|c| col(c.clone()).alias(format!("{COPY_PREFIX}{}", c.name())));
+        let lhs_with_copies = LogicalPlanBuilder::new(lhs.clone())
             .project(lhs_columns.iter().cloned().map(col).chain(copies))?
             .build()?;
         let matched = context
@@ -1064,12 +1070,6 @@ fn expect_expressions<const N: usize>(exprs: Vec<Expr>) -> DFResult<[Expr; N]> {
         .map_err(|_| internal_datafusion_err!("Unexpected number of expressions."))
 }
 
-/// Adds a Boolean column with the given `name` to `plan` that is true if the correlated
-/// `subquery` has at least one result.
-fn add_exists_column(
-    plan: LogicalPlan,
-    subquery: &LogicalPlan,
-    name: &str,
 /// Converts the columns in `expr` to their encodings in `original_schema`.
 ///
 /// This is necessary if the encodings of the columns have changed since `expr` was created.
@@ -1116,6 +1116,12 @@ fn contains_global_aggregate(plan: &LogicalPlan) -> DFResult<bool> {
     })
 }
 
+/// Adds a Boolean column with the given `name` to `plan` that is true if the correlated
+/// `subquery` has at least one result.
+fn add_exists_column(
+    plan: LogicalPlan,
+    subquery: &LogicalPlan,
+    name: &str,
 ) -> DFResult<LogicalPlan> {
     // See `RdfFusionExprBuilderContext::exists`.
     let LogicalPlan::Filter(filter) = subquery else {
@@ -1128,18 +1134,6 @@ fn contains_global_aggregate(plan: &LogicalPlan) -> DFResult<bool> {
             Ok(match expr {
                 Expr::Column(c) => Transformed::yes(col(c.with_relation(name.into()))),
                 Expr::OuterReferenceColumn(_, c) => Transformed::yes(col(c)),
-/// Returns whether `expr` contains a scalar subquery.
-fn contains_scalar_subquery(expr: &Expr) -> DFResult<bool> {
-    expr.exists(|expr| Ok(matches!(expr, Expr::ScalarSubquery(_))))
-}
-
-/// Returns whether `plan` contains an aggregation without groups.
-fn contains_global_aggregate(plan: &LogicalPlan) -> DFResult<bool> {
-    plan.exists(|plan| {
-        Ok(matches!(plan, LogicalPlan::Aggregate(a) if a.group_expr.is_empty()))
-    })
-}
-
                 expr => Transformed::no(expr),
             })
         })?
@@ -1177,7 +1171,7 @@ fn create_extension_plan(
 }
 
 /// Creates the decoded schema, replacing the object id type with the plain term encoding type.
-fn create_decoded_schema(
+pub(crate) fn create_decoded_schema(
     schema: &DFSchemaRef,
     object_id_encoding: Option<&ObjectIdEncoding>,
 ) -> DFSchemaRef {

@@ -2,11 +2,16 @@ use crate::RdfFusionExprBuilder;
 use crate::RdfFusionLogicalPlanBuilderContext;
 use crate::expr::expr_data_type;
 use crate::join::compute_sparql_join_columns;
-use crate::logical_plan_builder::build_projections_for_encoding_alignment;
+use crate::logical_plan_builder::{
+    build_projections_for_encoding_alignment, create_decoded_schema,
+};
+use crate::schema::merge_schema;
 use datafusion::arrow::datatypes::{DataType, Field};
 use datafusion::common::ExprSchema;
+use datafusion::common::tree_node::{Transformed, TreeNode, TreeNodeRecursion};
 use datafusion::common::{
-    Column, DFSchema, Spans, exec_datafusion_err, plan_datafusion_err, plan_err,
+    Column, DFSchema, DFSchemaRef, Spans, exec_datafusion_err, plan_datafusion_err,
+    plan_err,
 };
 use datafusion::functions_aggregate::count::count;
 use datafusion::logical_expr::expr::AggregateFunction;
@@ -255,7 +260,7 @@ impl<'context> RdfFusionExprBuilderContext<'context> {
         self,
         exists_plan: LogicalPlan,
     ) -> DFResult<RdfFusionExprBuilder<'context>> {
-        self.exists_impl(exists_plan, false)
+        self.exists_with_filter(exists_plan, None, false)
     }
 
     /// Creates a new not exists filter operator. This operator takes another graph pattern (as a
@@ -268,14 +273,51 @@ impl<'context> RdfFusionExprBuilderContext<'context> {
         self,
         exists_plan: LogicalPlan,
     ) -> DFResult<RdfFusionExprBuilder<'context>> {
-        self.exists_impl(exists_plan, true)
+        self.exists_with_filter(exists_plan, None, true)
     }
 
-    fn exists_impl(
+    /// Returns the schema for building the filter of [`Self::exists_with_filter`]. It contains the
+    /// variables of the current graph pattern and the variables of the `EXISTS` graph pattern.
+    pub fn exists_filter_schema(&self, exists_schema: &DFSchemaRef) -> DFSchema {
+        let object_id = self.encodings().object_id().map(|v| v.as_ref());
+        let outer_schema = Arc::new(self.schema.clone());
+        let mut schema = create_decoded_schema(exists_schema, object_id)
+            .as_ref()
+            .clone();
+        merge_schema(
+            &mut schema,
+            create_decoded_schema(&outer_schema, object_id).as_ref(),
+        );
+        schema
+    }
+
+    /// Creates a new (not) exists filter operator with an additional `filter` on the solutions of
+    /// the `EXISTS` graph pattern. Contrary to a filter within `exists_plan`, it can use the
+    /// variables of the current graph pattern.
+    ///
+    /// The `filter` must be a native boolean and must be created for the schema that is returned
+    /// by [`Self::exists_filter_schema`].
+    pub fn exists_with_filter(
         self,
         mut exists_plan: LogicalPlan,
+        filter: Option<Expr>,
         is_not: bool,
     ) -> DFResult<RdfFusionExprBuilder<'context>> {
+        let filter = filter
+            .map(|filter| {
+                let schema = self.exists_filter_schema(exists_plan.schema());
+                let context = RdfFusionLogicalPlanBuilderContext::new(
+                    self.rdf_fusion_context().clone(),
+                );
+                let input = std::mem::take(&mut exists_plan);
+                exists_plan = context
+                    .create(Arc::new(input))
+                    .decode_for_exprs(std::slice::from_ref(&filter))?
+                    .build()?;
+                DFResult::Ok((filter, schema))
+            })
+            .transpose()?;
+
         let outer_schema = self.schema();
 
         let outer_keys: HashSet<_> = outer_schema
@@ -293,7 +335,7 @@ impl<'context> RdfFusionExprBuilderContext<'context> {
         // This check is necessary to avoid a crash during query planning. However, we don't know
         // whether this is our fault or it is a bug in DataFusion.
         // TODO: Investigate why this causes issues and file an issue if necessary
-        if outer_keys.is_disjoint(&exists_keys) {
+        if filter.is_none() && outer_keys.is_disjoint(&exists_keys) {
             let group_expr: [Expr; 0] = [];
             let exists_pattern = LogicalPlanBuilder::new(exists_plan);
             let count = exists_pattern.aggregate(
@@ -389,8 +431,19 @@ impl<'context> RdfFusionExprBuilderContext<'context> {
             .into_iter()
             .map(|k| Self::build_exists_filter(exists_expr_builder_root, outer_schema, k))
             .collect::<DFResult<Vec<_>>>()?;
+        let filter = filter
+            .map(|(filter, filter_schema)| {
+                Self::rewrite_exists_filter(
+                    exists_expr_builder_root,
+                    outer_schema,
+                    &filter_schema,
+                    filter,
+                )
+            })
+            .transpose()?;
         let compatible_filter = compatible_filters
             .into_iter()
+            .chain(filter)
             .reduce(and)
             .unwrap_or_else(|| lit(true));
 
@@ -400,6 +453,76 @@ impl<'context> RdfFusionExprBuilderContext<'context> {
         } else {
             self.native_boolean_as_term(exists(subquery))
         }
+    }
+
+    /// Replaces the variables in `filter` with references to the outer plan and to the columns of
+    /// the `EXISTS` pattern.
+    fn rewrite_exists_filter(
+        expr_builder_ctx: RdfFusionExprBuilderContext,
+        outer_schema: &DFSchema,
+        filter_schema: &DFSchema,
+        filter: Expr,
+    ) -> DFResult<Expr> {
+        let encodings = expr_builder_ctx.encodings();
+        let object_id_type = encodings.object_id().map(|v| v.data_type());
+        let result = filter.transform(|expr| {
+            let Expr::Column(column) = &expr else {
+                return Ok(Transformed::no(expr));
+            };
+            let data_type = filter_schema.field_from_column(column)?.data_type();
+            let Some(encoding) = encodings.try_get_encoding_name(data_type) else {
+                return plan_err!("Variable '{}' is not an RDF term.", column.name());
+            };
+
+            let inner_column =
+                Column::new_unqualified(format!("__inner__{}", column.name()));
+            let inner = match expr_builder_ctx.schema.field_from_column(&inner_column) {
+                Ok(field) => {
+                    let expr = expr_builder_ctx
+                        .try_create_builder(Expr::Column(inner_column))?
+                        .with_encoding(encoding)?;
+                    Some((expr, field.is_nullable()))
+                }
+                Err(_) => None,
+            };
+            let outer = outer_schema
+                .fields()
+                .iter()
+                .find(|field| field.name() == column.name())
+                .map(|field| {
+                    // The outer plan decodes the column (see `build_exists_filter`).
+                    let field = if Some(field.data_type()) == object_id_type {
+                        let data_type = PLAIN_TERM_ENCODING.data_type().clone();
+                        Arc::new(field.as_ref().clone().with_data_type(data_type))
+                    } else {
+                        Arc::clone(field)
+                    };
+                    expr_builder_ctx
+                        .try_create_builder(Expr::OuterReferenceColumn(
+                            field,
+                            column.clone(),
+                        ))?
+                        .with_encoding(encoding)
+                })
+                .transpose()?;
+
+            let result = match (inner, outer) {
+                (Some((inner, true)), Some(outer)) => {
+                    inner.coalesce(vec![outer.build()?])?
+                }
+                (Some((inner, _)), _) => inner,
+                (None, Some(outer)) => outer,
+                (None, None) => {
+                    return plan_err!("Unknown variable '{}'.", column.name());
+                }
+            };
+            Ok(Transformed::new(
+                result.build()?,
+                true,
+                TreeNodeRecursion::Jump,
+            ))
+        })?;
+        Ok(result.data)
     }
 
     fn build_exists_filter(

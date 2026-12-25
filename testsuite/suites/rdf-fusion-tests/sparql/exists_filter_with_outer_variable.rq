@@ -1,0 +1,2 @@
+PREFIX : <http://example.org/>
+SELECT ?x ?y { ?x :p ?y FILTER NOT EXISTS { ?z :p ?larger FILTER(?larger > ?y) } }

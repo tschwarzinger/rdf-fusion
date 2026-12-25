@@ -296,8 +296,7 @@ mod tests {
     fn same_term_requires_two_arguments() {
         let ctx = test_context_view();
         for arguments in ["", "?s", "?s, ?p, ?o"] {
-            let query =
-                format!("SELECT * {{ ?s ?p ?o FILTER(sameTerm({arguments})) }}");
+            let query = format!("SELECT * {{ ?s ?p ?o FILTER(sameTerm({arguments})) }}");
             let ast = SparqlParser::new(&query, Arc::clone(ctx.functions()))
                 .parse_query()
                 .unwrap();
