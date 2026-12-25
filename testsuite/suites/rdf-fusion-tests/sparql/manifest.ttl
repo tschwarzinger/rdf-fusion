@@ -34,6 +34,7 @@
         :order_by_ill_typed_literal
         :ill_typed_literal_functions
         :in_unbound
+        :equal_different_kinds
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -210,3 +211,10 @@
          [ qt:query  <in_unbound.rq> ;
            qt:data   <in_unbound.ttl> ] ;
     mf:result  <in_unbound.srx> .
+
+:equal_different_kinds rdf:type mf:QueryEvaluationTest ;
+    mf:name "IRIs and blank nodes are not equal to other kinds of terms" ;
+    mf:action
+         [ qt:query  <equal_different_kinds.rq> ;
+           qt:data   <equal_different_kinds.ttl> ] ;
+    mf:result  <equal_different_kinds.srx> .

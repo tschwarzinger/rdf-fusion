@@ -176,7 +176,12 @@ impl ScalarUDFImpl for CompareSparqlUdf {
 
         let result = match args.downcast_arrays() {
             Some(DowncastEncodingArgs::TypedFamily(tf_args)) => tf_args
-                .map_binary_comparison(move |ord| op.matches_ordering(ord))?
+                .map_binary_comparison(
+                    move |ord| op.matches_ordering(ord),
+                    // An IRI or blank node is never equal to another kind of term. Comparing two
+                    // literals with incompatible data types is an error.
+                    (op == CompareOperator::Equal).then_some(false),
+                )?
                 .into_array_ref(),
             _ => exec_err!("Comparison is only supported for TypedFamily encoding")?,
         };
@@ -214,7 +219,7 @@ mod tests {
         | {rdf-fusion.null=}                                                                           | {rdf-fusion.null=}                                                                           | {rdf-fusion.null=}             |
         | {rdf-fusion.null=}                                                                           | {rdf-fusion.numeric={integer=10}}                                                            | {rdf-fusion.null=}             |
         | {rdf-fusion.iri=http://example.com/test}                                                     | {rdf-fusion.iri=http://example.com/test}                                                     | {rdf-fusion.boolean=true}      |
-        | {rdf-fusion.iri=http://example.com/test}                                                     | {rdf-fusion.blank-node=my-blank-node}                                                        | {rdf-fusion.null=}             |
+        | {rdf-fusion.iri=http://example.com/test}                                                     | {rdf-fusion.blank-node=my-blank-node}                                                        | {rdf-fusion.boolean=false}     |
         | {rdf-fusion.numeric={integer=10}}                                                            | {rdf-fusion.numeric={integer=10}}                                                            | {rdf-fusion.boolean=true}      |
         | {rdf-fusion.numeric={integer=10}}                                                            | {rdf-fusion.numeric={float=10.0}}                                                            | {rdf-fusion.boolean=true}      |
         | {rdf-fusion.numeric={float=10.0}}                                                            | {rdf-fusion.numeric={float=0.0}}                                                             | {rdf-fusion.boolean=false}     |

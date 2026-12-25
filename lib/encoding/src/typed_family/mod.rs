@@ -126,19 +126,29 @@ impl TypedFamilyArgs {
     pub fn map_binary_comparison<F>(
         &self,
         ordering_to_boolean: F,
+        different_kinds: Option<bool>,
     ) -> AResult<TypedFamilyArray>
     where
         F: Fn(Ordering) -> bool + Send + Sync + 'static,
     {
         let encoding = Arc::clone(self.encoding());
         self.map_children_tf_binary(move |lhs, rhs| {
-            if lhs.family().family_id() != rhs.family().family_id() {
-                return Ok(TypedFamilyArray::new_unchecked(
-                    Arc::clone(&encoding),
-                    encoding
-                        .create_null_array(lhs.number_rows)?
-                        .into_array_ref(),
-                ));
+            let lhs_id = lhs.family().family_id();
+            let rhs_id = rhs.family().family_id();
+            if lhs_id != rhs_id {
+                let is_null =
+                    lhs_id == TypedFamilyId::Null || rhs_id == TypedFamilyId::Null;
+                let is_resource =
+                    |id| matches!(id, TypedFamilyId::Iri | TypedFamilyId::BlankNode);
+                if let Some(result) = different_kinds
+                    && !is_null
+                    && (is_resource(lhs_id) || is_resource(rhs_id))
+                {
+                    let result = BooleanArray::from(vec![result; lhs.number_rows]);
+                    return encoding
+                        .create_array_from_family(BooleanFamilyArray::new(result));
+                }
+                return encoding.create_null_array(lhs.number_rows);
             }
 
             let family = lhs.family();
