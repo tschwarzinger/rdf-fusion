@@ -95,7 +95,8 @@ impl<'a> QueryGenerator<'a> {
         let mut projected = BTreeSet::new();
         let mut projection = String::new();
         let mut modifiers = String::new();
-        if self.rng.chance(25) {
+        let is_aggregation = self.rng.chance(25);
+        if is_aggregation {
             self.aggregation(&group, &mut projection, &mut projected, &mut modifiers);
         } else if !group.variables.is_empty() && self.rng.chance(40) {
             projection.push('*');
@@ -118,7 +119,9 @@ impl<'a> QueryGenerator<'a> {
         if self.rng.chance(if outermost { 35 } else { 10 }) {
             modifiers.push_str(" ORDER BY");
             for _ in 0..self.rng.between(1, 2) {
-                let condition = if self.rng.chance(75) || projection.contains('(') {
+                let condition = if is_aggregation && self.rng.chance(20) {
+                    self.aggregate(&group.variables)
+                } else if self.rng.chance(75) || projection.contains('(') {
                     self.variable(&projected)
                 } else {
                     format!("({})", self.expression(Kind::Any, 2, &group.variables))
@@ -177,12 +180,13 @@ impl<'a> QueryGenerator<'a> {
         if !keys.is_empty() {
             modifiers.insert_str(0, " GROUP BY");
         }
-        for key in keys {
+        for key in &keys {
             if self.rng.chance(80) {
                 let _ = write!(projection, "{key} ");
-                projected.insert(key);
+                projected.insert(key.clone());
             }
         }
+        let keys = keys.into_iter().collect::<BTreeSet<_>>();
         for _ in 0..self.rng.between(1, 2) {
             let aggregate = self.aggregate(&group.variables);
             let aggregate = match self.rng.below(12) {
@@ -199,7 +203,13 @@ impl<'a> QueryGenerator<'a> {
             let aggregate = self.aggregate(&group.variables);
             let literal = self.vocabulary.literal(self.rng, Kind::Number);
             let operator = self.rng.pick(&["=", ">", "<=", "!="]);
-            let _ = write!(modifiers, " HAVING ({aggregate} {operator} {literal})");
+            let mut condition = format!("{aggregate} {operator} {literal}");
+            if !keys.is_empty() && self.rng.chance(40) {
+                let operator = self.rng.pick(&["&&", "||"]);
+                let other = self.expression(Kind::Boolean, 2, &keys);
+                condition = format!("{condition} {operator} {other}");
+            }
+            let _ = write!(modifiers, " HAVING ({condition})");
         }
     }
 

@@ -192,6 +192,32 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         not_in_case: &[],
     },
     KnownIssue {
+        id: "accessors-of-gregorian-types",
+        owner: Owner::Disputed,
+        description: "Oxigraph supports functions such as YEAR and TZ for xsd:gYear, etc. The \
+                      specification only defines them for xsd:dateTime",
+        kinds: &[FailureKind::WrongResult],
+        message: r"^(oxigraph|query|server|quads|update)\n",
+        case: &[
+            r"(?i)\b(YEAR|MONTH|DAY|HOURS|MINUTES|SECONDS|TIMEZONE|TZ)\s*\(",
+            r"gYear|gMonth|gDay",
+        ],
+        not_in_case: &[],
+    },
+    KnownIssue {
+        id: "oxigraph-distinct-group-by-expression-values",
+        owner: Owner::Oxigraph,
+        description: "Oxigraph returns no solutions for SELECT DISTINCT with GROUP BY (expression AS \
+                      ?variable) and a trailing VALUES clause",
+        kinds: &[FailureKind::WrongResult],
+        message: r"^(oxigraph|query|server|quads|update)\n",
+        case: &[
+            r"(?i)\b(DISTINCT|REDUCED)\b",
+            r"(?i)GROUP\s+BY[^{}]*\bAS\b[^{}]*\}?\s*VALUES",
+        ],
+        not_in_case: &[],
+    },
+    KnownIssue {
         id: "oxigraph-group-concat-language",
         owner: Owner::Oxigraph,
         description: "Oxigraph returns a language-tagged string for GROUP_CONCAT if all strings have the \
@@ -322,10 +348,10 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
     KnownIssue {
         id: "order-by-variable-that-is-not-grouped",
         owner: Owner::Disputed,
-        description: "RDF Fusion rejects an ORDER BY with a variable that is neither grouped nor \
-                      aggregated. The specification can be read as using a sample of the values",
+        description: "RDF Fusion rejects an ORDER BY or HAVING with a variable that is neither \
+                      grouped nor aggregated. The specification can be read as using a sample of the values",
         kinds: &[FailureKind::Acceptance],
-        message: r"in ORDER BY is not grouped or aggregated",
+        message: r"in (ORDER BY|HAVING) is not grouped or aggregated",
         case: &[],
         not_in_case: &[],
     },
@@ -420,7 +446,7 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         owner: Owner::Disputed,
         description: "See unknown-function",
         kinds: &[FailureKind::InternalError],
-        message: r"does not support zero arguments",
+        message: r"does not support zero arguments|Unknown function or aggregate",
         case: &[],
         not_in_case: &[],
     },
@@ -479,7 +505,7 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         description: "RDF Fusion rejects SELECT (1 AS ?x) if the pattern contains ?x, even if ?x is not \
                       visible because of a GROUP BY",
         kinds: &[FailureKind::Acceptance],
-        message: r"^valid\n.*already in-scope and cannot be reassigned",
+        message: r"^valid\n.*already (in-scope and cannot be reassigned|exists in schema)",
         case: &[r"(?i)GROUP\s*BY|COUNT|SUM|AVG|MIN|MAX|SAMPLE|GROUP_CONCAT"],
         not_in_case: &[],
     },
@@ -490,7 +516,9 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
                       valid according to BCP 47 (e.g., @n)",
         kinds: &[FailureKind::Acceptance],
         message: r"^invalid\n",
-        case: &[r#"["']@([A-Za-z]\b|[A-Za-z0-9-]*[A-Za-z0-9]{9,})"#],
+        case: &[
+            r#"["']@([A-Za-z]\b|[A-Za-z0-9-]*([A-Za-z0-9]{9,}|-[A-Za-z0-9]([^A-Za-z0-9-]|$)))"#,
+        ],
         not_in_case: &[],
     },
     KnownIssue {
