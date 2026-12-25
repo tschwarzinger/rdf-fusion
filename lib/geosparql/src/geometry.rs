@@ -1,8 +1,8 @@
 //! Parsing and writing `geo:wktLiteral`s.
 //!
-//! Geometries are represented as WKB together with the IRI of their CRS. The coordinates of
-//! supported CRSs are always stored as longitude (x) and latitude (y), independent of the axis
-//! order of the CRS. Hence, only this module has to deal with different axis orders.
+//! Geometries are represented as WKB together with the IRI of their CRS. The coordinates of CRS84 and
+//! EPSG:4326 are always stored as longitude (x) and latitude (y). For all other CRSs, the coordinates
+//! are stored in the same order as in the literal (see [`crs`](crate::crs)).
 
 use crate::vocab::{CRS84, EPSG_4326};
 use datafusion::arrow::error::ArrowError;
@@ -18,36 +18,9 @@ use wkb::writer::{WriteOptions, write_geometry};
 use wkt::Wkt;
 use wkt::types::{Coord as WktCoord, GeometryCollection, LineString as WktLineString};
 
-/// The coordinate reference systems that are supported by the GeoSPARQL functions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Crs {
-    /// WGS84 with longitude/latitude.
-    Crs84,
-    /// WGS84 with latitude/longitude.
-    Epsg4326,
-}
-
-impl Crs {
-    /// Returns the CRS with the given IRI or [None] if it is not supported.
-    pub fn from_iri(iri: &str) -> Option<Self> {
-        match iri {
-            CRS84 => Some(Crs::Crs84),
-            EPSG_4326 => Some(Crs::Epsg4326),
-            _ => None,
-        }
-    }
-
-    /// Returns the error for an unsupported CRS.
-    pub fn unsupported(iri: &str) -> ArrowError {
-        ArrowError::NotYetImplemented(format!(
-            "The CRS <{iri}> is not supported by the GeoSPARQL functions. Supported are <{CRS84}> and <{EPSG_4326}>."
-        ))
-    }
-}
-
 /// Returns whether the literals of the CRS contain the latitude before the longitude.
 fn has_lat_lon_order(crs: &str) -> bool {
-    Crs::from_iri(crs) == Some(Crs::Epsg4326)
+    crs == EPSG_4326
 }
 
 /// Parses the lexical form of a `geo:wktLiteral` into WKB and the IRI of its CRS.
@@ -192,7 +165,7 @@ fn is_well_formed(geometry: &Wkt<f64>) -> bool {
 }
 
 /// Swaps the first two ordinates of all coordinates in the given WKB.
-fn swap_xy(wkb: &mut [u8]) -> AResult<()> {
+pub(crate) fn swap_xy(wkb: &mut [u8]) -> AResult<()> {
     let end = swap_xy_at(wkb, 0)
         .ok_or_else(|| ArrowError::ComputeError("Invalid WKB".to_owned()))?;
     debug_assert_eq!(end, wkb.len(), "WKB must be consumed completely");

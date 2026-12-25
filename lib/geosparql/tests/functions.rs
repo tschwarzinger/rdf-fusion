@@ -430,19 +430,6 @@ async fn invalid_arguments_are_expression_errors() -> TestResult {
         "geof:getSRID(1)".to_owned(),
         // Invalid polygons
         format!("geof:sfIntersects({}, {point})", wkt(BOWTIE)),
-        // Different CRSs
-        format!(
-            "geof:sfIntersects({point}, {})",
-            wkt(&format!("<{EPSG_4326}> POINT(0 0)"))
-        ),
-        format!(
-            "geof:distance({point}, {}, uom:metre)",
-            wkt(&format!("<{EPSG_4326}> POINT(0 0)"))
-        ),
-        format!(
-            "geof:union({point}, {})",
-            wkt(&format!("<{EPSG_4326}> POINT(0 0)"))
-        ),
     ] {
         assert_eq!(evaluate(&expression).await, "", "{expression}");
     }
@@ -451,20 +438,28 @@ async fn invalid_arguments_are_expression_errors() -> TestResult {
 
 #[tokio::test]
 async fn unsupported_crs_is_reported() -> TestResult {
-    let crs = "http://www.opengis.net/def/crs/EPSG/0/31256";
-    let point = wkt(&format!("<{crs}> POINT(0 0)"));
-    for expression in [
-        format!("geof:sfIntersects({point}, {point})"),
-        format!("geof:distance({point}, {point}, uom:metre)"),
-        format!("geof:envelope({point})"),
-        format!("geof:buffer({point}, 1, uom:metre)"),
+    let point_with = |crs| wkt(&format!("<{crs}> POINT(0 0)"));
+    // A three-dimensional, an unknown, and a custom CRS
+    for crs in [
+        "http://www.opengis.net/def/crs/EPSG/0/4979",
+        "http://www.opengis.net/def/crs/EPSG/0/999999",
+        "http://example.com/crs",
     ] {
-        let error = try_evaluate(&expression).await.unwrap_err().to_string();
-        assert!(
-            error.contains(&format!("The CRS <{crs}> is not supported")),
-            "{error}"
-        );
+        let point = point_with(crs);
+        for expression in [
+            format!("geof:sfIntersects({point}, {point})"),
+            format!("geof:distance({point}, {}, uom:metre)", wkt("POINT(0 0)")),
+            format!("geof:envelope({point})"),
+            format!("geof:buffer({point}, 1, uom:metre)"),
+        ] {
+            let error = try_evaluate(&expression).await.unwrap_err().to_string();
+            assert!(
+                error.contains(&format!("The CRS <{crs}> is not supported")),
+                "{error}"
+            );
+        }
     }
+    let point = point_with("http://example.com/crs");
     // Other functions still work.
     assert_eq!(
         evaluate(&format!("DATATYPE({point}) = geo:wktLiteral")).await,
@@ -483,6 +478,108 @@ async fn equality_of_geometries() -> TestResult {
     // The literals may represent the same geometry.
     assert_eq!(
         evaluate(&equals("POINT(1 2)", "MULTIPOINT((1 2))")).await,
+        ""
+    );
+    Ok(())
+}
+
+/// The same point in several CRSs. The coordinates have been computed with the tool `cs2cs` of PROJ.
+const VIENNA: [&str; 6] = [
+    "POINT(16.3725 48.2083)",
+    "<http://www.opengis.net/def/crs/EPSG/0/4326> POINT(48.2083 16.3725)",
+    // Northing first
+    "<http://www.opengis.net/def/crs/EPSG/0/31256> POINT(341100.4425 3000.1767)",
+    "<http://www.opengis.net/def/crs/EPSG/0/31287> POINT(483194.5356 625826.3812)",
+    // Easting first
+    "<http://www.opengis.net/def/crs/EPSG/0/3857> POINT(1822578.3630 6141578.7583)",
+    "<http://www.opengis.net/def/crs/EPSG/0/25833> POINT(601968.4286 5340362.9828)",
+];
+
+/// Transformations between datums ignore the height, which leads to errors of about one millimetre.
+const MAX_CRS_ERROR: f64 = 0.01;
+
+#[tokio::test]
+async fn crss_are_aligned() -> TestResult {
+    let graz = "POINT(15.4395 47.0707)";
+    let expected = call_double("distance", &[VIENNA[0], graz], ", uom:metre").await;
+    let around = "POLYGON((16.3724 48.2082,16.3726 48.2082,16.3726 48.2084,16.3724 48.2084,16.3724 48.2082))";
+    for lhs in VIENNA {
+        for rhs in VIENNA {
+            let distance = call_double("distance", &[lhs, rhs], ", uom:metre").await;
+            assert!(distance < MAX_CRS_ERROR, "{lhs} {rhs}: {distance}");
+        }
+        for args in [[lhs, graz], [graz, lhs]] {
+            let distance = call_double("distance", &args, ", uom:metre").await;
+            assert!(
+                (distance - expected).abs() < MAX_CRS_ERROR,
+                "{lhs}: {distance}"
+            );
+        }
+        assert_eq!(call("sfWithin", &[lhs, around], "").await, "true");
+        assert_eq!(call("sfContains", &[around, lhs], "").await, "true");
+        assert_eq!(
+            call("relate", &[lhs, around], ", \"T*F**F***\"").await,
+            "true"
+        );
+        assert_eq!(call("sfWithin", &[lhs, graz], "").await, "false");
+    }
+    // Both CRSs have the same coordinates. Hence, there are no rounding errors.
+    assert_eq!(call("sfEquals", &[VIENNA[0], VIENNA[1]], "").await, "true");
+    Ok(())
+}
+
+#[tokio::test]
+async fn overlays_use_the_crs_of_the_first_geometry() -> TestResult {
+    for lhs in VIENNA {
+        for rhs in VIENNA {
+            let crs = |literal: &str| {
+                literal
+                    .strip_prefix('<')
+                    .map(|l| l.split_once('>').unwrap().0.to_owned())
+            };
+            let union = call_wkt("union", &[lhs, rhs], "").await;
+            assert_eq!(crs(&union), crs(lhs), "{lhs} {rhs}: {union}");
+            let distance =
+                call_double("distance", &[&union, VIENNA[0]], ", uom:metre").await;
+            assert!(distance < MAX_CRS_ERROR, "{union}: {distance}");
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn geometries_in_projected_crss() -> TestResult {
+    let crs = "http://www.opengis.net/def/crs/EPSG/0/31256";
+    // The coordinates do not change if only one geometry is involved.
+    let line = format!("<{crs}> LINESTRING(341100 3000,341200 3100)");
+    assert_eq!(
+        call_wkt("envelope", &[&line], "").await,
+        format!(
+            "<{crs}> POLYGON((341100 3000,341100 3100,341200 3100,341200 3000,341100 3000))"
+        )
+    );
+
+    let buffer = call_wkt("buffer", &[VIENNA[2]], ", 100, uom:metre").await;
+    assert!(
+        buffer.starts_with(&format!("<{crs}> POLYGON((341")),
+        "{buffer}"
+    );
+    for (northing, expected) in [(341199, "true"), (341201, "false")] {
+        let point = format!("<{crs}> POINT({northing} 3000.1767)");
+        assert_eq!(call("sfWithin", &[&point, &buffer], "").await, expected);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn points_outside_of_the_crs_are_expression_errors() -> TestResult {
+    let point = "<http://www.opengis.net/def/crs/EPSG/0/25833> POINT(1e30 1e30)";
+    for function in ["sfIntersects", "sfDisjoint", "union"] {
+        let args = ["POINT(0 0)", point];
+        assert_eq!(call(function, &args, "").await, "", "{function}");
+    }
+    assert_eq!(
+        call("distance", &["POINT(0 0)", point], ", uom:metre").await,
         ""
     );
     Ok(())

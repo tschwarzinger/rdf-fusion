@@ -179,6 +179,8 @@ async fn same_results_as_nested_loops_on_all_storages() -> Result<()> {
     assert_eq!(expected.iter().filter(|r| r.is_empty()).count(), 3);
     assert_snapshot!(expected[0].join("\n"), @r#"
     ?c=<http://example.com/graz> ?r=<http://example.com/austria> ?wc="POINT(15.44 47.07)"^^<http://www.opengis.net/ont/geosparql#wktLiteral> ?wr="POLYGON((9 46, 17 46, 17 49, 9 49, 9 46))"^^<http://www.opengis.net/ont/geosparql#wktLiteral>
+    ?c=<http://example.com/latlon> ?r=<http://example.com/austria> ?wc="<http://www.opengis.net/def/crs/EPSG/0/4326> POINT(48.21 16.37)"^^<http://www.opengis.net/ont/geosparql#wktLiteral> ?wr="POLYGON((9 46, 17 46, 17 49, 9 49, 9 46))"^^<http://www.opengis.net/ont/geosparql#wktLiteral>
+    ?c=<http://example.com/latlon> ?r=<http://example.com/east> ?wc="<http://www.opengis.net/def/crs/EPSG/0/4326> POINT(48.21 16.37)"^^<http://www.opengis.net/ont/geosparql#wktLiteral> ?wr="POLYGON((16 47.5, 17 47.5, 17 49, 16 49, 16 47.5))"^^<http://www.opengis.net/ont/geosparql#wktLiteral>
     ?c=<http://example.com/vienna> ?r=<http://example.com/austria> ?wc="POINT(16.37 48.21)"^^<http://www.opengis.net/ont/geosparql#wktLiteral> ?wr="POLYGON((9 46, 17 46, 17 49, 9 49, 9 46))"^^<http://www.opengis.net/ont/geosparql#wktLiteral>
     ?c=<http://example.com/vienna> ?r=<http://example.com/east> ?wc="POINT(16.37 48.21)"^^<http://www.opengis.net/ont/geosparql#wktLiteral> ?wr="POLYGON((16 47.5, 17 47.5, 17 49, 16 49, 16 47.5))"^^<http://www.opengis.net/ont/geosparql#wktLiteral>
     "#);
@@ -210,21 +212,19 @@ async fn plans() -> Result<()> {
     )
     .await?;
     assert_snapshot!(normalize_plan(&plan), @"
-    SpatialJoinExec: join_type=Inner, on=ST_within(lhs:geometry@1, rhs:geometry@1), filter=lhs:crs@0 = rhs:crs@1, projection=[c@0, r@3]
-      ProjectionExec: expr=[c@0 as c, geosparql_geometry(lhs:value0@1) as lhs:geometry, geosparql_crs(lhs:value0@1) as lhs:crs]
-        ProjectionExec: expr=[c@0 as c, ENC_TF(wc@1) as lhs:value0]
-          HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(_:-b0@2, _:-b0@0)], projection=[c@0, wc@4]
-            HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(c@0, c@0)], projection=[c@0, p@1, _:-b0@3]
-              FilterExec: EBV(GT(ENC_TF(p@1), 5:4:400000))
-                MemoryQuadScanExec: constants=[graph=DEFAULT, predicate=<http://example.com/population>], columns=[subject as c, object as p]
-              MemoryQuadScanExec: constants=[graph=DEFAULT, predicate=<http://www.opengis.net/ont/geosparql#hasGeometry>], columns=[subject as c, object as _:-b0]
-            MemoryQuadScanExec: constants=[graph=DEFAULT, predicate=<http://www.opengis.net/ont/geosparql#asWKT>], columns=[subject as _:-b0, object as wc]
+    SpatialJoinExec: join_type=Inner, on=ST_within(lhs:geometry@1, rhs:geometry@1), projection=[c@0, r@2]
+      ProjectionExec: expr=[c@0 as c, geosparql_geometry(ENC_TF(wc@1)) as lhs:geometry]
+        HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(_:-b0@2, _:-b0@0)], projection=[c@0, wc@4]
+          HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(c@0, c@0)], projection=[c@0, p@1, _:-b0@3]
+            FilterExec: EBV(GT(ENC_TF(p@1), 5:4:400000))
+              MemoryQuadScanExec: constants=[graph=DEFAULT, predicate=<http://example.com/population>], columns=[subject as c, object as p]
+            MemoryQuadScanExec: constants=[graph=DEFAULT, predicate=<http://www.opengis.net/ont/geosparql#hasGeometry>], columns=[subject as c, object as _:-b0]
+          MemoryQuadScanExec: constants=[graph=DEFAULT, predicate=<http://www.opengis.net/ont/geosparql#asWKT>], columns=[subject as _:-b0, object as wc]
       ProbeShuffleExec: partitioning=RoundRobinBatch(1)
-        ProjectionExec: expr=[r@0 as r, geosparql_geometry(rhs:value0@1) as rhs:geometry, geosparql_crs(rhs:value0@1) as rhs:crs]
-          ProjectionExec: expr=[r@0 as r, ENC_TF(wr@1) as rhs:value0]
-            HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(_:-b1@1, _:-b1@0)], projection=[r@0, wr@3]
-              MemoryQuadScanExec: constants=[graph=DEFAULT, predicate=<http://www.opengis.net/ont/geosparql#hasGeometry>], columns=[subject as r, object as _:-b1]
-              MemoryQuadScanExec: constants=[graph=DEFAULT, predicate=<http://www.opengis.net/ont/geosparql#asWKT>], columns=[subject as _:-b1, object as wr]
+        ProjectionExec: expr=[r@0 as r, geosparql_geometry(ENC_TF(wr@1)) as rhs:geometry]
+          HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(_:-b1@1, _:-b1@0)], projection=[r@0, wr@3]
+            MemoryQuadScanExec: constants=[graph=DEFAULT, predicate=<http://www.opengis.net/ont/geosparql#hasGeometry>], columns=[subject as r, object as _:-b1]
+            MemoryQuadScanExec: constants=[graph=DEFAULT, predicate=<http://www.opengis.net/ont/geosparql#asWKT>], columns=[subject as _:-b1, object as wr]
     ");
 
     // The WKT literal in the result remains an object id until the end.
@@ -271,13 +271,49 @@ fn normalize_plan(plan: &str) -> String {
         .join("\n")
 }
 
+/// The same point in four CRSs is joined with the same area in two CRSs.
+#[tokio::test]
+async fn joins_align_crss() -> Result<()> {
+    let data = r#"
+        @prefix : <http://example.com/> .
+        @prefix geo: <http://www.opengis.net/ont/geosparql#> .
+        :crs84 :p "POINT(16.3725 48.2083)"^^geo:wktLiteral .
+        :epsg4326 :p "<http://www.opengis.net/def/crs/EPSG/0/4326> POINT(48.2083 16.3725)"^^geo:wktLiteral .
+        :epsg31256 :p "<http://www.opengis.net/def/crs/EPSG/0/31256> POINT(341100.4425 3000.1767)"^^geo:wktLiteral .
+        :epsg3857 :p "<http://www.opengis.net/def/crs/EPSG/0/3857> POINT(1822578.3630 6141578.7583)"^^geo:wktLiteral .
+        :outside :p "<http://www.opengis.net/def/crs/EPSG/0/31256> POINT(351100 3000)"^^geo:wktLiteral .
+        :area84 :q "POLYGON((16.36 48.20,16.38 48.20,16.38 48.21,16.36 48.21,16.36 48.20))"^^geo:wktLiteral .
+        :area31256 :q "<http://www.opengis.net/def/crs/EPSG/0/31256> POLYGON((341000 2900,341200 2900,341200 3100,341000 3100,341000 2900))"^^geo:wktLiteral .
+    "#;
+    let store = create_all_stores(data, &|b| b.with_geosparql())
+        .await?
+        .swap_remove(0)
+        .1;
+    for filter in [
+        "geof:sfWithin(?wa, ?wb)",
+        "geof:sfContains(?wb, ?wa)",
+        "geof:ehInside(?wa, ?wb)",
+        "geof:distance(?wa, ?wb, uom:metre) < 100",
+    ] {
+        let query = format!("?a :p ?wa . ?b :q ?wb FILTER({filter})");
+        let (solutions, plan) = execute(&store, &query).await?;
+        assert!(plan.contains("SpatialJoinExec"), "{plan}");
+        assert_eq!(solutions.len(), 8, "{filter}: {solutions:#?}");
+        assert!(
+            !solutions.iter().any(|s| s.contains("/outside>")),
+            "{filter}"
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn unsupported_crs_is_an_error() -> Result<()> {
     let data = r#"
         @prefix : <http://example.com/> .
         @prefix geo: <http://www.opengis.net/ont/geosparql#> .
         :a :p "POINT(1 1)"^^geo:wktLiteral .
-        :b :q "<http://www.opengis.net/def/crs/EPSG/0/31256> POINT(1 1)"^^geo:wktLiteral .
+        :b :q "<http://www.opengis.net/def/crs/EPSG/0/4979> POINT(1 1)"^^geo:wktLiteral .
     "#;
     let store = create_all_stores(data, &|b| b.with_geosparql())
         .await?
@@ -285,7 +321,7 @@ async fn unsupported_crs_is_an_error() -> Result<()> {
         .1;
     let query = "?a :p ?wa . ?b :q ?wb FILTER(geof:sfIntersects(?wa, ?wb))";
     let error = format!("{:?}", execute(&store, query).await.unwrap_err());
-    assert!(error.contains("EPSG/0/31256> is not supported"), "{error}");
+    assert!(error.contains("EPSG/0/4979> is not supported"), "{error}");
     Ok(())
 }
 
@@ -397,7 +433,12 @@ fn random_literal(rng: &mut StdRng) -> String {
         );
         format!("(({x1} {y1}, {x2} {y1}, {x2} {y2}, {x1} {y2}, {x1} {y1}))")
     };
-    match rng.random_range(0..16) {
+    // Metres in projected CRSs, close to the area of most other geometries.
+    let projected = |(x, y): (i32, i32), order: [usize; 2]| {
+        let coord = [(x - 10) * 80_000, 5_000_000 + (y - 45) * 110_000];
+        format!("{} {}", coord[order[0]], coord[order[1]])
+    };
+    match rng.random_range(0..19) {
         0..=2 => format!("POINT({})", p(a)),
         3 => format!(
             "<http://www.opengis.net/def/crs/OGC/1.3/CRS84> POINT({})",
@@ -427,6 +468,22 @@ fn random_literal(rng: &mut StdRng) -> String {
             p(a)
         ),
         13 => format!("MULTIPOLYGON({}, {})", rect(a, b), rect(c, d)),
+        16 => {
+            // Northing and easting
+            let [a, b, c] = [a, b, c].map(|p| projected((p.0 - 6, p.1 - 45), [1, 0]));
+            format!(
+                "<http://www.opengis.net/def/crs/EPSG/0/31256> POLYGON(({a}, {b}, {c}, {a}))"
+            )
+        }
+        17 => format!(
+            "<http://www.opengis.net/def/crs/EPSG/0/32632> LINESTRING({}, {})",
+            projected((a.0 + 6, a.1), [0, 1]),
+            projected((b.0 + 6, b.1), [0, 1])
+        ),
+        18 => format!(
+            "<http://www.opengis.net/def/crs/EPSG/0/32632> POINT({})",
+            projected((a.0 + 6, a.1), [0, 1])
+        ),
         14 => format!("GEOMETRYCOLLECTION(POINT({}), POLYGON{})", p(a), rect(b, c)),
         _ => [
             "POINT EMPTY",

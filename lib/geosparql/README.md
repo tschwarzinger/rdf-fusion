@@ -58,11 +58,39 @@ All functions are in the namespace `http://www.opengis.net/def/function/geosparq
 | `intersection`, `union`, `difference`, `symDifference`                                           |                                                            |
 | `getSRID`                                                                                        | Returns an `xsd:anyURI`, also for unsupported CRSs         |
 
+### Coordinate Reference Systems
+
+Geometries with different CRSs are aligned when a function is evaluated:
+
+- Relations, `relate`, `distance`, and `buffer` transform their arguments to longitude and latitude (CRS84). Hence, a spatial
+  join transforms each geometry once and can use its index for geometries with any mixture of CRSs. The result does not depend
+  on the order of the arguments. The standard calculates in the CRS of the first geometry instead.
+- `intersection`, `union`, `difference`, and `symDifference` transform the second geometry to the CRS of the first one. The
+  result has the CRS of the first geometry, as defined by the standard.
+- `convexHull`, `envelope`, and `boundary` do not transform geometries. The result of `buffer` is transformed back.
+
+The coordinates of literals have the axis order of the CRS (e.g., northing first for EPSG:31256). CRSs with other axes than
+east and north are not supported.
+
+Only transformations between CRS84 and EPSG:4326 are exact. For all others, keep in mind that
+
+- only the vertices are transformed. Edges are straight lines in longitude and latitude. Thus, relations that depend on points
+  exactly on an edge (e.g., `sfTouches` if a corner is in the middle of an edge) are not reliable in projected CRSs, even if both
+  geometries have the same CRS,
+- the accuracy depends on the grid files that are installed for PROJ. Without them, transformations between datums can be off by
+  some metres, and
+- coordinates outside the area of a CRS can lead to expression errors.
+
+PROJ is not required for building the crate. Its shared library (version 9, e.g., `apt-get install libproj25`,
+`dnf install proj`, or `brew install proj`) is loaded when the first geometry with such a CRS is used. Applications can set
+another location with `crs::configure_global_proj_engine`.
+
 ### Semantics
 
 - **CRS**: The default is CRS84 (longitude, latitude). `http://www.opengis.net/def/crs/EPSG/0/4326` (latitude, longitude) is
-  also supported. There are no transformations between CRSs: functions on geometries with different CRSs lead to an expression
-  error. All other CRSs lead to an error of the whole query, so that missing results are not mistaken for an empty result.
+  also built-in, and all other two-dimensional CRSs of the EPSG dataset (`http://www.opengis.net/def/crs/EPSG/0/<code>`) are
+  supported with [PROJ](#coordinate-reference-systems). Unsupported CRSs lead to an error of the whole query, so that missing
+  results are not mistaken for an empty result.
 - **Expression errors**: Invalid literals, arguments of a wrong type, and unknown units lead to expression errors. The same
   holds for topologically invalid geometries (e.g., a polygon that intersects itself) if the function requires a valid one, and
   for geometry collections as arguments of relations (except `sfIntersects` and `sfDisjoint`).
@@ -130,10 +158,9 @@ with - would take too long and are skipped.
 - `tests/spargeo.rs` compares the functions with [spargeo](https://crates.io/crates/spargeo), Oxigraph's implementation.
 - [`examples/compliance_benchmark.rs`](examples/compliance_benchmark.rs) runs the
   [GeoSPARQL Compliance Benchmark](https://github.com/OpenLinkSoftware/GeoSPARQLBenchmark). It is licensed under the GPL and
-  must be downloaded separately. The score is 57.64 % (75 of 206 queries, and 73 of the 107 queries that do not mention GML).
-  The other 34 queries without GML
-  - need topological properties, query rewriting, or inference (30 queries, r25 to r30),
-  - compare literals with different CRSs (r12), or
+  must be downloaded separately. The score is 61.08 % (76 of 206 queries, and 74 of the 107 queries that do not mention GML).
+  The other 33 queries without GML
+  - need topological properties, query rewriting, or inference (30 queries, r25 to r30), or
   - expect results that do not follow the standard (r19-1-1: imprecise distances, r19-2-1: a buffer of 10 *metres* with a radius
     of 10 degrees, r19-8-1: malformed WKT).
 

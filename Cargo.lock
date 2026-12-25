@@ -1501,7 +1501,7 @@ checksum = "af491d569909a7e4dee0ad7db7f5341fef5c614d5b8ec8cf765732aba3cff681"
 dependencies = [
  "serde",
  "termcolor",
- "unicode-width 0.2.3",
+ "unicode-width 0.1.14",
 ]
 
 [[package]]
@@ -4571,6 +4571,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
+name = "libloading"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a1832accd5a4ca2795ace4d05d15c4039be15b62d3b950eff99746a990e3cc10"
+dependencies = [
+ "cfg-if",
+ "windows-link",
+]
+
+[[package]]
 name = "liblzma"
 version = "0.4.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5653,7 +5663,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ad9c5423459fa2f729b8d9235fab810aa29628b171467744fc86d21460ad70d"
 dependencies = [
  "anyhow",
- "itertools 0.15.0",
+ "itertools 0.11.0",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -6140,10 +6150,13 @@ dependencies = [
  "sedona-common",
  "sedona-expr",
  "sedona-functions",
+ "sedona-geometry",
  "sedona-geos",
+ "sedona-proj",
  "sedona-query-planner",
  "sedona-schema",
  "sedona-spatial-join",
+ "serde_json",
  "sparesults",
  "spargeo",
  "tokio",
@@ -7035,6 +7048,17 @@ dependencies = [
  "sedona-geometry",
  "sedona-schema",
  "wkb",
+]
+
+[[package]]
+name = "sedona-proj"
+version = "0.6.0"
+source = "git+https://github.com/apache/sedona-db?rev=4ddf68492fcc30db8e9b19c0ff7d58c15c9a739f#4ddf68492fcc30db8e9b19c0ff7d58c15c9a739f"
+dependencies = [
+ "geo-traits",
+ "libloading",
+ "sedona-geometry",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

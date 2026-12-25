@@ -53,7 +53,7 @@ jobs:
       - name: Setup Rust Environment
         uses: ./.forgejo/actions/setup-rust
         with:
-          extra-system-packages: 'libgeos-dev pkg-config'
+          extra-system-packages: 'libgeos-dev libproj25 pkg-config'
           tools: 'just'
 
       - name: Tests

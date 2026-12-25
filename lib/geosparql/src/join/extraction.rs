@@ -505,18 +505,8 @@ fn create_spatial_predicate(
                 side.operand("geometry", operand, vec![value], encodings)
             };
             let args = vec![geometry(lhs_side, lhs), geometry(rhs_side, rhs)];
-            let Some(name) = relation.predicate() else {
-                return vec![st_function("st_intersects").call(args)];
-            };
-
-            let crs = |side: &mut Side<'_>, expr| {
-                let value = side.value(expr);
-                side.operand("crs", JoinOperand::Crs, vec![value], encodings)
-            };
-            vec![
-                st_function(name).call(args),
-                crs(lhs_side, lhs).eq(crs(rhs_side, rhs)),
-            ]
+            let name = relation.predicate().unwrap_or("st_intersects");
+            vec![st_function(name).call(args)]
         }
         SpatialPredicate::Distance {
             lhs,

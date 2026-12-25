@@ -9,5 +9,8 @@ pub const GEOF: &str = "http://www.opengis.net/def/function/geosparql/";
 /// The default CRS of WKT literals: WGS84 longitude and latitude (in this order).
 pub const CRS84: &str = "http://www.opengis.net/def/crs/OGC/1.3/CRS84";
 
+/// The prefix of the CRSs in the EPSG dataset.
+pub const EPSG: &str = "http://www.opengis.net/def/crs/EPSG/0/";
+
 /// WGS84 latitude and longitude (in this order).
 pub const EPSG_4326: &str = "http://www.opengis.net/def/crs/EPSG/0/4326";

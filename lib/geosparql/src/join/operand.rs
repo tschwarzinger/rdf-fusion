@@ -1,15 +1,14 @@
 //! Functions that compute the inputs of spatial joins from decoded RDF terms.
 
+use crate::crs::{resolve_all, to_lon_lat};
 use crate::family::{GeometryFamily, GeometryFamilyArray};
-use crate::functions::{check_crs, to_doubles, to_units};
+use crate::functions::{to_doubles, to_units};
 use crate::metric::{angular_distance_bounds, distance_bounds};
 use crate::relation::{prepare_operand, replace_empty_geometries};
 use crate::sedona::geometry_field;
 use crate::units::Unit;
-use datafusion::arrow::array::{
-    Array, ArrayRef, BinaryArray, StringArray, new_null_array,
-};
-use datafusion::arrow::datatypes::{DataType, Field, FieldRef};
+use datafusion::arrow::array::{Array, ArrayRef, BinaryArray, new_null_array};
+use datafusion::arrow::datatypes::{DataType, FieldRef};
 use datafusion::common::exec_err;
 use datafusion::logical_expr::{
     ColumnarValue, ReturnFieldArgs, ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl,
@@ -35,8 +34,6 @@ pub enum JoinOperand {
     /// A geometry (as WKB) that intersects all geometries within a distance. The arguments are the
     /// geometry, the distance, and the unit.
     DistanceBounds,
-    /// The IRI of the CRS.
-    Crs,
 }
 
 impl JoinOperand {
@@ -47,7 +44,6 @@ impl JoinOperand {
             JoinOperand::Geometry { .. } => ("geosparql_geometry", 1),
             JoinOperand::GeometryForEquality => ("geosparql_geometry_for_equality", 1),
             JoinOperand::DistanceBounds => ("geosparql_distance_bounds", 3),
-            JoinOperand::Crs => ("geosparql_crs", 1),
         };
         ScalarUDF::new_from_impl(JoinOperandUdf {
             operand: self,
@@ -57,36 +53,29 @@ impl JoinOperand {
         })
     }
 
-    fn data_type(self) -> DataType {
-        match self {
-            JoinOperand::Crs => DataType::Utf8,
-            _ => DataType::Binary,
-        }
-    }
-
     fn evaluate(self, children: &[TypedFamilyChild]) -> AResult<ArrayRef> {
         let num_rows = children[0].number_rows();
         if children[0].family().family_id() != GeometryFamily::FAMILY_ID {
-            return Ok(new_null_array(&self.data_type(), num_rows));
+            return Ok(new_null_array(&DataType::Binary, num_rows));
         }
         let geometries =
             GeometryFamilyArray::from_array_unchecked(children[0].to_array());
-        check_crs(geometries.crs())?;
+        // All geometries are transformed to the same coordinates, such that they can be compared.
+        let geometries = to_lon_lat(geometries.wkb(), &resolve_all(geometries.crs())?)?;
         Ok(match self {
             JoinOperand::Geometry { allow_collections } => {
-                Arc::new(prepare_operand(geometries.wkb(), allow_collections)?)
+                Arc::new(prepare_operand(&geometries, allow_collections)?)
             }
             JoinOperand::GeometryForEquality => Arc::new(replace_empty_geometries(
-                &prepare_operand(geometries.wkb(), false)?,
+                &prepare_operand(&geometries, false)?,
             )?),
             JoinOperand::DistanceBounds => Arc::new(bounds(&geometries, children)?),
-            JoinOperand::Crs => Arc::new(StringArray::clone(geometries.crs())),
         })
     }
 }
 
 fn bounds(
-    geometries: &GeometryFamilyArray,
+    geometries: &BinaryArray,
     children: &[TypedFamilyChild],
 ) -> AResult<BinaryArray> {
     let num_rows = children[0].number_rows();
@@ -102,7 +91,10 @@ fn bounds(
             let (Some(distance), Some(unit)) = (distance, unit) else {
                 return Ok(None);
             };
-            let wkb = geometries.wkb().value(row);
+            if geometries.is_null(row) {
+                return Ok(None);
+            }
+            let wkb = geometries.value(row);
             match unit {
                 Unit::Length(metres) => distance_bounds(wkb, distance * metres),
                 Unit::Angle(degrees) => angular_distance_bounds(wkb, distance * degrees),
@@ -131,15 +123,12 @@ impl ScalarUDFImpl for JoinOperandUdf {
     }
 
     fn return_type(&self, _arg_types: &[DataType]) -> DFResult<DataType> {
-        Ok(self.operand.data_type())
+        Ok(DataType::Binary)
     }
 
     fn return_field_from_args(&self, _args: ReturnFieldArgs) -> DFResult<FieldRef> {
-        Ok(Arc::new(match self.operand {
-            JoinOperand::Crs => Field::new(self.name, DataType::Utf8, true),
-            // SedonaDB requires the metadata of the field.
-            _ => geometry_field(self.name),
-        }))
+        // SedonaDB requires the metadata of the field.
+        Ok(Arc::new(geometry_field(self.name)))
     }
 
     fn invoke_with_args(&self, args: ScalarFunctionArgs) -> DFResult<ColumnarValue> {
@@ -149,7 +138,7 @@ impl ScalarUDFImpl for JoinOperandUdf {
         };
         let result = args.map_children(
             |children| self.operand.evaluate(children),
-            &self.operand.data_type(),
+            &DataType::Binary,
         )?;
         Ok(ColumnarValue::Array(result))
     }

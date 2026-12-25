@@ -143,7 +143,9 @@ geos = "11.2"
 sedona-common = { git = "https://github.com/apache/sedona-db", rev = "4ddf68492fcc30db8e9b19c0ff7d58c15c9a739f" }
 sedona-expr = { git = "https://github.com/apache/sedona-db", rev = "4ddf68492fcc30db8e9b19c0ff7d58c15c9a739f" }
 sedona-functions = { git = "https://github.com/apache/sedona-db", rev = "4ddf68492fcc30db8e9b19c0ff7d58c15c9a739f" }
+sedona-geometry = { git = "https://github.com/apache/sedona-db", rev = "4ddf68492fcc30db8e9b19c0ff7d58c15c9a739f" }
 sedona-geos = { git = "https://github.com/apache/sedona-db", rev = "4ddf68492fcc30db8e9b19c0ff7d58c15c9a739f" }
+sedona-proj = { git = "https://github.com/apache/sedona-db", rev = "4ddf68492fcc30db8e9b19c0ff7d58c15c9a739f", default-features = false }
 sedona-query-planner = { git = "https://github.com/apache/sedona-db", rev = "4ddf68492fcc30db8e9b19c0ff7d58c15c9a739f" }
 sedona-schema = { git = "https://github.com/apache/sedona-db", rev = "4ddf68492fcc30db8e9b19c0ff7d58c15c9a739f" }
 sedona-spatial-join = { git = "https://github.com/apache/sedona-db", rev = "4ddf68492fcc30db8e9b19c0ff7d58c15c9a739f" }

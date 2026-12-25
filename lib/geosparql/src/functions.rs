@@ -1,7 +1,8 @@
 //! The `geof:` functions.
 
+use crate::crs::{Crs, resolve_all, to_lon_lat, transform};
 use crate::family::{GeometryArrayBuilder, GeometryFamily, GeometryFamilyArray};
-use crate::geometry::{Crs, read_geometry};
+use crate::geometry::read_geometry;
 use crate::metric::{DistanceOperand, LocalProjection};
 use crate::relation::{
     self, Relation, is_valid_pattern, matches_pattern, prepare_operand,
@@ -170,7 +171,7 @@ impl GeoSparqlUdf {
         if self.function == GeoFunction::GetSrid {
             return encoding.create_array_from_family(get_srid(&lhs, num_rows)?);
         }
-        lhs.check_crs()?;
+        let lhs_crs = resolve_all(lhs.array.crs())?;
 
         match self.function {
             GeoFunction::ConvexHull => encoding.create_array_from_family(
@@ -188,8 +189,9 @@ impl GeoSparqlUdf {
                 else {
                     return null();
                 };
-                encoding
-                    .create_array_from_family(buffer(&lhs, &radius, &units, num_rows)?)
+                encoding.create_array_from_family(buffer(
+                    &lhs, &lhs_crs, &radius, &units, num_rows,
+                )?)
             }
             GeoFunction::Relation(_)
             | GeoFunction::Relate
@@ -201,8 +203,19 @@ impl GeoSparqlUdf {
                 let Some(rhs) = GeometryArg::try_new(&children[1]) else {
                     return null();
                 };
-                rhs.check_crs()?;
-                let args = BinaryArgs { lhs, rhs, num_rows };
+                let rhs_crs = resolve_all(rhs.array.crs())?;
+                if let Some(function) = overlay_function(self.function) {
+                    let lhs = (&lhs, lhs_crs.as_slice());
+                    let rhs = (&rhs, rhs_crs.as_slice());
+                    return encoding.create_array_from_family(overlay(
+                        function, lhs, rhs, num_rows,
+                    )?);
+                }
+                let args = BinaryArgs {
+                    lhs: lhs.to_lon_lat(&lhs_crs)?,
+                    rhs: rhs.to_lon_lat(&rhs_crs)?,
+                    num_rows,
+                };
                 match self.function {
                     GeoFunction::Relation(relation) => encoding.create_array_from_family(
                         BooleanFamilyArray::new(args.relation(relation)?),
@@ -223,14 +236,7 @@ impl GeoSparqlUdf {
                             NumericFamilyArray::new_doubles(args.distance(&units)?),
                         )
                     }
-                    function => encoding.create_array_from_family(args.overlay(
-                        match function {
-                            GeoFunction::Intersection => "st_intersection",
-                            GeoFunction::Union => "st_union",
-                            GeoFunction::Difference => "st_difference",
-                            _ => "st_symdifference",
-                        },
-                    )?),
+                    _ => unreachable!("Handled above"),
                 }
             }
             GeoFunction::GetSrid => unreachable!("Handled above"),
@@ -294,35 +300,17 @@ impl GeometryArg {
         })
     }
 
-    /// Fails if the CRS of a geometry is not supported. This is not an expression error, as
-    /// silently returning no results would hide that the data cannot be queried.
-    fn check_crs(&self) -> AResult<()> {
-        check_crs(self.array.crs())
-    }
-
-    fn wkb(&self, row: usize) -> &[u8] {
-        let wkb = self.array.wkb();
-        wkb.value(row_index(wkb, self.is_scalar, row))
+    /// Transforms the geometries to longitude/latitude coordinates.
+    fn to_lon_lat(&self, crs: &[Crs]) -> AResult<LonLatArg> {
+        Ok(LonLatArg {
+            wkb: to_lon_lat(self.array.wkb(), crs)?,
+            is_scalar: self.is_scalar,
+        })
     }
 
     fn crs(&self, row: usize) -> &str {
         let crs = self.array.crs();
         crs.value(row_index(crs, self.is_scalar, row))
-    }
-
-    /// Creates an argument for a function of SedonaDB from an array with a value for each row of
-    /// this argument.
-    fn to_arg(&self, wkb: BinaryArray) -> Arg {
-        if self.is_scalar {
-            Arg::GeometryScalar(wkb.is_valid(0).then(|| wkb.value(0).to_vec()))
-        } else {
-            Arg::Geometry(wkb)
-        }
-    }
-
-    /// Prepares the geometries for functions that require valid geometries.
-    fn prepare(&self, allow_collections: bool) -> AResult<Arg> {
-        Ok(self.to_arg(prepare_operand(self.array.wkb(), allow_collections)?))
     }
 
     /// Applies a function that maps a geometry to another geometry.
@@ -332,11 +320,13 @@ impl GeometryArg {
         function: &str,
         requires_valid: bool,
     ) -> AResult<GeometryFamilyArray> {
-        let arg = if requires_valid {
-            self.prepare(true)?
+        let geometries = self.array.wkb();
+        let geometries = if requires_valid {
+            prepare_operand(geometries, true)?
         } else {
-            self.to_arg(self.array.wkb().clone())
+            geometries.clone()
         };
+        let arg = to_arg(geometries, self.is_scalar);
         let result = call_geometry(function, &[arg], num_rows)?;
         self.with_crs(&result)
     }
@@ -351,15 +341,32 @@ impl GeometryArg {
     }
 }
 
-/// Fails if one of the CRSs is not supported.
-pub(crate) fn check_crs(crs: &StringArray) -> AResult<()> {
-    match crs
-        .iter()
-        .flatten()
-        .find(|iri| !iri.is_empty() && Crs::from_iri(iri).is_none())
-    {
-        Some(iri) => Err(Crs::unsupported(iri)),
-        None => Ok(()),
+/// A geometry argument with longitude/latitude coordinates. Geometries that cannot be transformed are
+/// null. If the argument is a scalar, the array has a single row.
+struct LonLatArg {
+    wkb: BinaryArray,
+    is_scalar: bool,
+}
+
+impl LonLatArg {
+    /// Returns the geometry, which must not be null.
+    fn wkb(&self, row: usize) -> &[u8] {
+        self.wkb.value(row_index(&self.wkb, self.is_scalar, row))
+    }
+
+    /// Prepares the geometries for functions that require valid geometries.
+    fn prepare(&self, allow_collections: bool) -> AResult<Arg> {
+        let geometries = prepare_operand(&self.wkb, allow_collections)?;
+        Ok(to_arg(geometries, self.is_scalar))
+    }
+}
+
+/// Creates an argument for a function of SedonaDB. The array of a scalar has a single row.
+fn to_arg(wkb: BinaryArray, is_scalar: bool) -> Arg {
+    if is_scalar {
+        Arg::GeometryScalar(wkb.is_valid(0).then(|| wkb.value(0).to_vec()))
+    } else {
+        Arg::Geometry(wkb)
     }
 }
 
@@ -373,23 +380,18 @@ fn get_srid(geometry: &GeometryArg, num_rows: usize) -> AResult<UnknownFamilyArr
     )
 }
 
-fn is_empty(geometry: &GeometryArg, row: usize) -> AResult<bool> {
+fn is_empty(geometry: &LonLatArg, row: usize) -> AResult<bool> {
     Ok(relation::is_empty(&read_geometry(geometry.wkb(row))?))
 }
 
-/// The arguments of functions with two geometries.
+/// The arguments of functions with two geometries whose result is not a geometry.
 struct BinaryArgs {
-    lhs: GeometryArg,
-    rhs: GeometryArg,
+    lhs: LonLatArg,
+    rhs: LonLatArg,
     num_rows: usize,
 }
 
 impl BinaryArgs {
-    /// Comparing geometries of different CRSs is an expression error.
-    fn has_same_crs(&self, row: usize) -> bool {
-        self.lhs.crs(row) == self.rhs.crs(row)
-    }
-
     fn prepare(&self, allow_collections: bool) -> AResult<[Arg; 2]> {
         Ok([
             self.lhs.prepare(allow_collections)?,
@@ -399,12 +401,7 @@ impl BinaryArgs {
 
     fn relation(&self, relation: Relation) -> AResult<BooleanArray> {
         let [lhs, rhs] = self.prepare(relation.supports_collections())?;
-        let result = relation.evaluate(lhs, rhs, self.num_rows)?;
-        Ok(result
-            .iter()
-            .enumerate()
-            .map(|(row, value)| value.filter(|_| self.has_same_crs(row)))
-            .collect())
+        relation.evaluate(lhs, rhs, self.num_rows)
     }
 
     fn relate(&self, patterns: &TextArg) -> AResult<BooleanArray> {
@@ -414,9 +411,7 @@ impl BinaryArgs {
             .enumerate()
             .map(|(row, matrix)| {
                 let pattern = patterns.value(row).filter(|p| is_valid_pattern(p))?;
-                matrix
-                    .filter(|_| self.has_same_crs(row))
-                    .map(|matrix| matches_pattern(matrix, pattern))
+                matrix.map(|matrix| matches_pattern(matrix, pattern))
             })
             .collect())
     }
@@ -424,12 +419,7 @@ impl BinaryArgs {
     fn distance(&self, units: &TextArg) -> AResult<Float64Array> {
         let args = self.prepare(true)?;
         let units = (0..self.num_rows)
-            .map(|row| {
-                units
-                    .value(row)
-                    .filter(|_| self.has_same_crs(row))
-                    .and_then(Unit::from_iri)
-            })
+            .map(|row| units.value(row).and_then(Unit::from_iri))
             .collect::<Vec<_>>();
 
         let requires_angle = units.iter().any(|u| matches!(u, Some(Unit::Angle(_))));
@@ -474,28 +464,60 @@ impl BinaryArgs {
             })
             .collect()
     }
+}
 
-    fn overlay(&self, function: &str) -> AResult<GeometryFamilyArray> {
-        let args = self.prepare(true)?;
-        let result = call_geometry(function, &args, self.num_rows)?;
-        let result = result
-            .iter()
-            .enumerate()
-            .map(|(row, wkb)| wkb.filter(|_| self.has_same_crs(row)))
-            .collect();
-        self.lhs.with_crs(&result)
+/// Returns the function of SedonaDB for functions that combine two geometries.
+fn overlay_function(function: GeoFunction) -> Option<&'static str> {
+    match function {
+        GeoFunction::Intersection => Some("st_intersection"),
+        GeoFunction::Union => Some("st_union"),
+        GeoFunction::Difference => Some("st_difference"),
+        GeoFunction::SymDifference => Some("st_symdifference"),
+        _ => None,
     }
+}
+
+/// Combines two geometries. According to the standard, the calculation and the result are in the CRS
+/// of the first geometry.
+fn overlay(
+    function: &str,
+    (lhs, lhs_crs): (&GeometryArg, &[Crs]),
+    (rhs, rhs_crs): (&GeometryArg, &[Crs]),
+    num_rows: usize,
+) -> AResult<GeometryFamilyArray> {
+    let crs = |row: usize| {
+        let lhs = lhs_crs[if lhs.is_scalar { 0 } else { row }];
+        let rhs = rhs_crs[if rhs.is_scalar { 0 } else { row }];
+        (lhs, rhs)
+    };
+    let has_same_crs = (0..num_rows).all(|row| crs(row).0 == crs(row).1);
+    let rhs_arg = if has_same_crs {
+        to_arg(prepare_operand(rhs.array.wkb(), true)?, rhs.is_scalar)
+    } else {
+        let wkb = rhs.array.wkb();
+        let transformed = (0..num_rows)
+            .map(|row| {
+                let (lhs_crs, rhs_crs) = crs(row);
+                let wkb = wkb.value(row_index(wkb, rhs.is_scalar, row));
+                transform(wkb, rhs_crs, lhs_crs)
+            })
+            .collect::<AResult<Vec<_>>>()?;
+        let transformed = transformed.iter().map(Option::as_deref).collect();
+        Arg::Geometry(prepare_operand(&transformed, true)?)
+    };
+    let lhs_arg = to_arg(prepare_operand(lhs.array.wkb(), true)?, lhs.is_scalar);
+    lhs.with_crs(&call_geometry(function, &[lhs_arg, rhs_arg], num_rows)?)
 }
 
 /// Creates the [`DistanceOperand`]s of an argument. Reuses the last one for scalars.
 struct LengthOperands<'a> {
-    geometry: &'a GeometryArg,
+    geometry: &'a LonLatArg,
     current: Option<DistanceOperand>,
     is_initialized: bool,
 }
 
 impl<'a> LengthOperands<'a> {
-    fn new(geometry: &'a GeometryArg) -> Self {
+    fn new(geometry: &'a LonLatArg) -> Self {
         Self {
             geometry,
             current: None,
@@ -512,14 +534,17 @@ impl<'a> LengthOperands<'a> {
     }
 }
 
+/// Computes buffers with longitude/latitude coordinates and transforms them to the original CRS.
 fn buffer(
     geometry: &GeometryArg,
+    crs: &[Crs],
     radius: &Float64Array,
     units: &TextArg,
     num_rows: usize,
 ) -> AResult<GeometryFamilyArray> {
     // Buffers in metres are computed in a projection for each geometry.
-    let is_valid = geometry.prepare(true)?;
+    let lon_lat = geometry.to_lon_lat(crs)?;
+    let is_valid = lon_lat.prepare(true)?;
     let mut projections = Vec::with_capacity(num_rows);
     let mut geometries = Vec::with_capacity(num_rows);
     let mut distances = Vec::with_capacity(num_rows);
@@ -536,7 +561,7 @@ fn buffer(
             distances.push(None);
             continue;
         };
-        let wkb = geometry.wkb(row);
+        let wkb = lon_lat.wkb(row);
         match unit {
             Unit::Angle(degrees) => {
                 projections.push(None);
@@ -569,6 +594,11 @@ fn buffer(
         let result = match (wkb, projection) {
             (Some(wkb), Some(projection)) => projection.unproject(wkb)?,
             (wkb, _) => wkb.map(<[u8]>::to_vec),
+        };
+        let crs = crs[if geometry.is_scalar { 0 } else { row }];
+        let result = match result {
+            Some(wkb) => transform(&wkb, Crs::LonLat, crs)?,
+            None => None,
         };
         builder.append_option(result.map(|wkb| (wkb, geometry.crs(row))));
     }

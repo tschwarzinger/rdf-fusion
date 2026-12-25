@@ -23,8 +23,8 @@ use std::sync::{Arc, LazyLock};
 /// # Layout
 ///
 /// Each geometry is a struct with the following fields:
-/// - `wkb`: The geometry as WKB. The coordinates are longitude and latitude, unless the CRS is not
-///   supported (see [`Crs`](crate::geometry::Crs)).
+/// - `wkb`: The geometry as WKB. The coordinates are longitude and latitude for CRS84 and
+///   EPSG:4326. Otherwise, they have the axis order of the CRS (see [`Crs`](crate::crs::Crs)).
 /// - `crs`: The IRI of the CRS.
 ///
 /// Like for numbers, the family represents the value of a literal and not its lexical form.

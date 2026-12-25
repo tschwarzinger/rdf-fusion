@@ -19,7 +19,7 @@ Everything goes through the [`justfile`](./justfile) (plus `bench/justfile` for 
 | `just lint` | `cargo fmt --all -- --check` + `taplo fmt **.toml --check` + `cargo clippy --workspace --all-targets --profile dev -- -D warnings -D clippy::all`. Pass a profile arg (`ci`) to mirror CI. |
 | `just lint-os` | Clippy for Windows and macOS (needs `rustup target add x86_64-pc-windows-gnu aarch64-apple-darwin`). CI runs it for PRs with the `os` label and for releases. |
 | `just test-integration` | Build the `rdf-fusion` binary and run `cli/tests/integration.py` (Python, stdlib only): every CLI command plus SPARQL endpoint smoke tests against `examples/data`. Not part of `just test`. Run the script with `--bin <path>` to test another binary (e.g., a release). |
-| `just test-geosparql` / `just lint-geosparql` | Tests and lints of `lib/geosparql`, which are not part of `just test` / `just lint`, as the crate needs GEOS >= 3.12 (`libgeos-dev`). |
+| `just test-geosparql` / `just lint-geosparql` | Tests and lints of `lib/geosparql`, which are not part of `just test` / `just lint`, as the crate needs GEOS >= 3.12 (`libgeos-dev`). The tests also need PROJ (`libproj25`). |
 | `just test-examples` | Run the `examples/` examples (excluded from `just test`). |
 | `just rustdoc` | `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items`. |
 | `just fmt` | Formats Rust, TOML, and web css/html (prettier). |

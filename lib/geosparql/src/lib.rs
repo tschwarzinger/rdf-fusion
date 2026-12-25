@@ -2,6 +2,7 @@
 //!
 //! See the [README](https://codeberg.org/rdf-fusion/rdf-fusion/src/branch/main/lib/geosparql) for an overview.
 
+pub mod crs;
 pub mod family;
 pub mod functions;
 pub mod geometry;
