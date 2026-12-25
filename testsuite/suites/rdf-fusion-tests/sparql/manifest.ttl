@@ -82,6 +82,7 @@
         :exists_and_aggregate_in_select
         :order_by_aggregate
         :min_max_with_nan
+        :exists_with_optional_without_match
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -601,3 +602,10 @@
          [ qt:query  <min_max_with_nan.rq> ;
            qt:data   <min_max_with_nan.ttl> ] ;
     mf:result  <min_max_with_nan.srx> .
+
+:exists_with_optional_without_match rdf:type mf:QueryEvaluationTest ;
+    mf:name "EXISTS with an OPTIONAL that does not match the solution" ;
+    mf:action
+         [ qt:query  <exists_with_optional_without_match.rq> ;
+           qt:data   <exists_with_optional_without_match.ttl> ] ;
+    mf:result  <exists_with_optional_without_match.srx> .

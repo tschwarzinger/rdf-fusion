@@ -1,0 +1,16 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+Projection: x
+  Filter: EXISTS (<subquery>)
+    Subquery:
+      Filter: outer_ref(x) = __inner__x
+        Projection: x AS __inner__x, y AS __inner__y
+          SparqlJoin: Left 
+            Distinct:
+              Projection: x
+                QuadPattern: triple_pattern=[?x <http://example.org/q> ?z]
+            QuadPattern: triple_pattern=[?y <http://example.org/q> ?x]
+    QuadPattern: triple_pattern=[?x <http://example.org/q> ?z]

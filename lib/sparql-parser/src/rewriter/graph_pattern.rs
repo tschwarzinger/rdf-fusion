@@ -239,6 +239,15 @@ impl GraphPatternRewriter {
                     }
                 }
                 ast::GraphPatternElement::Optional(pattern) => {
+                    // The group has a solution if the pattern does not match the outer solution.
+                    // This requires the outer variables before the pattern is evaluated.
+                    let mut variables = HashSet::new();
+                    InScopeCollection {
+                        set: &mut variables,
+                    }
+                    .visit_graph_pattern(pattern);
+                    required.extend(variables.difference(&bound).copied());
+
                     let ast::GraphPattern::Group(elements) = pattern.as_ref() else {
                         continue;
                     };
