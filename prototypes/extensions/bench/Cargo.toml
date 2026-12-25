@@ -1,0 +1,30 @@
+[package]
+name = "rdf-fusion-ext-bench"
+description = "Compares extensions that are compiled in with extensions that are loaded at runtime"
+publish = false
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+arrow.workspace = true
+clap.workspace = true
+csv = "1.4"
+datafusion.workspace = true
+futures.workspace = true
+rdf-fusion.workspace = true
+rdf-fusion-common.workspace = true
+rdf-fusion-encoding.workspace = true
+rdf-fusion-execution.workspace = true
+rdf-fusion-ext-host.workspace = true
+rdf-fusion-ext-sdk.workspace = true
+rdf-fusion-ext-usecases.workspace = true
+rdf-fusion-extensions.workspace = true
+rdf-fusion-storage.workspace = true
+rdf-fusion-storage-parquet.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+url.workspace = true
