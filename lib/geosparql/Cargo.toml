@@ -39,9 +39,17 @@ wkt.workspace = true
 
 [dev-dependencies]
 anyhow.workspace = true
+criterion = { workspace = true, features = ["async_tokio"] }
+futures.workspace = true
 insta.workspace = true
+rand.workspace = true
+rdf-fusion-testsuite = { path = "../../testsuite" }
 rdf-fusion.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[[bench]]
+name = "spatial_join"
+harness = false
 
 [lints]
 workspace = true

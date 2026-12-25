@@ -52,7 +52,7 @@ test profile="test":
 
 # Run the tests of the GeoSPARQL crate (requires GEOS >= 3.12, see lib/geosparql/README.md)
 test-geosparql profile="test":
-    cargo test --package rdf-fusion-geosparql --all-targets --profile {{ profile }}
+    cargo test --package rdf-fusion-geosparql --lib --tests --examples --profile {{ profile }}
 
 # Builds the `rdf-fusion` binary and runs the integration tests (`cli/tests/integration.py`) that use
 # every command on the demo data, including smoke tests of the SPARQL endpoint.

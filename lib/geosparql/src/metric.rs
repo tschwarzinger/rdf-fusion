@@ -26,6 +26,9 @@ const MAX_EDGE_LENGTH: f64 = 0.1;
 /// distances.
 const MAX_EDGE_DEVIATION: f64 = 0.01;
 
+/// Larger distances (e.g., infinity) are replaced with this value when computing bounds.
+const MAX_ANGULAR_DISTANCE: f64 = 1e100;
+
 /// The maximum distance (in metres) between the center of a buffer and its boundary.
 ///
 /// The projection distorts distances by up to 0.4 % at this distance.
@@ -291,6 +294,33 @@ pub fn distance_bounds(wkb: &[u8], distance: f64) -> AResult<Option<Vec<u8>>> {
         Geometry::Polygon(polygon(min_lon, max_lon))
     };
     write_geo(&bounds).map(Some)
+}
+
+/// Computes a rectangle that contains all points with at most the given distance (in degrees) to the
+/// geometry. The distance is measured in the coordinate space.
+///
+/// Returns [None] if the geometry is empty or the distance is negative or not a number.
+pub fn angular_distance_bounds(wkb: &[u8], distance: f64) -> AResult<Option<Vec<u8>>> {
+    let geometry = to_geo(&read_geometry(wkb)?);
+    let Some(rect) = geometry.bounding_rect() else {
+        return Ok(None);
+    };
+    if distance.is_nan() || distance < 0.0 {
+        return Ok(None);
+    }
+    let (min, max) = (rect.min(), rect.max());
+    // Accounts for rounding and ensures that the rectangle has an area.
+    let magnitude = [min.x, min.y, max.x, max.y]
+        .into_iter()
+        .fold(distance.min(MAX_ANGULAR_DISTANCE), |acc, c| {
+            acc.max(c.abs())
+        });
+    let distance = distance.min(MAX_ANGULAR_DISTANCE) + (magnitude + 1.0) * 1e-9;
+    let bounds = Rect::new(
+        (min.x - distance, min.y - distance),
+        (max.x + distance, max.y + distance),
+    );
+    write_geo(&Geometry::Polygon(bounds.to_polygon())).map(Some)
 }
 
 /// An azimuthal equidistant projection, which preserves the distances to its center.

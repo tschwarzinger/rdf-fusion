@@ -5,6 +5,7 @@
 pub mod family;
 pub mod functions;
 pub mod geometry;
+pub mod join;
 pub mod metric;
 pub mod relation;
 pub mod sedona;

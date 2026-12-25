@@ -6041,11 +6041,14 @@ name = "rdf-fusion-geosparql"
 version = "0.4.0-dev"
 dependencies = [
  "anyhow",
+ "criterion",
  "datafusion",
+ "futures",
  "geo",
  "geo-traits",
  "geos",
  "insta",
+ "rand 0.10.4",
  "rdf-fusion",
  "rdf-fusion-common",
  "rdf-fusion-encoding",
@@ -6053,6 +6056,7 @@ dependencies = [
  "rdf-fusion-extensions",
  "rdf-fusion-functions",
  "rdf-fusion-logical",
+ "rdf-fusion-testsuite",
  "sedona-common",
  "sedona-expr",
  "sedona-functions",

@@ -576,20 +576,20 @@ fn buffer(
 }
 
 /// An argument with strings.
-struct TextArg {
+pub(crate) struct TextArg {
     array: StringArray,
     is_scalar: bool,
 }
 
 impl TextArg {
-    fn value(&self, row: usize) -> Option<&str> {
+    pub(crate) fn value(&self, row: usize) -> Option<&str> {
         let row = row_index(&self.array, self.is_scalar, row);
         self.array.is_valid(row).then(|| self.array.value(row))
     }
 }
 
 /// Extracts the IRIs of units. They can be IRIs or `xsd:anyURI` literals.
-fn to_units(child: &TypedFamilyChild) -> Option<TextArg> {
+pub(crate) fn to_units(child: &TypedFamilyChild) -> Option<TextArg> {
     let array = child.to_array_with_single_row_scalar();
     let array = match child.family().family_id() {
         TypedFamilyId::Iri => IriFamilyArray::from_array_unchecked(array).inner().clone(),
@@ -623,7 +623,7 @@ fn to_strings(child: &TypedFamilyChild) -> Option<TextArg> {
     })
 }
 
-fn to_doubles(child: &TypedFamilyChild) -> AResult<Option<Float64Array>> {
+pub(crate) fn to_doubles(child: &TypedFamilyChild) -> AResult<Option<Float64Array>> {
     if child.family().family_id() != TypedFamilyId::Numeric {
         return Ok(None);
     }

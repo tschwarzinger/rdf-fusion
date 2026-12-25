@@ -1,0 +1,498 @@
+//! End-to-end tests for spatial joins with all storages and encodings.
+
+use anyhow::{Context, Result, bail};
+use datafusion::physical_plan::displayable;
+use datafusion::prelude::SessionConfig;
+use futures::TryStreamExt;
+use insta::assert_snapshot;
+use rand::rngs::StdRng;
+use rand::{RngExt, SeedableRng};
+use rdf_fusion::execution::RdfFusionContextBuilder;
+use rdf_fusion::execution::results::QueryResults;
+use rdf_fusion::execution::sparql::QueryOptions;
+use rdf_fusion::store::Store;
+use rdf_fusion_geosparql::GeoSparqlExt;
+use rdf_fusion_geosparql::relation::Relation;
+use rdf_fusion_testsuite::store_factories::create_all_stores;
+use sedona_common::SedonaOptions;
+use std::fmt::Write;
+
+const PREFIXES: &str = "
+PREFIX : <http://example.com/>
+PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
+PREFIX uom: <http://www.opengis.net/def/uom/OGC/1.0/>
+";
+
+/// Cities and regions, some of them with unusual literals.
+const DATA: &str = r#"
+@prefix : <http://example.com/> .
+@prefix geo: <http://www.opengis.net/ont/geosparql#> .
+:vienna a :City ; geo:hasGeometry [ geo:asWKT "POINT(16.37 48.21)"^^geo:wktLiteral ] ; :population 2000000 .
+:graz a :City ; geo:hasGeometry [ geo:asWKT "POINT(15.44 47.07)"^^geo:wktLiteral ] ; :population 300000 .
+:bratislava a :City ; geo:hasGeometry [ geo:asWKT "POINT(17.11 48.14)"^^geo:wktLiteral ] ; :population 480000 .
+:latlon a :City ; geo:hasGeometry [ geo:asWKT "<http://www.opengis.net/def/crs/EPSG/0/4326> POINT(48.21 16.37)"^^geo:wktLiteral ] .
+:invalid a :City ; geo:hasGeometry [ geo:asWKT "POINT(16.37"^^geo:wktLiteral ] .
+:text a :City ; geo:hasGeometry [ geo:asWKT "POINT(16.37 48.21)" ] .
+:empty a :City ; geo:hasGeometry [ geo:asWKT "POINT EMPTY"^^geo:wktLiteral ] .
+:austria a :Region ; :radius 20000 ; geo:hasGeometry [ geo:asWKT "POLYGON((9 46, 17 46, 17 49, 9 49, 9 46))"^^geo:wktLiteral ] .
+:east a :Region ; :radius 60000 ; geo:hasGeometry [ geo:asWKT "POLYGON((16 47.5, 17 47.5, 17 49, 16 49, 16 47.5))"^^geo:wktLiteral ] .
+:bowtie a :Region ; geo:hasGeometry [ geo:asWKT "POLYGON((9 46, 17 49, 17 46, 9 49, 9 46))"^^geo:wktLiteral ] .
+:nowhere a :Region ; geo:hasGeometry [ geo:asWKT "POLYGON EMPTY"^^geo:wktLiteral ] .
+:g { :vienna :label "graph" . :austria :label "graph" . }
+"#;
+
+const CITY: &str = "?c a :City ; geo:hasGeometry/geo:asWKT ?wc .";
+const REGION: &str = "?r a :Region ; geo:hasGeometry/geo:asWKT ?wr .";
+
+/// Whether a query is expected to use a spatial join.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Plan {
+    SpatialJoin,
+    Regular,
+}
+
+fn queries() -> Vec<(String, Plan)> {
+    use Plan::{Regular, SpatialJoin};
+    let both = |rest: &str| format!("{CITY} {REGION} {rest}");
+    vec![
+        (both("FILTER(geof:sfWithin(?wc, ?wr))"), SpatialJoin),
+        (both("FILTER(geof:sfContains(?wr, ?wc))"), SpatialJoin),
+        // Remaining patterns and filters
+        (
+            both(
+                "?c :population ?p FILTER(geof:sfWithin(?wc, ?wr) && ?p > 400000 && ?c != :graz)",
+            ),
+            SpatialJoin,
+        ),
+        (
+            both("FILTER(geof:sfWithin(?wc, ?wr) && STRLEN(STR(?c)) < STRLEN(STR(?r)))"),
+            SpatialJoin,
+        ),
+        (
+            both(
+                "FILTER(geof:sfWithin(?wc, ?wr)) FILTER(geof:distance(?wc, ?wr, uom:metre) < 1)",
+            ),
+            SpatialJoin,
+        ),
+        (
+            both(
+                "FILTER(geof:sfWithin(?wc, ?wr)) FILTER(STRSTARTS(STR(?wc), \"POINT\"))",
+            ),
+            SpatialJoin,
+        ),
+        // Distances
+        (
+            both("FILTER(geof:distance(?wc, ?wr, uom:metre) <= 20000)"),
+            SpatialJoin,
+        ),
+        (
+            both("FILTER(0.2 > geof:distance(?wr, ?wc, uom:degree))"),
+            SpatialJoin,
+        ),
+        (
+            both(
+                "?r :radius ?radius FILTER(geof:distance(?wc, ?wr, uom:metre) < ?radius)",
+            ),
+            SpatialJoin,
+        ),
+        (
+            both("FILTER(geof:distance(?wc, ?wr, uom:metre) < 1000 * STRLEN(STR(?c)))"),
+            SpatialJoin,
+        ),
+        // The arguments are expressions.
+        (
+            both("FILTER(geof:sfIntersects(geof:buffer(?wc, 0.2, uom:degree), ?wr))"),
+            SpatialJoin,
+        ),
+        // Multiple spatial joins
+        (
+            format!(
+                "{CITY} {REGION} ?d a :City ; geo:hasGeometry/geo:asWKT ?wd . FILTER(geof:sfWithin(?wc, ?wr) && geof:distance(?wd, ?wc, uom:metre) < 60000)"
+            ),
+            SpatialJoin,
+        ),
+        // The components consist of a single pattern.
+        (
+            "?c geo:asWKT ?wc . ?r geo:asWKT ?wr FILTER(geof:sfOverlaps(?wc, ?wr))"
+                .to_owned(),
+            SpatialJoin,
+        ),
+        // Within other operators
+        (
+            format!(
+                "{{ {CITY} {REGION} FILTER(geof:sfWithin(?wc, ?wr)) }} UNION {{ {CITY} }}"
+            ),
+            SpatialJoin,
+        ),
+        (
+            format!(
+                "?r :radius ?radius FILTER EXISTS {{ {CITY} {REGION} FILTER(geof:sfWithin(?wc, ?wr)) }}"
+            ),
+            SpatialJoin,
+        ),
+        // Not supported
+        (both("FILTER(geof:sfDisjoint(?wc, ?wr))"), Regular),
+        (both("FILTER(!geof:sfWithin(?wc, ?wr))"), Regular),
+        (
+            both("FILTER(geof:distance(?wc, ?wr, uom:metre) > 20000)"),
+            Regular,
+        ),
+        (
+            both("FILTER(geof:relate(?wc, ?wr, \"T********\"))"),
+            Regular,
+        ),
+        // Both sides share a variable.
+        (
+            format!("{CITY} ?c :population ?wr FILTER(geof:sfWithin(?wc, ?wr))"),
+            Regular,
+        ),
+        (
+            "GRAPH ?g { ?c :label ?wc . ?r :label ?wr } FILTER(geof:sfWithin(?wc, ?wr))"
+                .to_owned(),
+            Regular,
+        ),
+        // The filter does not belong to a single BGP.
+        (
+            format!("{CITY} OPTIONAL {{ {REGION} FILTER(geof:sfWithin(?wc, ?wr)) }}"),
+            Regular,
+        ),
+        (
+            format!(
+                "{CITY} {{ {REGION} }} UNION {{ ?r :radius ?wr }} FILTER(geof:sfWithin(?wc, ?wr))"
+            ),
+            Regular,
+        ),
+    ]
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn same_results_as_nested_loops_on_all_storages() -> Result<()> {
+    let expected_store = &create_all_stores(DATA, &without_spatial_joins).await?[0].1;
+    let mut expected = Vec::new();
+    for (query, _) in queries() {
+        let (solutions, plan) = execute(expected_store, &query).await?;
+        assert!(!plan.contains("SpatialJoinExec"), "{plan}");
+        expected.push(solutions);
+    }
+    // Ensure that the queries have results.
+    assert_eq!(expected.iter().filter(|r| r.is_empty()).count(), 3);
+    assert_snapshot!(expected[0].join("\n"), @r#"
+    ?c=<http://example.com/graz> ?r=<http://example.com/austria> ?wc="POINT(15.44 47.07)"^^<http://www.opengis.net/ont/geosparql#wktLiteral> ?wr="POLYGON((9 46, 17 46, 17 49, 9 49, 9 46))"^^<http://www.opengis.net/ont/geosparql#wktLiteral>
+    ?c=<http://example.com/vienna> ?r=<http://example.com/austria> ?wc="POINT(16.37 48.21)"^^<http://www.opengis.net/ont/geosparql#wktLiteral> ?wr="POLYGON((9 46, 17 46, 17 49, 9 49, 9 46))"^^<http://www.opengis.net/ont/geosparql#wktLiteral>
+    ?c=<http://example.com/vienna> ?r=<http://example.com/east> ?wc="POINT(16.37 48.21)"^^<http://www.opengis.net/ont/geosparql#wktLiteral> ?wr="POLYGON((16 47.5, 17 47.5, 17 49, 16 49, 16 47.5))"^^<http://www.opengis.net/ont/geosparql#wktLiteral>
+    "#);
+
+    for (name, store) in create_all_stores(DATA, &|b| b.with_geosparql()).await? {
+        for ((query, expected_plan), expected) in queries().iter().zip(&expected) {
+            let (solutions, plan) = execute(&store, query)
+                .await
+                .with_context(|| format!("{name}: {query}"))?;
+            assert_eq!(&solutions, expected, "{name}: {query}");
+            assert_eq!(
+                plan.contains("SpatialJoinExec"),
+                *expected_plan == Plan::SpatialJoin,
+                "{name}: {query}\n{plan}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn plans() -> Result<()> {
+    let stores = create_all_stores(DATA, &|b| b.with_geosparql()).await?;
+    let store = |name: &str| &stores.iter().find(|(n, _)| n == name).unwrap().1;
+
+    let (_, plan) = execute(
+        store("memory"),
+        "SELECT ?c ?r { ?c :population ?p ; geo:hasGeometry/geo:asWKT ?wc . ?r geo:hasGeometry/geo:asWKT ?wr FILTER(geof:sfWithin(?wc, ?wr) && ?p > 400000) }",
+    )
+    .await?;
+    assert_snapshot!(normalize_plan(&plan), @"
+    SpatialJoinExec: join_type=Inner, on=ST_within(lhs:geometry@1, rhs:geometry@1), filter=lhs:crs@0 = rhs:crs@1, projection=[c@0, r@3]
+      ProjectionExec: expr=[c@0 as c, geosparql_geometry(lhs:value0@1) as lhs:geometry, geosparql_crs(lhs:value0@1) as lhs:crs]
+        ProjectionExec: expr=[c@0 as c, ENC_TF(wc@1) as lhs:value0]
+          HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(_:-b0@2, _:-b0@0)], projection=[c@0, wc@4]
+            HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(c@0, c@0)], projection=[c@0, p@1, _:-b0@3]
+              FilterExec: EBV(GT(ENC_TF(p@1), 5:4:400000))
+                MemoryQuadScanExec: constants=[graph=DEFAULT, predicate=<http://example.com/population>], columns=[subject as c, object as p]
+              MemoryQuadScanExec: constants=[graph=DEFAULT, predicate=<http://www.opengis.net/ont/geosparql#hasGeometry>], columns=[subject as c, object as _:-b0]
+            MemoryQuadScanExec: constants=[graph=DEFAULT, predicate=<http://www.opengis.net/ont/geosparql#asWKT>], columns=[subject as _:-b0, object as wc]
+      ProbeShuffleExec: partitioning=RoundRobinBatch(1)
+        ProjectionExec: expr=[r@0 as r, geosparql_geometry(rhs:value0@1) as rhs:geometry, geosparql_crs(rhs:value0@1) as rhs:crs]
+          ProjectionExec: expr=[r@0 as r, ENC_TF(wr@1) as rhs:value0]
+            HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(_:-b1@1, _:-b1@0)], projection=[r@0, wr@3]
+              MemoryQuadScanExec: constants=[graph=DEFAULT, predicate=<http://www.opengis.net/ont/geosparql#hasGeometry>], columns=[subject as r, object as _:-b1]
+              MemoryQuadScanExec: constants=[graph=DEFAULT, predicate=<http://www.opengis.net/ont/geosparql#asWKT>], columns=[subject as _:-b1, object as wr]
+    ");
+
+    // The WKT literal in the result remains an object id until the end.
+    let (_, plan) = execute(
+        store("delta-ObjectId"),
+        "SELECT ?c ?r ?wc { ?c geo:asWKT ?wc . ?r geo:asWKT ?wr FILTER(geof:distance(?wc, ?wr, uom:metre) < 1000) }",
+    )
+    .await?;
+    assert_snapshot!(normalize_plan(&plan), @"
+    ProjectionExec: expr=[c@0 as c, r@2 as r, wc@1 as wc]
+      DecodeObjectIdsExec: projections=[decode(c) as c, decode(wc) as wc, decode(r) as r]
+        SpatialJoinExec: join_type=Inner, on=ST_intersects(lhs:bounds@3, rhs:geometry@2), filter=EBV(LT(http://www.opengis.net/def/function/geosparql/distance(lhs:value0@0, rhs:value0@1, 2:http://www.opengis.net/def/uom/OGC/1.0/metre), 5:4:1000)), projection=[c@0, wc@1, r@4]
+          ProjectionExec: expr=[c@0 as c, wc@1 as wc, lhs:value0@2 as lhs:value0, geosparql_distance_bounds(lhs:value0@2, 5:4:1000, 2:http://www.opengis.net/def/uom/OGC/1.0/metre) as lhs:bounds]
+            ProjectionExec: expr=[c@0 as c, wc@1 as wc, ENC_TF(decoded:wc@2) as lhs:value0]
+              DecodeObjectIdsExec: projections=[c, wc, decode(decoded:wc) as decoded:wc]
+                ProjectionExec: expr=[subject@0 as c, object@1 as wc, object@1 as decoded:wc]
+                  FilterExec: graph@0 IS NULL AND predicate@2 = <id>, projection=[subject@1, object@3]
+                    DataSourceExec: partitions=1, partition_sizes=[1]
+          ProbeShuffleExec: partitioning=RoundRobinBatch(1)
+            ProjectionExec: expr=[r@0 as r, rhs:value0@1 as rhs:value0, geosparql_geometry(rhs:value0@1) as rhs:geometry]
+              ProjectionExec: expr=[r@0 as r, ENC_TF(decoded:wr@2) as rhs:value0]
+                DecodeObjectIdsExec: projections=[r, wr, decode(decoded:wr) as decoded:wr]
+                  ProjectionExec: expr=[subject@0 as r, object@1 as wr, object@1 as decoded:wr]
+                    FilterExec: graph@0 IS NULL AND predicate@2 = <id>, projection=[subject@1, object@3]
+                      DataSourceExec: partitions=1, partition_sizes=[1]
+    ");
+    Ok(())
+}
+
+/// Removes parts of the plan that depend on the identifiers of blank nodes and terms.
+fn normalize_plan(plan: &str) -> String {
+    plan.lines()
+        .map(|line| {
+            let line = line.split(", dynamic_filters=").next().unwrap_or(line);
+            match line.split_once("predicate@2 = ") {
+                Some((start, end)) => {
+                    let end = end.trim_start_matches(|c: char| c.is_ascii_digit());
+                    format!("{start}predicate@2 = <id>{end}")
+                }
+                None => line.to_owned(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[tokio::test]
+async fn unsupported_crs_is_an_error() -> Result<()> {
+    let data = r#"
+        @prefix : <http://example.com/> .
+        @prefix geo: <http://www.opengis.net/ont/geosparql#> .
+        :a :p "POINT(1 1)"^^geo:wktLiteral .
+        :b :q "<http://www.opengis.net/def/crs/EPSG/0/31256> POINT(1 1)"^^geo:wktLiteral .
+    "#;
+    let store = create_all_stores(data, &|b| b.with_geosparql())
+        .await?
+        .swap_remove(0)
+        .1;
+    let query = "?a :p ?wa . ?b :q ?wb FILTER(geof:sfIntersects(?wa, ?wb))";
+    let error = format!("{:?}", execute(&store, query).await.unwrap_err());
+    assert!(error.contains("EPSG/0/31256> is not supported"), "{error}");
+    Ok(())
+}
+
+// The seeds are separate tests such that they run in parallel.
+
+#[tokio::test]
+async fn randomized_comparison_with_nested_loops_0() -> Result<()> {
+    compare_with_nested_loops(0).await
+}
+
+#[tokio::test]
+async fn randomized_comparison_with_nested_loops_1() -> Result<()> {
+    compare_with_nested_loops(1).await
+}
+
+#[tokio::test]
+async fn randomized_comparison_with_nested_loops_2() -> Result<()> {
+    compare_with_nested_loops(2).await
+}
+
+/// Compares spatial joins with nested loop joins on random geometries.
+async fn compare_with_nested_loops(seed: u64) -> Result<()> {
+    let mut queries = Relation::ALL
+        .into_iter()
+        .map(|r| format!("geof:{}(?wa, ?wb)", r.name()))
+        .collect::<Vec<_>>();
+    for distance in ["0", "150000", "2000000", "\"INF\"^^xsd:double", "-1"] {
+        queries.push(format!("geof:distance(?wa, ?wb, uom:metre) < {distance}"));
+        queries.push(format!("geof:distance(?wa, ?wb, uom:metre) <= {distance}"));
+    }
+    for distance in ["0", "1", "1.5"] {
+        queries.push(format!("geof:distance(?wa, ?wb, uom:degree) < {distance}"));
+        queries.push(format!("geof:distance(?wa, ?wb, uom:degree) <= {distance}"));
+    }
+
+    let mut num_matches = 0;
+    let data = random_data(seed, 70);
+    let (nested_loop, spatial, partitioned) = tokio::try_join!(
+        create_memory_store(&data, without_spatial_joins),
+        create_memory_store(&data, |b| b.with_geosparql()),
+        create_memory_store(&data, |b| {
+            b.with_session_config(Some(
+                SessionConfig::new()
+                    .with_target_partitions(4)
+                    .with_batch_size(16),
+            ))
+            .with_geosparql()
+        }),
+    )?;
+    for filter in &queries {
+        let query = format!(
+            "PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> {PREFIXES}
+                 SELECT ?a ?b {{ ?a :lhs ?wa . ?b :rhs ?wb FILTER({filter}) }}"
+        );
+        let (expected, plan) = execute(&nested_loop, &query).await?;
+        assert!(plan.contains("NestedLoopJoinExec"), "{plan}");
+        let mut is_spatial_join = false;
+        for store in [&spatial, &partitioned] {
+            let (actual, plan) = execute(store, &query).await?;
+            is_spatial_join = plan.contains("SpatialJoinExec");
+            assert_eq!(actual, expected, "seed={seed}, {filter}\n{plan}");
+        }
+        let is_disjoint = ["isjoint", "rcc8dc"].iter().any(|d| filter.contains(d));
+        assert_eq!(is_spatial_join, !is_disjoint, "{filter}");
+        num_matches += expected.len();
+    }
+    assert!(num_matches > 3_000, "{num_matches}");
+    Ok(())
+}
+
+/// Creates geometries with coordinates on a small grid, such that all relations occur.
+fn random_data(seed: u64, num_geometries: usize) -> String {
+    let mut rng = StdRng::seed_from_u64(seed);
+    let mut data = String::from(
+        "@prefix : <http://example.com/> .\n@prefix geo: <http://www.opengis.net/ont/geosparql#> .\n",
+    );
+    for predicate in ["lhs", "rhs"] {
+        for i in 0..num_geometries {
+            let literal = random_literal(&mut rng);
+            writeln!(
+                data,
+                ":{predicate}{i} :{predicate} \"{literal}\"^^geo:wktLiteral ."
+            )
+            .unwrap();
+        }
+    }
+    data
+}
+
+fn random_literal(rng: &mut StdRng) -> String {
+    // Some geometries are next to the antimeridian or to the poles.
+    let (x0, y0) = match rng.random_range(0..8) {
+        0 => (176, 10),
+        1 => (-180, 10),
+        2 => (10, 86),
+        _ => (10, 45),
+    };
+    let mut point = |max: i32| {
+        let x = x0 + rng.random_range(0..=max);
+        let y = y0 + rng.random_range(0..=max.min(4));
+        (x, y)
+    };
+    let (a, b, c, d) = (point(4), point(4), point(4), point(4));
+    let p = |(x, y): (i32, i32)| format!("{x} {y}");
+    let rect = |(x1, y1): (i32, i32), (x2, y2): (i32, i32)| {
+        let (x2, y2) = (
+            if x1 == x2 { x2 + 1 } else { x2 },
+            if y1 == y2 { y2 - 1 } else { y2 },
+        );
+        format!("(({x1} {y1}, {x2} {y1}, {x2} {y2}, {x1} {y2}, {x1} {y1}))")
+    };
+    match rng.random_range(0..16) {
+        0..=2 => format!("POINT({})", p(a)),
+        3 => format!(
+            "<http://www.opengis.net/def/crs/OGC/1.3/CRS84> POINT({})",
+            p(a)
+        ),
+        4 => format!(
+            "<http://www.opengis.net/def/crs/EPSG/0/4326> POINT({} {})",
+            a.1, a.0
+        ),
+        5 | 6 => format!("LINESTRING({}, {}, {})", p(a), p(b), p(c)),
+        7 => format!("MULTIPOINT(({}), ({}))", p(a), p(b)),
+        8 => format!(
+            "MULTILINESTRING(({}, {}), ({}, {}))",
+            p(a),
+            p(b),
+            p(c),
+            p(d)
+        ),
+        9..=11 => format!("POLYGON{}", rect(a, b)),
+        // Often invalid
+        12 => format!(
+            "POLYGON(({}, {}, {}, {}, {}))",
+            p(a),
+            p(b),
+            p(c),
+            p(d),
+            p(a)
+        ),
+        13 => format!("MULTIPOLYGON({}, {})", rect(a, b), rect(c, d)),
+        14 => format!("GEOMETRYCOLLECTION(POINT({}), POLYGON{})", p(a), rect(b, c)),
+        _ => [
+            "POINT EMPTY",
+            "POLYGON EMPTY",
+            "GEOMETRYCOLLECTION EMPTY",
+            "POINT(1",
+        ][rng.random_range(0..4)]
+        .to_owned(),
+    }
+}
+
+async fn create_memory_store(
+    data: &str,
+    configure: impl Fn(RdfFusionContextBuilder) -> RdfFusionContextBuilder,
+) -> Result<Store> {
+    let store: Store = configure(RdfFusionContextBuilder::default())
+        .in_memory()
+        .try_into()?;
+    store
+        .load_from_reader(
+            std::io::Cursor::new(data.to_owned()),
+            rdf_fusion::storage::rdf_files::RdfFileScanOptions::with_format(
+                rdf_fusion::common::RdfFormat::TriG,
+            ),
+        )
+        .await?;
+    Ok(store)
+}
+
+fn without_spatial_joins(builder: RdfFusionContextBuilder) -> RdfFusionContextBuilder {
+    let mut options = SedonaOptions::default();
+    options.spatial_join.enable = false;
+    builder.with_config_extension(options).with_geosparql()
+}
+
+/// Returns the sorted solutions and the physical plan of a query (or a group graph pattern).
+async fn execute(store: &Store, query: &str) -> Result<(Vec<String>, String)> {
+    let query = if query.contains("PREFIX") {
+        query.to_owned()
+    } else if query.starts_with("SELECT") {
+        format!("{PREFIXES} {query}")
+    } else {
+        format!("{PREFIXES} SELECT * {{ {query} }}")
+    };
+    let (results, explanation) = store
+        .explain_query_opt(&query, QueryOptions::default())
+        .await?;
+    let QueryResults::Solutions(solutions) = results else {
+        bail!("Expected solutions");
+    };
+    let mut result = solutions
+        .try_collect::<Vec<_>>()
+        .await?
+        .into_iter()
+        .map(|solution| {
+            let mut terms = solution
+                .iter()
+                .map(|(variable, term)| format!("{variable}={term}"))
+                .collect::<Vec<_>>();
+            terms.sort();
+            terms.join(" ")
+        })
+        .collect::<Vec<_>>();
+    result.sort();
+    let plan = displayable(explanation.execution_plan.as_ref())
+        .indent(false)
+        .to_string();
+    Ok((result, plan))
+}
