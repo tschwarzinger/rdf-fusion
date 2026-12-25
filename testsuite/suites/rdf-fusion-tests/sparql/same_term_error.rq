@@ -1,0 +1,3 @@
+PREFIX : <http://example.org/>
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+SELECT (COALESCE(sameTerm(STR(?x), 1), 1) AS ?a) (COALESCE(sameTerm(?x, ?x), 1) AS ?b) (sameTerm("a", UCASE("a")) AS ?c) { }

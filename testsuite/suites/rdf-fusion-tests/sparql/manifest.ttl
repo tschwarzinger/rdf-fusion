@@ -38,6 +38,7 @@
         :str_blank_node
         :hash_language_tag
         :cast_time_to_date_time
+        :same_term_error
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -242,3 +243,10 @@
          [ qt:query  <cast_time_to_date_time.rq> ;
            qt:data   <cast_time_to_date_time.ttl> ] ;
     mf:result  <cast_time_to_date_time.srx> .
+
+:same_term_error rdf:type mf:QueryEvaluationTest ;
+    mf:name "sameTerm with an error" ;
+    mf:action
+         [ qt:query  <same_term_error.rq> ;
+           qt:data   <same_term_error.ttl> ] ;
+    mf:result  <same_term_error.srx> .

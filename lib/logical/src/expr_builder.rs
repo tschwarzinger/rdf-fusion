@@ -1087,10 +1087,11 @@ impl<'root> RdfFusionExprBuilder<'root> {
         let rhs = self.context.try_create_builder(rhs)?;
         let encodings = [self.encoding, rhs.encoding];
 
+        // The typed families are not supported. They represent errors and unbound values as a value
+        // that is not null for DataFusion.
         let supported_encodings = &[
             EncodingName::PlainTerm,
             EncodingName::String,
-            EncodingName::TypedFamily,
             EncodingName::ObjectId,
         ];
         let input_encoding =
