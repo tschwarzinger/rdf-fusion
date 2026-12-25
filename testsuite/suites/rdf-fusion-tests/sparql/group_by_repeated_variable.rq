@@ -1,0 +1,2 @@
+PREFIX : <http://example.org/>
+SELECT (COUNT(*) AS ?count) { ?s :p ?o } GROUP BY ?s ?s ?unbound ?unbound

@@ -611,7 +611,10 @@ impl GraphPatternRewriter {
                     var_name
                 }
             };
-            group_vars.push(var_name);
+            // Repeated variables do not change the groups.
+            if !group_vars.contains(&var_name) {
+                group_vars.push(var_name);
+            }
         }
         Ok((plan, group_vars))
     }
