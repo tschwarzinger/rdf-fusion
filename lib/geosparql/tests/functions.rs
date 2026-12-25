@@ -666,3 +666,51 @@ async fn points_outside_of_the_crs_are_expression_errors() -> TestResult {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn gml_literals() -> TestResult {
+    const POINT: &str = "'<Point srsName=\"http://www.opengis.net/def/crs/EPSG/0/4326\"><pos>48 16</pos></Point>'^^geo:gmlLiteral";
+    const LINE: &str = "'<gml:LineString xmlns:gml=\"http://www.opengis.net/gml\"><gml:posList>0 0 4 2</gml:posList></gml:LineString>'^^geo:gmlLiteral";
+    for (expression, expected) in [
+        (format!("geof:getSRID({POINT}) = <{EPSG_4326}>"), ""),
+        (format!("STR(geof:getSRID({POINT})) = \"{EPSG_4326}\""), "true"),
+        // Both serializations can be combined.
+        (
+            format!("geof:sfEquals({POINT}, \"POINT(16 48)\"^^geo:wktLiteral)"),
+            "true",
+        ),
+        (
+            format!("geof:sfWithin(\"POINT(2 1)\"^^geo:wktLiteral, {LINE})"),
+            "true",
+        ),
+        (
+            format!("geof:distance({POINT}, \"POINT(16 48)\"^^geo:wktLiteral, uom:metre)"),
+            "\"0\"^^<http://www.w3.org/2001/XMLSchema#double>",
+        ),
+        // Results have the serialization of the first geometry.
+        (
+            format!("geof:envelope({LINE})"),
+            "\"<gml:Polygon xmlns:gml=\\\"http://www.opengis.net/gml/3.2\\\" srsName=\\\"http://www.opengis.net/def/crs/OGC/1.3/CRS84\\\"><gml:exterior><gml:LinearRing><gml:posList>0 0 0 2 4 2 4 0 0 0</gml:posList></gml:LinearRing></gml:exterior></gml:Polygon>\"^^<http://www.opengis.net/ont/geosparql#gmlLiteral>",
+        ),
+        (
+            format!("geof:intersection({POINT}, \"POINT(16 48)\"^^geo:wktLiteral)"),
+            "\"<gml:Point xmlns:gml=\\\"http://www.opengis.net/gml/3.2\\\" srsName=\\\"http://www.opengis.net/def/crs/EPSG/0/4326\\\"><gml:pos>48 16</gml:pos></gml:Point>\"^^<http://www.opengis.net/ont/geosparql#gmlLiteral>",
+        ),
+        (
+            format!("geof:intersection(\"POINT(16 48)\"^^geo:wktLiteral, {POINT})"),
+            "\"POINT(16 48)\"^^<http://www.opengis.net/ont/geosparql#wktLiteral>",
+        ),
+        // Invalid literals
+        ("geof:envelope(\"<Point>\"^^geo:gmlLiteral)".to_owned(), ""),
+        ("geof:envelope(\"POINT(1 2)\"^^geo:gmlLiteral)".to_owned(), ""),
+        (
+            "geof:sfIntersects(\"<Point><pos>1 2</pos></Point>\"^^geo:wktLiteral, \"POINT(1 2)\"^^geo:wktLiteral)".to_owned(),
+            "",
+        ),
+        // The lexical form does not change without a function.
+        (format!("STRLEN(STR({POINT}))"), "84"),
+    ] {
+        assert_eq!(evaluate(&expression).await, expected, "{expression}");
+    }
+    Ok(())
+}

@@ -338,16 +338,26 @@ impl GeometryArg {
         };
         let arg = to_arg(geometries, self.is_scalar);
         let result = call_geometry(function, &[arg], num_rows)?;
-        self.with_crs(&result)
+        Ok(self.with_wkb(result.iter()))
     }
 
-    /// Combines the resulting geometries with the CRS of this argument.
-    fn with_crs(&self, wkb: &BinaryArray) -> AResult<GeometryFamilyArray> {
+    /// Creates geometries with the CRS and the serialization of this argument.
+    fn with_wkb<W: AsRef<[u8]>>(
+        &self,
+        wkb: impl ExactSizeIterator<Item = Option<W>>,
+    ) -> GeometryFamilyArray {
         let mut builder = GeometryArrayBuilder::with_capacity(wkb.len());
-        for (row, wkb) in wkb.iter().enumerate() {
-            builder.append_option(wkb.map(|wkb| (wkb, self.crs(row))));
+        for (row, wkb) in wkb.enumerate() {
+            match wkb {
+                Some(wkb) => {
+                    let idx = row_index(self.array.wkb(), self.is_scalar, row);
+                    let serialization = self.array.serialization(idx);
+                    builder.append(wkb.as_ref(), self.crs(row), serialization);
+                }
+                None => builder.append_null(),
+            }
         }
-        Ok(builder.finish())
+        builder.finish()
     }
 }
 
@@ -457,8 +467,8 @@ impl BinaryArgs {
     /// Combines two geometries. The result has the CRS of the first geometry.
     fn overlay(&self, function: &str) -> AResult<GeometryFamilyArray> {
         let args = self.align(true)?;
-        self.lhs
-            .with_crs(&call_geometry(function, &args, self.num_rows)?)
+        let result = call_geometry(function, &args, self.num_rows)?;
+        Ok(self.lhs.with_wkb(result.iter()))
     }
 
     /// Computes distances.
@@ -684,19 +694,18 @@ fn buffer(
         num_rows,
     )?;
 
-    let mut builder = GeometryArrayBuilder::with_capacity(num_rows);
+    let mut result = Vec::with_capacity(num_rows);
     for (row, (wkb, projection)) in buffers.iter().zip(projections).enumerate() {
-        let result = match (wkb, projection) {
+        let buffer = match (wkb, projection) {
             (Some(wkb), Some(projection)) => projection.unproject(wkb)?,
             (wkb, _) => wkb.map(<[u8]>::to_vec),
         };
-        let result = match result {
+        result.push(match buffer {
             Some(wkb) => transform(&wkb, buffer_crs[row], crs(row))?,
             None => None,
-        };
-        builder.append_option(result.map(|wkb| (wkb, geometry.crs(row))));
+        });
     }
-    Ok(builder.finish())
+    Ok(geometry.with_wkb(result.into_iter()))
 }
 
 /// An argument with strings.

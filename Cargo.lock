@@ -6138,6 +6138,7 @@ dependencies = [
  "geo-traits",
  "geos",
  "insta",
+ "quick-xml 0.39.4",
  "rand 0.10.4",
  "rdf-fusion",
  "rdf-fusion-common",

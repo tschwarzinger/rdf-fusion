@@ -12,6 +12,8 @@ use rdf_fusion::execution::results::QueryResults;
 use rdf_fusion::execution::sparql::QueryOptions;
 use rdf_fusion::store::Store;
 use rdf_fusion_geosparql::GeoSparqlExt;
+use rdf_fusion_geosparql::geometry::parse_wkt_literal;
+use rdf_fusion_geosparql::gml::format_gml_literal;
 use rdf_fusion_geosparql::relation::Relation;
 use rdf_fusion_testsuite::store_factories::create_all_stores;
 use sedona_common::SedonaOptions;
@@ -32,6 +34,7 @@ const DATA: &str = r#"
 :graz a :City ; geo:hasGeometry [ geo:asWKT "POINT(15.44 47.07)"^^geo:wktLiteral ] ; :population 300000 .
 :bratislava a :City ; geo:hasGeometry [ geo:asWKT "POINT(17.11 48.14)"^^geo:wktLiteral ] ; :population 480000 .
 :latlon a :City ; geo:hasGeometry [ geo:asWKT "<http://www.opengis.net/def/crs/EPSG/0/4326> POINT(48.21 16.37)"^^geo:wktLiteral ] .
+:gml a :City ; geo:hasGeometry [ geo:asGML "<gml:Point xmlns:gml='http://www.opengis.net/gml/3.2' srsName='http://www.opengis.net/def/crs/EPSG/0/4326'><gml:pos>48.21 16.37</gml:pos></gml:Point>"^^geo:gmlLiteral ] .
 :invalid a :City ; geo:hasGeometry [ geo:asWKT "POINT(16.37"^^geo:wktLiteral ] .
 :text a :City ; geo:hasGeometry [ geo:asWKT "POINT(16.37 48.21)" ] .
 :empty a :City ; geo:hasGeometry [ geo:asWKT "POINT EMPTY"^^geo:wktLiteral ] .
@@ -58,6 +61,19 @@ fn queries() -> Vec<(String, Plan)> {
     vec![
         (both("FILTER(geof:sfWithin(?wc, ?wr))"), SpatialJoin),
         (both("FILTER(geof:sfContains(?wr, ?wc))"), SpatialJoin),
+        // Different serializations
+        (
+            format!(
+                "?c a :City ; geo:hasGeometry/geo:asGML ?wc . {REGION} FILTER(geof:sfWithin(?wc, ?wr))"
+            ),
+            SpatialJoin,
+        ),
+        (
+            format!(
+                "?c a :City ; geo:hasGeometry/(geo:asWKT|geo:asGML) ?wc . {REGION} FILTER(geof:sfWithin(?wc, ?wr))"
+            ),
+            Regular,
+        ),
         // Remaining patterns and filters
         (
             both(
@@ -442,10 +458,19 @@ fn random_data(seed: u64, num_geometries: usize) -> String {
     );
     for predicate in ["lhs", "rhs"] {
         for i in 0..num_geometries {
-            let literal = random_literal(&mut rng);
+            let mut literal = random_literal(&mut rng);
+            let mut data_type = "wktLiteral";
+            if rng.random_ratio(1, 6)
+                && let Some(geometry) = parse_wkt_literal(&literal)
+            {
+                literal = format_gml_literal(&geometry.wkb, &geometry.crs)
+                    .unwrap()
+                    .replace('"', "'");
+                data_type = "gmlLiteral";
+            }
             writeln!(
                 data,
-                ":{predicate}{i} :{predicate} \"{literal}\"^^geo:wktLiteral ; :radius {} .",
+                ":{predicate}{i} :{predicate} \"{literal}\"^^geo:{data_type} ; :radius {} .",
                 i * 5_000
             )
             .unwrap();

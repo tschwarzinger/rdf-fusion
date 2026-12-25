@@ -276,7 +276,7 @@ mod tests {
     use crate::geometry::{parse_wkt_literal, read_geometry};
 
     fn wkb(wkt: &str) -> Vec<u8> {
-        parse_wkt_literal(wkt).unwrap().0
+        parse_wkt_literal(wkt).unwrap().wkb
     }
 
     #[test]

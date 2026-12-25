@@ -1,4 +1,4 @@
-//! Parsing and writing `geo:wktLiteral`s.
+//! The representation of geometries, and parsing and writing `geo:wktLiteral`s.
 //!
 //! Geometries are represented as WKB together with the IRI of their CRS. The coordinates of CRS84 and
 //! EPSG:4326 are always stored as longitude (x) and latitude (y). For all other CRSs, the coordinates
@@ -13,22 +13,43 @@ use geo_traits::{
     MultiPolygonTrait, PointTrait,
 };
 use rdf_fusion_common::AResult;
+use std::borrow::Cow;
 use wkb::reader::read_wkb;
 use wkb::writer::{WriteOptions, write_geometry};
 use wkt::Wkt;
 use wkt::types::{Coord as WktCoord, GeometryCollection, LineString as WktLineString};
 
+/// The serialization of a geometry literal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Serialization {
+    /// `geo:wktLiteral`
+    Wkt,
+    /// `geo:gmlLiteral`
+    Gml,
+}
+
+/// The value of a geometry literal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedGeometry<'a> {
+    /// The geometry. See the documentation of the module for the axis order.
+    pub wkb: Vec<u8>,
+    /// The IRI of the CRS.
+    pub crs: Cow<'a, str>,
+    /// The serialization of the literal.
+    pub serialization: Serialization,
+}
+
 /// Returns whether the literals of the CRS contain the latitude before the longitude.
-fn has_lat_lon_order(crs: &str) -> bool {
+pub fn has_lat_lon_order(crs: &str) -> bool {
     crs == EPSG_4326
 }
 
-/// Parses the lexical form of a `geo:wktLiteral` into WKB and the IRI of its CRS.
+/// Parses the lexical form of a `geo:wktLiteral`.
 ///
 /// Returns [None] if the literal is invalid. This includes geometries that cannot be processed by
 /// GEOS (e.g., polygons whose rings are not closed) but not polygons that violate the topological
 /// rules (e.g., self-intersections). Literals with unsupported CRSs are valid.
-pub fn parse_wkt_literal(value: &str) -> Option<(Vec<u8>, &str)> {
+pub fn parse_wkt_literal(value: &str) -> Option<ParsedGeometry<'_>> {
     let value = value.trim();
     let (crs, wkt) = match value.strip_prefix('<') {
         Some(rest) => {
@@ -48,16 +69,24 @@ pub fn parse_wkt_literal(value: &str) -> Option<(Vec<u8>, &str)> {
     } else {
         wkt.parse::<Wkt<f64>>().ok()?
     };
-    if !is_well_formed(&geometry) {
+    Some(ParsedGeometry {
+        wkb: to_wkb(&geometry, crs)?,
+        crs: Cow::Borrowed(crs),
+        serialization: Serialization::Wkt,
+    })
+}
+
+/// Converts the geometry of a literal to WKB. Returns [None] if GEOS cannot process it.
+pub fn to_wkb(geometry: &Wkt<f64>, crs: &str) -> Option<Vec<u8>> {
+    if !is_well_formed(geometry) {
         return None;
     }
-
     let mut wkb = Vec::new();
-    write_geometry(&mut wkb, &geometry, &WriteOptions::default()).ok()?;
+    write_geometry(&mut wkb, geometry, &WriteOptions::default()).ok()?;
     if has_lat_lon_order(crs) {
         swap_xy(&mut wkb).ok()?;
     }
-    Some((wkb, crs))
+    Some(wkb)
 }
 
 /// Creates the lexical form of a `geo:wktLiteral`. The IRI of the default CRS is omitted.
@@ -293,8 +322,7 @@ mod tests {
     use super::*;
 
     fn round_trip(literal: &str) -> Option<String> {
-        parse_wkt_literal(literal)
-            .map(|(wkb, crs)| format_wkt_literal(&wkb, crs).unwrap())
+        parse_wkt_literal(literal).map(|g| format_wkt_literal(&g.wkb, &g.crs).unwrap())
     }
 
     #[test]
@@ -324,7 +352,8 @@ mod tests {
         let literal = format!("<{EPSG_4326}> POINT(48 16)");
         let lat_lon = parse_wkt_literal(&literal).unwrap();
         let lon_lat = parse_wkt_literal("POINT(16 48)").unwrap();
-        assert_eq!(lat_lon, (lon_lat.0, EPSG_4326));
+        assert_eq!(lat_lon.wkb, lon_lat.wkb);
+        assert_eq!(lat_lon.crs, EPSG_4326);
     }
 
     #[test]

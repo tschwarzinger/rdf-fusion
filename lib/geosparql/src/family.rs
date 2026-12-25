@@ -1,10 +1,13 @@
 //! The typed family of geometries.
 
-use crate::geometry::{format_wkt_literal, parse_wkt_literal};
-use crate::vocab::WKT_LITERAL;
+use crate::geometry::{
+    ParsedGeometry, Serialization, format_wkt_literal, parse_wkt_literal,
+};
+use crate::gml::{format_gml_literal, parse_gml_literal};
+use crate::vocab::{GML_LITERAL, WKT_LITERAL};
 use datafusion::arrow::array::{
-    Array, ArrayRef, AsArray, BinaryArray, BinaryBuilder, BooleanArray, StringArray,
-    StringBuilder, StructArray,
+    Array, ArrayRef, AsArray, BinaryArray, BinaryBuilder, BooleanArray, BooleanBuilder,
+    StringArray, StringBuilder, StructArray,
 };
 use datafusion::arrow::buffer::NullBuffer;
 use datafusion::arrow::datatypes::{DataType, Field, Fields};
@@ -18,7 +21,7 @@ use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::sync::{Arc, LazyLock};
 
-/// The typed family of `geo:wktLiteral`s.
+/// The typed family of `geo:wktLiteral`s and `geo:gmlLiteral`s.
 ///
 /// # Layout
 ///
@@ -26,6 +29,7 @@ use std::sync::{Arc, LazyLock};
 /// - `wkb`: The geometry as WKB. The coordinates are longitude and latitude for CRS84 and
 ///   EPSG:4326. Otherwise, they have the axis order of the CRS (see [`Crs`](crate::crs::Crs)).
 /// - `crs`: The IRI of the CRS.
+/// - `is_gml`: Whether the geometry is a `geo:gmlLiteral`.
 ///
 /// Like for numbers, the family represents the value of a literal and not its lexical form.
 /// Invalid literals are null, which is an expression error in SPARQL.
@@ -36,13 +40,16 @@ static FIELDS: LazyLock<Fields> = LazyLock::new(|| {
     Fields::from(vec![
         Field::new("wkb", DataType::Binary, false),
         Field::new("crs", DataType::Utf8, false),
+        Field::new("is_gml", DataType::Boolean, false),
     ])
 });
 
 static DATA_TYPE: LazyLock<DataType> = LazyLock::new(|| DataType::Struct(FIELDS.clone()));
 
 static CLAIM: LazyLock<TypeClaim> = LazyLock::new(|| {
-    TypeClaim::Literal(BTreeSet::from([NamedNode::new_unchecked(WKT_LITERAL)]))
+    TypeClaim::Literal(BTreeSet::from(
+        [WKT_LITERAL, GML_LITERAL].map(NamedNode::new_unchecked),
+    ))
 });
 
 impl TypedFamily for GeometryFamily {
@@ -61,10 +68,14 @@ impl TypedFamily for GeometryFamily {
     fn create_array_from_plain_term(
         array: &PlainTermArray,
     ) -> AResult<GeometryFamilyArray> {
-        let values = array.as_parts().value;
-        let mut builder = GeometryArrayBuilder::with_capacity(values.len());
-        for value in values {
-            builder.append_option(value.and_then(parse_wkt_literal));
+        let parts = array.as_parts();
+        let mut builder = GeometryArrayBuilder::with_capacity(parts.value.len());
+        for (value, data_type) in parts.value.iter().zip(parts.data_type) {
+            let parse: fn(&str) -> Option<ParsedGeometry<'_>> = match data_type {
+                Some(GML_LITERAL) => parse_gml_literal,
+                _ => parse_wkt_literal,
+            };
+            builder.append_option(value.and_then(parse).as_ref());
         }
         Ok(builder.finish())
     }
@@ -77,19 +88,6 @@ pub struct GeometryFamilyArray {
 }
 
 impl GeometryFamilyArray {
-    /// Creates a new [`GeometryFamilyArray`]. A geometry is null if its WKB or its CRS is null.
-    pub fn try_new(wkb: BinaryArray, crs: StringArray) -> AResult<Self> {
-        let nulls = NullBuffer::union(wkb.nulls(), crs.nulls());
-        let array = StructArray::try_new(
-            FIELDS.clone(),
-            vec![Arc::new(wkb) as ArrayRef, Arc::new(crs) as ArrayRef],
-            nulls,
-        )?;
-        Ok(Self {
-            array: Arc::new(array),
-        })
-    }
-
     /// Returns the WKB of the geometries.
     ///
     /// Null geometries may have a non-null value in the array. Use [`Array::is_null`] of
@@ -101,6 +99,14 @@ impl GeometryFamilyArray {
     /// Returns the IRIs of the CRSs. See [`Self::wkb`] for null values.
     pub fn crs(&self) -> &StringArray {
         self.array.as_struct().column(1).as_string()
+    }
+
+    /// Returns the serialization of the geometry in the given row.
+    pub fn serialization(&self, row: usize) -> Serialization {
+        match self.array.as_struct().column(2).as_boolean().value(row) {
+            true => Serialization::Gml,
+            false => Serialization::Wkt,
+        }
     }
 }
 
@@ -119,14 +125,15 @@ impl FamilyArray for GeometryFamilyArray {
         self.array
     }
 
-    /// Geometries are not ordered. Two geometries are equal if their coordinates and CRSs are
-    /// equal. Otherwise, the comparison is an error (as for unknown literals), as the geometries
+    /// Geometries are not ordered. Two geometries are equal if their coordinates, CRSs, and
+    /// serializations are equal. Otherwise, the comparison is an error (as for unknown literals), as the geometries
     /// may still represent the same set of points.
     fn comparator(&self, other: &Self) -> Option<FamilyComparator> {
         let (lhs, rhs) = (self.clone(), other.clone());
         let inner = Box::new(move |i, j| {
             (lhs.wkb().value(i) == rhs.wkb().value(j)
-                && lhs.crs().value(i) == rhs.crs().value(j))
+                && lhs.crs().value(i) == rhs.crs().value(j)
+                && lhs.serialization(i) == rhs.serialization(j))
             .then_some(Ordering::Equal)
         });
         Some(make_null_aware_comparator(
@@ -142,7 +149,14 @@ impl FamilyArray for GeometryFamilyArray {
             .map(|i| {
                 self.array
                     .is_valid(i)
-                    .then(|| format_wkt_literal(wkb.value(i), crs.value(i)))
+                    .then(|| match self.serialization(i) {
+                        Serialization::Wkt => {
+                            format_wkt_literal(wkb.value(i), crs.value(i))
+                        }
+                        Serialization::Gml => {
+                            format_gml_literal(wkb.value(i), crs.value(i))
+                        }
+                    })
                     .transpose()
             })
             .collect()
@@ -154,7 +168,12 @@ impl FamilyArray for GeometryFamilyArray {
 
     fn literal_data_types(&self) -> AResult<StringArray> {
         Ok((0..self.array.len())
-            .map(|i| self.array.is_valid(i).then_some(WKT_LITERAL))
+            .map(|i| {
+                self.array.is_valid(i).then(|| match self.serialization(i) {
+                    Serialization::Wkt => WKT_LITERAL,
+                    Serialization::Gml => GML_LITERAL,
+                })
+            })
             .collect())
     }
 
@@ -180,6 +199,7 @@ impl FamilyArray for GeometryFamilyArray {
 pub struct GeometryArrayBuilder {
     wkb: BinaryBuilder,
     crs: StringBuilder,
+    is_gml: BooleanBuilder,
     nulls: Vec<bool>,
 }
 
@@ -189,24 +209,37 @@ impl GeometryArrayBuilder {
         Self {
             wkb: BinaryBuilder::with_capacity(capacity, capacity * 32),
             crs: StringBuilder::with_capacity(capacity, capacity * 48),
+            is_gml: BooleanBuilder::with_capacity(capacity),
             nulls: Vec::with_capacity(capacity),
         }
     }
 
-    /// Appends a geometry (WKB and IRI of the CRS) or null.
-    pub fn append_option(&mut self, geometry: Option<(impl AsRef<[u8]>, &str)>) {
-        self.nulls.push(geometry.is_some());
+    /// Appends a geometry or null.
+    pub fn append_option(&mut self, geometry: Option<&ParsedGeometry<'_>>) {
         match geometry {
-            Some((wkb, crs)) => {
-                self.wkb.append_value(wkb);
-                self.crs.append_value(crs);
+            Some(geometry) => {
+                self.append(&geometry.wkb, &geometry.crs, geometry.serialization);
             }
-            None => {
-                // The fields of the struct are not nullable.
-                self.wkb.append_value([]);
-                self.crs.append_value("");
-            }
+            None => self.append_null(),
         }
+    }
+
+    /// Appends a geometry.
+    pub fn append(&mut self, wkb: &[u8], crs: &str, serialization: Serialization) {
+        self.nulls.push(true);
+        self.wkb.append_value(wkb);
+        self.crs.append_value(crs);
+        self.is_gml
+            .append_value(serialization == Serialization::Gml);
+    }
+
+    /// Appends null.
+    pub fn append_null(&mut self) {
+        self.nulls.push(false);
+        // The fields of the struct are not nullable.
+        self.wkb.append_value([]);
+        self.crs.append_value("");
+        self.is_gml.append_value(false);
     }
 
     /// Creates the array.
@@ -216,6 +249,7 @@ impl GeometryArrayBuilder {
             vec![
                 Arc::new(self.wkb.finish()) as ArrayRef,
                 Arc::new(self.crs.finish()) as ArrayRef,
+                Arc::new(self.is_gml.finish()) as ArrayRef,
             ],
             Some(NullBuffer::from(self.nulls)),
         );

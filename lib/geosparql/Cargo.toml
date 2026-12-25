@@ -21,6 +21,7 @@ datafusion.workspace = true
 geo.workspace = true
 geo-traits.workspace = true
 geos.workspace = true
+quick-xml.workspace = true
 rdf-fusion-common.workspace = true
 rdf-fusion-encoding.workspace = true
 rdf-fusion-execution.workspace = true

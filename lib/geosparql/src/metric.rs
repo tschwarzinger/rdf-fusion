@@ -457,7 +457,7 @@ mod tests {
     use crate::geometry::parse_wkt_literal;
 
     fn wkb(wkt: &str) -> Vec<u8> {
-        parse_wkt_literal(wkt).unwrap().0
+        parse_wkt_literal(wkt).unwrap().wkb
     }
 
     fn operand(wkt: &str) -> DistanceOperand {

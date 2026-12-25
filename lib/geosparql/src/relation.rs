@@ -210,7 +210,7 @@ pub fn prepare_operand(
     allow_collections: bool,
 ) -> AResult<BinaryArray> {
     let point_empty = crate::geometry::parse_wkt_literal("POINT EMPTY")
-        .map(|(wkb, _)| wkb)
+        .map(|geometry| geometry.wkb)
         .unwrap_or_default();
 
     let mut is_simple = true;

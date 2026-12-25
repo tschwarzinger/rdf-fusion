@@ -6,6 +6,7 @@ pub mod crs;
 pub mod family;
 pub mod functions;
 pub mod geometry;
+pub mod gml;
 pub mod join;
 pub mod metric;
 pub mod relation;
