@@ -74,6 +74,8 @@ const INVALID: &[&str] = &[
     "\"2020-13-01T00:00:00Z\"^^xsd:dateTime",
     "\"2021-02-29T00:00:00\"^^xsd:dateTime",
     "\"yesterday\"^^xsd:date",
+    "\"99999999999999999999-01-01\"^^xsd:date",
+    "\"99999999999999999999\"^^xsd:gYear",
 ];
 
 const BOOLEANS: &[&str] = &[

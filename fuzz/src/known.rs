@@ -80,6 +80,25 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         not_in_case: &[],
     },
     KnownIssue {
+        id: "describe-ungrouped-variable",
+        owner: Owner::Disputed,
+        description: "DESCRIBE with a variable that is not grouped. The specification only restricts \
+                      the projection of SELECT",
+        kinds: &[FailureKind::Acceptance],
+        message: r"The SELECT contains a variable that is unbound",
+        case: &[r"(?i)DESCRIBE", r"(?i)GROUP\s+BY"],
+        not_in_case: &[r"(?i)\bSELECT\b"],
+    },
+    KnownIssue {
+        id: "oxigraph-empty-arguments-with-space",
+        owner: Owner::Oxigraph,
+        description: "Oxigraph rejects white space before the empty argument list of COALESCE and CONCAT",
+        kinds: &[FailureKind::Acceptance],
+        message: r"expected ENCODE_FOR_URI",
+        case: &[r"(?i)(COALESCE|CONCAT)\s+\(\s*\)"],
+        not_in_case: &[],
+    },
+    KnownIssue {
         id: "graph-aggregate-without-graph",
         owner: Owner::RdfFusion,
         description: "GRAPH with an aggregate without GROUP BY returns a solution if no graph \
