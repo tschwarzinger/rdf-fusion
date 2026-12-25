@@ -2,6 +2,7 @@
 //! execution time.
 
 use crate::storage::switch::{SwitchTest, rdf_fusion_context, test_ntriples};
+use datafusion::prelude::{SessionConfig, SessionContext};
 use insta::assert_snapshot;
 use object_store::memory::InMemory;
 use object_store::path::Path;
@@ -72,7 +73,7 @@ async fn test_switch_selective_join_switches_probe_scan() {
         ProjectionExec: expr=[ENC_PT(author@0) as author, ENC_PT(name@1) as name]
           HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(author@0, author@0)], projection=[author@0, name@2]
             ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[<http://example.org/pub3> <http://example.org/authoredBy> ?author], blank_node_mode=Variable, file_groups={1 group: [[dataset/gspo/[WRITE_ID]_3.parquet]]}, projection=[object@3 as author], file_type=parquet
-            ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[?author <http://example.org/name> ?name], blank_node_mode=Variable, file_groups={1 group: [[dataset/gpos/[WRITE_ID]_0.parquet, dataset/gpos/[WRITE_ID]_1.parquet, dataset/gpos/[WRITE_ID]_2.parquet, dataset/gpos/[WRITE_ID]_3.parquet]]}, projection=[subject@1 as author, object@3 as name], file_type=parquet, predicate=DynamicFilter [ subject@1 >= <http://example.org/author00003> AND subject@1 <= <http://example.org/author05002> AND subject@1 IN (SET) ([<http://example.org/author00003>, <http://example.org/author01003>, <http://example.org/author05002>]) ], dynamic_rg_pruning=eligible, pruning_predicate=subject_null_count@1 != row_count@2 AND subject_max@0 >= <http://example.org/author00003> AND subject_null_count@1 != row_count@2 AND subject_min@3 <= <http://example.org/author05002> AND (subject_null_count@1 != row_count@2 AND subject_min@3 <= <http://example.org/author00003> AND <http://example.org/author00003> <= subject_max@0 OR subject_null_count@1 != row_count@2 AND subject_min@3 <= <http://example.org/author01003> AND <http://example.org/author01003> <= subject_max@0 OR subject_null_count@1 != row_count@2 AND subject_min@3 <= <http://example.org/author05002> AND <http://example.org/author05002> <= subject_max@0), required_guarantees=[subject in (<http://example.org/author00003>, <http://example.org/author01003>, <http://example.org/author05002>)], quad_table_switch=[switched to Native(GSPO) for 3 values of subject, reading 3 instead of 199 pages]
+            ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[?author <http://example.org/name> ?name], blank_node_mode=Variable, file_groups={1 group: [[dataset/gpos/[WRITE_ID]_0.parquet, dataset/gpos/[WRITE_ID]_1.parquet, dataset/gpos/[WRITE_ID]_2.parquet, dataset/gpos/[WRITE_ID]_3.parquet]]}, projection=[subject@1 as author, object@3 as name], file_type=parquet, predicate=DynamicFilter [ subject@1 >= <http://example.org/author00003> AND subject@1 <= <http://example.org/author05002> AND subject@1 IN (SET) ([<http://example.org/author00003>, <http://example.org/author01003>, <http://example.org/author05002>]) ], dynamic_rg_pruning=eligible, pruning_predicate=subject_null_count@1 != row_count@2 AND subject_max@0 >= <http://example.org/author00003> AND subject_null_count@1 != row_count@2 AND subject_min@3 <= <http://example.org/author05002> AND (subject_null_count@1 != row_count@2 AND subject_min@3 <= <http://example.org/author00003> AND <http://example.org/author00003> <= subject_max@0 OR subject_null_count@1 != row_count@2 AND subject_min@3 <= <http://example.org/author01003> AND <http://example.org/author01003> <= subject_max@0 OR subject_null_count@1 != row_count@2 AND subject_min@3 <= <http://example.org/author05002> AND <http://example.org/author05002> <= subject_max@0), required_guarantees=[subject in (<http://example.org/author00003>, <http://example.org/author01003>, <http://example.org/author05002>)], join_keys=[3 values of subject, scanning 20000 rows in 12 row groups], quad_table_switch=[switched to Native(GSPO) for 3 values of subject, reading 3 instead of 199 pages]
         ");
     });
 }
@@ -110,12 +111,11 @@ async fn test_switch_probe_scan_with_swapped_projection() {
 }
 
 #[tokio::test]
-async fn test_switch_looks_up_many_values_in_planned_table() {
+async fn test_join_keys_look_up_values_in_planned_table() {
     let env = create_switch_test().await;
-    // The planned quad table of the probe side (GPOS) already sorts by the name. Still, the
-    // planned scan cannot use the IN list of the authors' names: DataFusion's pruning ignores IN lists with
-    // more than 20 values and only prunes with the minimum and the maximum. Hence, the scan looks
-    // up the names in the planned quad table itself.
+    // The planned quad table of the probe side (GPOS) already sorts by the name. Hence, the scan
+    // looks up the names in the planned quad table. The IN list contains the names of all 153
+    // authors, but multiple authors share a name.
     let run = env
         .query(
             "SELECT ?other ?name WHERE { \
@@ -133,10 +133,15 @@ async fn test_switch_looks_up_many_values_in_planned_table() {
     scans:
       [?pub ex:authoredBy ?author] (no dynamic filter) -> none
       [?author ex:name ?name] (filter: no IN list) -> [kept: the dynamic filter has no IN list]
-      [?other ex:name ?name] (filter: object IN) -> [switched to Native(GPOS) for 153 values of object, reading 42 instead of 199 pages]
+      [?other ex:name ?name] (filter: object IN) -> [kept: no other quad table supports lookups of the IN list]
     ");
-    // The bytes include the other scans, which do not change.
-    run.assert_scanned_less_by(1);
+    assert!(
+        run.result
+            .plan
+            .contains("join_keys=[32 values of object, scanning 4200 rows"),
+        "{}",
+        run.result.plan
+    );
 }
 
 #[tokio::test]
@@ -270,7 +275,7 @@ async fn test_switch_multi_column_join_switches_probe_scan() {
     scans:
       [ex:pub3 ex:authoredBy ?author] (no dynamic filter) -> none
       [?author ex:name ?name] (filter: subject IN) -> [switched to Native(GSPO) for 3 values of subject, reading 3 instead of 199 pages]
-      [?author ex:name ?name] (filter: struct(subject, object) IN) -> [switched to Native(GPOS) for 2 values of object, reading 2 instead of 199 pages]
+      [?author ex:name ?name] (filter: struct(subject, object) IN) -> [kept: the planned scan reads only 3 pages]
     ");
     run.assert_scanned_less_by(4);
 }
@@ -306,7 +311,7 @@ async fn test_switch_multi_column_join_with_multiple_partitions() {
     scans:
       [ex:pub10 ex:authoredBy ?author] (no dynamic filter) -> none
       [?author ex:name ?name] (filter: partitioned subject IN) -> [switched to Native(GSPO) for 10 values of subject, reading 8 instead of 199 pages]
-      [?author ex:name ?name] (filter: partitioned struct(subject, object) IN) -> [switched to Native(GPOS) for 5 values of object, reading 7 instead of 199 pages]
+      [?author ex:name ?name] (filter: partitioned struct(subject, object) IN) -> [kept: the planned scan reads only 8 pages]
     ");
 }
 
@@ -401,7 +406,14 @@ async fn create_switch_test() -> SwitchTest {
 }
 
 async fn create_switch_test_with(ntriples: String, orders: &[&str]) -> SwitchTest {
-    let context = SwitchTest::session_context();
+    create_test_in(SwitchTest::session_context(), ntriples, orders).await
+}
+
+async fn create_test_in(
+    context: SessionContext,
+    ntriples: String,
+    orders: &[&str],
+) -> SwitchTest {
     let store = Arc::new(InMemory::new());
     context
         .runtime_env()
@@ -443,10 +455,10 @@ async fn create_switch_test_with(ntriples: String, orders: &[&str]) -> SwitchTes
 }
 
 #[tokio::test]
-async fn test_switch_single_table_prunes_medium_in_list_without_switching() {
-    // 30 distinct names at the two ends of the 1,000 names in `test_ntriples()` (between
-    // DataFusion's default `max_in_list_size` of 20 and RDF Fusion's default of 150). Spanning
-    // both ends prevents min/max range pruning from skipping the middle row groups.
+async fn test_join_keys_prune_pages_of_planned_scan() {
+    // 30 distinct names at the two ends of the 1,000 names in `test_ntriples()`. DataFusion only
+    // prunes pages with up to 20 keys. Spanning both ends prevents pruning the pages in between
+    // with the minimum and the maximum.
     let mut ntriples = test_ntriples();
     for name in (0..15).chain(985..1000) {
         ntriples.push_str(&format!(
@@ -455,63 +467,127 @@ async fn test_switch_single_table_prunes_medium_in_list_without_switching() {
     }
     let sparql = "SELECT ?author ?name WHERE { ex:group30 ex:hasName ?name . ?author ex:name ?name }";
 
-    // On a single-table store (`QuadTableSwitch` is not attached), raising `max_in_list_size` to
-    // 150 lets DataFusion's Parquet pruning use the 30-value IN list directly on open.
-    let single_table = create_switch_test_with(ntriples.clone(), &["NATIVE(GPOS)"]).await;
-    let pruned = single_table
-        .query(sparql)
-        .option("datafusion.execution.parquet.max_in_list_size", "150")
-        .run()
-        .await;
-    let unpruned = single_table
-        .query(sparql)
-        .option("datafusion.execution.parquet.max_in_list_size", "20")
-        .run()
-        .await;
-    assert_eq!(pruned.result.solutions.len(), 600);
-    assert_eq!(pruned.result.solutions, unpruned.result.solutions);
-    assert!(
-        pruned.result.bytes_scanned * 3 < unpruned.result.bytes_scanned,
-        "expected pruning on open with 30 keys: pruned={} bytes, unpruned={} bytes",
-        pruned.result.bytes_scanned,
-        unpruned.result.bytes_scanned
-    );
-
-    // On a multi-table store, `QuadTableSwitch` reads `max_in_list_size` so it skips the needless
-    // second planning step at 150, while still switching when the user lowers it to 20.
-    let multi_table = create_switch_test_with(
-        ntriples,
+    // Without and with other quad tables to switch to. The planned quad table already sorts by the
+    // name. Hence, no other scan is planned.
+    for orders in [
+        &["NATIVE(GPOS)"][..],
         &["NATIVE(GPOS)", "NATIVE(GSPO)", "NATIVE(GOSP)"],
-    )
-    .await;
-    let kept = multi_table
-        .query(sparql)
-        .option("datafusion.execution.parquet.max_in_list_size", "150")
-        .compare_with_baseline()
-        .run()
-        .await;
-    assert_eq!(kept.result.solutions, pruned.result.solutions);
-    assert_eq!(kept.result.switch_bytes_scanned_planning, 0);
-    assert!(
-        kept.result
-            .plan
-            .contains("no quad table supports lookups of the IN list"),
-        "{}",
-        kept.result.plan
-    );
+    ] {
+        let env = create_switch_test_with(ntriples.clone(), orders).await;
+        for max_in_list_size in ["20", "150"] {
+            let run = env
+                .query(sparql)
+                .option(
+                    "datafusion.execution.parquet.max_in_list_size",
+                    max_in_list_size,
+                )
+                .run()
+                .await;
+            assert_eq!(run.result.solutions.len(), 600);
+            assert_eq!(run.result.switch_bytes_scanned_planning, 0);
+            // The 600 authors with these names, and the other rows of the pages at the edges.
+            assert!(
+                run.result.rows_decoded <= 1_000,
+                "{orders:?}: decoded {} rows",
+                run.result.rows_decoded
+            );
+        }
 
-    let lowered = multi_table
-        .query(sparql)
-        .option("datafusion.execution.parquet.max_in_list_size", "20")
+        // Without the keys, almost all authors are scanned.
+        let without_keys = env
+            .query(sparql)
+            .option(
+                "datafusion.optimizer.hash_join_inlist_pushdown_max_distinct_values",
+                "0",
+            )
+            .run()
+            .await;
+        assert_eq!(without_keys.result.solutions.len(), 600);
+        assert!(without_keys.result.rows_decoded > 19_000);
+    }
+}
+
+#[tokio::test]
+async fn test_join_keys_check_bloom_filters_only_for_few_keys() {
+    // 70,000 authors in a single row group. The odd authors do not have a name. The names are not
+    // ordered like the authors, so the statistics of GPOS cannot prune the authors.
+    let mut ntriples = String::new();
+    for i in 0..70_000 {
+        let author = i * 2;
+        let name = (i * 7919) % 70_000;
+        ntriples.push_str(&format!(
+            "<http://example.org/author{author:06}> <http://example.org/name> \"Name {name:05}\" .\n"
+        ));
+    }
+    for num_authors in [2, 20] {
+        for i in 0..num_authors {
+            let author = 60_001 + i * 1_000;
+            ntriples.push_str(&format!(
+                "<http://example.org/pub{num_authors}> <http://example.org/authoredBy> <http://example.org/author{author:06}> .\n"
+            ));
+        }
+    }
+    let context = SessionContext::new_with_config(
+        SessionConfig::new()
+            .with_target_partitions(1)
+            .set_bool("datafusion.execution.parquet.bloom_filter_on_write", true),
+    );
+    let env = create_test_in(context, ntriples, &["NATIVE(GPOS)"]).await;
+
+    let run = async |publication: &str, bloom_filter_on_read: &'static str| {
+        let run = env
+            .query(&format!(
+                "SELECT ?author ?name WHERE {{ \
+                 ex:{publication} ex:authoredBy ?author . ?author ex:name ?name }}"
+            ))
+            .option(
+                "datafusion.execution.parquet.bloom_filter_on_read",
+                bloom_filter_on_read,
+            )
+            .run()
+            .await;
+        assert_eq!(run.result.solutions.len(), 0);
+        run.result
+    };
+
+    // Checking two keys saves scanning the row group.
+    let few_keys = run("pub2", "true").await;
+    assert!(few_keys.rows_decoded < 100, "{}", few_keys.plan);
+    let few_keys_disabled = run("pub2", "false").await;
+    assert!(few_keys_disabled.rows_decoded >= 70_000);
+
+    // With more keys, it is likely that the row group contains one of them. Hence, the Bloom
+    // filters are not even read.
+    let many_keys = run("pub20", "true").await;
+    let many_keys_disabled = run("pub20", "false").await;
+    assert_eq!(many_keys.bytes_scanned, many_keys_disabled.bytes_scanned);
+}
+
+#[tokio::test]
+async fn test_switch_is_not_considered_for_small_scans() {
+    // Only 20 pages of names.
+    let ntriples = test_ntriples()
+        .lines()
+        .filter(|line| !line.contains("/name>") || line.contains("/author0"))
+        .take(2_000)
+        .chain(
+            ["<http://example.org/pub1> <http://example.org/authoredBy> \
+             <http://example.org/author00500> ."],
+        )
+        .map(|line| format!("{line}\n"))
+        .collect::<String>();
+    let env = create_switch_test_with(ntriples, &["NATIVE(GPOS)", "NATIVE(GSPO)"]).await;
+    let run = env
+        .query("SELECT ?author ?name WHERE { ex:pub1 ex:authoredBy ?author . ?author ex:name ?name }")
         .run()
         .await;
-    assert_eq!(lowered.result.solutions, pruned.result.solutions);
-    assert!(
-        lowered
-            .result
-            .plan_default
-            .contains("quad_table_switch=[Native(GPOS)]"),
-        "{}",
-        lowered.result.plan_default
-    );
+    assert_eq!(run.result.switch_bytes_scanned_planning, 0);
+    assert_snapshot!(run.transcript(), @"
+    solutions: 1
+    joins:
+      HashJoinExec (CollectLeft, on=[author])
+    scans:
+      [ex:pub1 ex:authoredBy ?author] (no dynamic filter) -> none
+      [?author ex:name ?name] (filter: subject IN) -> [kept: the planned scan reads only 20 pages]
+    ");
 }

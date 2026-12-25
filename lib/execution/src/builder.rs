@@ -318,7 +318,10 @@ pub const DEFAULT_MAX_ROW_GROUP_SIZE: usize = 256 * 1024;
 ///
 /// DataFusion's default (`20`) is small for selective join lookups whose dynamic `IN` lists often
 /// contain dozens of keys. Raising it lets the Parquet reader prune row groups and pages directly
-/// on open without falling back to range-only pruning or a second planning step.
+/// on open without falling back to range-only pruning.
+///
+/// This only affects Parquet tables that are not quad tables. The scans of quad tables prune with
+/// the keys of a join themselves (see `KeyedScan` in `rdf-fusion-storage-parquet`).
 pub const DEFAULT_MAX_IN_LIST_SIZE: usize = 150;
 
 /// Applies RDF Fusion's defaults for reading and writing Parquet files to the `session_config`.

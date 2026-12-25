@@ -1,3 +1,4 @@
+use crate::join_keys::{KeyedScan, has_dynamic_filter};
 use crate::switch::{QuadTableSwitch, SwitchDecision};
 use datafusion::arrow::datatypes::SchemaRef;
 use datafusion::common::tree_node::TreeNodeRecursion;
@@ -37,6 +38,8 @@ use rdf_fusion_logical::quad_pattern::QuadPattern;
 use std::any::Any;
 use std::fmt::{Debug, Formatter};
 use std::sync::Arc;
+use tokio::sync::OnceCell;
+use tracing::debug;
 
 /// The bytes read while planning the scan.
 pub(crate) const BYTES_SCANNED_PLANNING: &str = "bytes_scanned_planning";
@@ -83,6 +86,9 @@ impl Pushdown {
 /// In addition to the metrics of the inner scan, this reports the metrics recorded while planning
 /// the scan (e.g., `bytes_scanned_planning` for eager pruning).
 ///
+/// If the dynamic filter of a hash join restricts a column to a few values, the scan uses them for
+/// pruning before it starts (see `KeyedScan`).
+///
 /// If the storage has multiple quad tables, the scan may switch to another quad table at execution
 /// time, once the dynamic filter of a hash join restricts a column to a few values (see
 /// `QuadTableSwitch`). Then, the execution metrics of the alternative scan are reported instead
@@ -96,6 +102,9 @@ pub struct ParquetQuadScanExec {
     planning_metrics: ExecutionPlanMetricsSet,
     quad_table_switch: Option<QuadTableSwitch>,
     pushdowns: Vec<Pushdown>,
+    /// The scan that is executed instead of `inner` if a dynamic filter contains join keys. It is
+    /// created on the first poll of any partition and shared by all partitions.
+    keyed_scan: Arc<OnceCell<Option<KeyedScan>>>,
 }
 
 impl ParquetQuadScanExec {
@@ -111,6 +120,7 @@ impl ParquetQuadScanExec {
             planning_metrics,
             quad_table_switch,
             pushdowns: Vec::new(),
+            keyed_scan: Arc::new(OnceCell::new()),
         })
     }
 
@@ -186,6 +196,24 @@ impl ParquetQuadScanExec {
         self.quad_table_switch.as_ref()?.current_decision()
     }
 
+    /// Returns the scan that uses the join keys of the dynamic filters, if there are any.
+    async fn keyed_scan(&self, context: &TaskContext) -> Option<&KeyedScan> {
+        self.keyed_scan
+            .get_or_init(|| {
+                Box::pin(async {
+                    KeyedScan::try_new(&self.inner, context)
+                        .await
+                        .unwrap_or_else(|error| {
+                            // The inner scan is still correct.
+                            debug!("Using the join keys of the scan failed: {error}");
+                            None
+                        })
+                })
+            })
+            .await
+            .as_ref()
+    }
+
     /// Limits the number of partitions, such that each partition is estimated to scan at least
     /// `repartition_file_min_size` bytes.
     ///
@@ -253,6 +281,7 @@ impl ParquetQuadScanExec {
                 .as_ref()
                 .map(QuadTableSwitch::reset),
             pushdowns: self.pushdowns.clone(),
+            keyed_scan: Arc::new(OnceCell::new()),
         }))
     }
 }
@@ -441,36 +470,38 @@ impl ExecutionPlan for ParquetQuadScanExec {
         partition: usize,
         context: Arc<TaskContext>,
     ) -> DFResult<SendableRecordBatchStream> {
-        let switching_enabled = context
-            .session_config()
-            .rdf_fusion_options_or_default()
-            .execution
-            .quad_table_switching;
-        let Some(switch) = self.quad_table_switch.clone().filter(|_| switching_enabled)
-        else {
-            return self.inner.execute(partition, context);
-        };
-
         // The dynamic filters are only populated once the build side of the join is complete.
-        // Hence, the decision is made on the first poll of any partition, which a hash join only
-        // does after completing its filter.
+        // Hence, they are used on the first poll of any partition, which a hash join only does
+        // after completing its filter.
+        if !has_dynamic_filter(&self.inner) {
+            return self.inner.execute(partition, context);
+        }
+
         let planned = self.clone();
         let stream = futures::stream::once(async move {
-            let decision = switch.decision(&planned, &context).await;
-            match decision.as_ref() {
-                SwitchDecision::Switched(switched) => {
+            let keyed = planned.keyed_scan(&context).await;
+            let switching_enabled = context
+                .session_config()
+                .rdf_fusion_options_or_default()
+                .execution
+                .quad_table_switching;
+            if switching_enabled && let Some(switch) = &planned.quad_table_switch {
+                let decision = switch.decision(&planned, keyed, &context).await;
+                if let SwitchDecision::Switched(switched) = decision.as_ref() {
                     let plan = switched.scan();
-                    if partition
-                        < plan.properties().output_partitioning().partition_count()
-                    {
+                    let num_partitions =
+                        plan.properties().output_partitioning().partition_count();
+                    return if partition < num_partitions {
                         plan.execute(partition, context)
                     } else {
                         Ok(Box::pin(EmptyRecordBatchStream::new(planned.schema()))
                             as SendableRecordBatchStream)
-                    }
+                    };
                 }
-                _ => planned.inner.execute(partition, context),
             }
+            keyed
+                .map_or(&planned.inner, |keyed| &keyed.scan)
+                .execute(partition, context)
         })
         .try_flatten();
         Ok(Box::pin(RecordBatchStreamAdapter::new(
@@ -712,6 +743,12 @@ impl DisplayAs for ParquetQuadScanExec {
         write!(f, ", ")?;
 
         self.inner.data_source().fmt_as(t, f)?;
+
+        if t == DisplayFormatType::Verbose
+            && let Some(Some(keyed)) = self.keyed_scan.get()
+        {
+            write!(f, ", join_keys={keyed}")?;
+        }
 
         // By default, only a switch is shown. The verbose format also explains why a scan kept
         // the planned quad table.

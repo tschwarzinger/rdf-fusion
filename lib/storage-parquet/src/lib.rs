@@ -11,6 +11,7 @@
 mod bytes_estimator;
 mod counting_store;
 pub mod dataset;
+mod join_keys;
 mod loader;
 mod page_selection;
 mod parquet_sink;

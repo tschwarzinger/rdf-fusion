@@ -42,6 +42,7 @@
 //! a binary search, an unconstrained leading sort column that has the same value (or is null) in
 //! every row of the file is treated as if it was constrained to that value.
 
+use crate::page_selection::selected_ranges;
 use datafusion::arrow::array::{ArrayRef, AsArray};
 use datafusion::arrow::compute::{CastOptions, cast_with_options};
 use datafusion::arrow::datatypes::{
@@ -256,6 +257,69 @@ impl SimpleFilter {
                     Some((c.column.clone(), values.iter().cloned().collect()))
                 }
                 Constraint::IsNull | Constraint::Range { .. } => None,
+            })
+            .collect()
+    }
+
+    /// Restricts the `access_plan` to the row groups and pages of a file that may contain matching
+    /// rows, according to the bounds of each constrained column.
+    ///
+    /// Unlike [`SortedRowSelection`], this does not require that the file is sorted. Only the
+    /// pages that the `access_plan` selects are checked. As the values of an `IN` list are sorted,
+    /// the costs hardly depend on their number.
+    pub(crate) fn prune_pages(
+        &self,
+        meta: &ParquetMetaData,
+        schema: &Schema,
+        access_plan: &mut ParquetAccessPlan,
+    ) {
+        let constraints = self.resolve(meta, schema);
+        for rg in access_plan.row_group_indexes() {
+            let row_group = meta.row_group(rg);
+            let num_rows = usize::try_from(row_group.num_rows()).unwrap_or(0);
+            if !constraints.iter().all(|c| {
+                ColumnBounds::of_chunk(row_group, c.parquet_idx, c.kind)
+                    .may_contain(&c.target)
+            }) {
+                access_plan.skip(rg);
+                continue;
+            }
+            let Some(pages) = PageLookup::try_new(meta, rg) else {
+                continue;
+            };
+            #[expect(clippy::single_range_in_vec_init)]
+            let mut ranges = match &access_plan.inner()[rg] {
+                RowGroupAccess::Selection(selection) => selected_ranges(selection),
+                RowGroupAccess::Scan | RowGroupAccess::Skip => vec![0..num_rows],
+            };
+            for c in &constraints {
+                if let Some(matching) = pages.matching_rows(c, &ranges, num_rows) {
+                    ranges = intersect(&ranges, &matching);
+                }
+            }
+            restrict_row_group(access_plan, rg, num_rows, ranges);
+        }
+    }
+
+    /// Resolves the constraints against the Parquet schema of a file. Constraints on columns whose
+    /// statistics cannot be compared are omitted.
+    fn resolve<'a>(
+        &'a self,
+        meta: &ParquetMetaData,
+        schema: &Schema,
+    ) -> Vec<ResolvedConstraint<'a>> {
+        let parquet_schema = meta.file_metadata().schema_descr();
+        self.constraints
+            .iter()
+            .filter_map(|c| {
+                let (parquet_idx, _) = parquet_column(parquet_schema, schema, &c.column)?;
+                let kind = ValueKind::try_new(meta, parquet_idx)?;
+                Some(ResolvedConstraint {
+                    parquet_idx,
+                    kind,
+                    target: c.constraint.resolve(kind)?,
+                    provable: c.complete.then_some(c.column.as_str()),
+                })
             })
             .collect()
     }
@@ -1069,26 +1133,10 @@ impl<'a> SortedRowSelection<'a> {
     /// conjuncts are resolved against the Parquet schema of the file. Conjuncts on columns whose
     /// statistics cannot be compared are ignored, and [`Self::is_complete`] returns false.
     pub fn filter(&mut self, simple: &'a SimpleFilter, schema: &Schema) -> &mut Self {
-        let parquet_schema = self.meta.file_metadata().schema_descr();
-        let mut resolved_all = true;
-        for c in &simple.constraints {
-            let resolved = parquet_column(parquet_schema, schema, &c.column).and_then(
-                |(parquet_idx, _)| {
-                    let kind = ValueKind::try_new(self.meta, parquet_idx)?;
-                    Some(ResolvedConstraint {
-                        parquet_idx,
-                        kind,
-                        target: c.constraint.resolve(kind)?,
-                        provable: c.complete.then_some(c.column.as_str()),
-                    })
-                },
-            );
-            match resolved {
-                Some(resolved) => self.constraints.push(resolved),
-                None => resolved_all = false,
-            }
-        }
-        self.is_complete &= resolved_all && !simple.has_residual;
+        let resolved = simple.resolve(self.meta, schema);
+        self.is_complete &=
+            resolved.len() == simple.constraints.len() && !simple.has_residual;
+        self.constraints.extend(resolved);
         self.key = search_key(self.meta, &self.sort_columns, &self.constraints);
         self.exact = false;
         self.prune_row_groups();
@@ -1206,10 +1254,7 @@ impl<'a> SortedRowSelection<'a> {
 
     /// Returns the page index of a row group.
     fn pages(&self, rg: usize) -> Option<PageLookup<'a>> {
-        Some(PageLookup {
-            column_index: self.meta.column_index()?.get(rg)?,
-            offset_index: self.meta.offset_index()?.get(rg)?,
-        })
+        PageLookup::try_new(self.meta, rg)
     }
 
     /// Restricts the selected row groups, except the fully matched ones, to the rows that may
@@ -1791,6 +1836,14 @@ struct PageLookup<'a> {
 }
 
 impl<'a> PageLookup<'a> {
+    /// Returns the page index of a row group, or [`None`] if it is not loaded.
+    fn try_new(meta: &'a ParquetMetaData, rg: usize) -> Option<Self> {
+        Some(Self {
+            column_index: meta.column_index()?.get(rg)?,
+            offset_index: meta.offset_index()?.get(rg)?,
+        })
+    }
+
     /// Returns true if the column has both a column index and a non-empty offset index.
     fn has_page_index(&self, parquet_idx: usize) -> bool {
         let Some(index) = self.column_index.get(parquet_idx) else {
