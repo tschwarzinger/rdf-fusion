@@ -73,6 +73,7 @@
         :filter_function_across_patterns
         :unused_aggregate_in_optional
         :round_negative_numbers
+        :count_random_sample
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -529,3 +530,10 @@
          [ qt:query  <round_negative_numbers.rq> ;
            qt:data   <round_negative_numbers.ttl> ] ;
     mf:result  <round_negative_numbers.srx> .
+
+:count_random_sample rdf:type mf:QueryEvaluationTest ;
+    mf:name "COUNT of a random sample" ;
+    mf:action
+         [ qt:query  <count_random_sample.rq> ;
+           qt:data   <count_random_sample.ttl> ] ;
+    mf:result  <count_random_sample.srx> .

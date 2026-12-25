@@ -1,5 +1,6 @@
 mod fast_join_selection;
 mod remove_output_requirements;
+mod remove_sorts_without_columns;
 mod schema_preserving_optimize_projections;
 mod single_pass_projection_pushdown;
 mod skippable_aggregate_statistics;
@@ -12,6 +13,7 @@ mod skippable_pushdown_sort;
 
 pub use fast_join_selection::FastJoinSelection;
 pub use remove_output_requirements::RemoveOutputRequirements;
+pub use remove_sorts_without_columns::RemoveSortsWithoutColumns;
 pub use schema_preserving_optimize_projections::SchemaPreservingOptimizeProjections;
 pub use single_pass_projection_pushdown::SinglePassProjectionPushdown;
 pub use skippable_aggregate_statistics::SkippableAggregateStatistics;
@@ -150,7 +152,7 @@ fn create_default_datafusion_optimizers() -> Vec<OptimizerRuleRef> {
 /// Creates a list of physical optimizer rules based on the given `optimization_level`.
 ///
 /// All lists are subsets of DataFusion's default list ([`PhysicalOptimizer::new`]) in the same
-/// order.
+/// order. In addition, all lists start with [`RemoveSortsWithoutColumns`].
 ///
 /// - [`OptimizationLevel::None`] only runs the rules that are necessary for executing a query and
 ///   the sanity check.
@@ -166,6 +168,7 @@ pub fn create_pyhsical_optimizer_rules(
         OptimizationLevel::Default => create_default_physical_optimizers(),
         OptimizationLevel::Full => {
             let mut rules = PhysicalOptimizer::new().rules;
+            rules.insert(0, Arc::new(RemoveSortsWithoutColumns::new()));
             // These replacements avoid bugs of DataFusion's rules.
             let replacements: [PhysicalOptimizerRuleRef; 3] = [
                 Arc::new(SkippableFilterPushdown::new_post_optimization()),
@@ -202,6 +205,7 @@ pub fn create_pyhsical_optimizer_rules(
 ///   distribution requirements of their operators (see [`create_default_physical_optimizers`]).
 fn create_essential_physical_optimizers() -> Vec<PhysicalOptimizerRuleRef> {
     vec![
+        Arc::new(RemoveSortsWithoutColumns::new()),
         Arc::new(OutputRequirements::new_add_mode()),
         Arc::new(FastJoinSelection::new()),
         Arc::new(SkippableEnsureRequirements::new()),
@@ -238,6 +242,7 @@ fn create_essential_physical_optimizers() -> Vec<PhysicalOptimizerRuleRef> {
 /// projections.
 fn create_default_physical_optimizers() -> Vec<PhysicalOptimizerRuleRef> {
     vec![
+        Arc::new(RemoveSortsWithoutColumns::new()),
         Arc::new(OutputRequirements::new_add_mode()),
         Arc::new(SkippableAggregateStatistics::new()),
         Arc::new(FastJoinSelection::new()),
