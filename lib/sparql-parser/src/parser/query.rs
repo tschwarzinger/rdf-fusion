@@ -319,6 +319,9 @@ impl<'a> SparqlParser<'a> {
             while !self.at_clause_boundary() {
                 conditions.push(self.parse_group_condition()?);
             }
+            if conditions.is_empty() {
+                return self.expected("a condition after `GROUP BY`");
+            }
             conditions
         } else {
             Vec::new()
@@ -328,6 +331,9 @@ impl<'a> SparqlParser<'a> {
             let mut conditions = Vec::new();
             while !self.at_clause_boundary() {
                 conditions.push(self.parse_expr()?);
+            }
+            if conditions.is_empty() {
+                return self.expected("a condition after `HAVING`");
             }
             conditions
         } else {
@@ -339,6 +345,9 @@ impl<'a> SparqlParser<'a> {
             let mut conditions = Vec::new();
             while !self.at_clause_boundary() {
                 conditions.push(self.parse_order_condition()?);
+            }
+            if conditions.is_empty() {
+                return self.expected("a condition after `ORDER BY`");
             }
             conditions
         } else {
@@ -590,6 +599,21 @@ mod tests {
                 .parse_query()
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn error_solution_modifier_without_conditions() {
+        for modifier in ["GROUP BY", "HAVING", "ORDER BY", "GROUP BY ORDER BY ?s"] {
+            let query = format!("SELECT ?s WHERE {{ ?s ?p ?o }} {modifier}");
+            let error = SparqlParser::new(&query, default_registry())
+                .parse_query()
+                .map(drop)
+                .unwrap_err();
+            assert!(
+                error.to_string().contains("expected a condition"),
+                "unexpected error: {error}"
+            );
+        }
     }
 
     #[test]
