@@ -280,7 +280,7 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         description: "Oxigraph does not use the longest match for tokens (e.g., it accepts GROUPBY, \
                       PREFIX:<p:>, GRAPH:{}, ?x<?a&&?b>?y, and - 1 as a literal)",
         kinds: &[FailureKind::Acceptance],
-        message: r"^valid\n.*found `(<[^>]*>|[A-Za-z0-9]{8,}|[A-Za-z]+:|-|\{|end of input)`",
+        message: r"^valid\n.*found `(<[^>]*>|[A-Za-z0-9]{6,}|[A-Za-z]+:|-|\{|end of input)`",
         case: &[],
         not_in_case: &[],
     },
@@ -294,12 +294,12 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         not_in_case: &[],
     },
     KnownIssue {
-        id: "oxigraph-aggregate-in-group-by",
+        id: "oxigraph-aggregate-in-expression",
         owner: Owner::Oxigraph,
-        description: "Oxigraph accepts aggregates in GROUP BY",
+        description: "Oxigraph accepts aggregates in FILTER, BIND, and GROUP BY",
         kinds: &[FailureKind::Acceptance],
         message: r"^valid\n.*Aggregates are not allowed in scalar expressions",
-        case: &[r"(?i)GROUP\s*BY.*(COUNT|SUM|AVG|MIN|MAX|SAMPLE|GROUP_CONCAT)"],
+        case: &[r"(?i)(COUNT|SUM|AVG|MIN|MAX|SAMPLE|GROUP_CONCAT)\s*\("],
         not_in_case: &[],
     },
     KnownIssue {
@@ -351,6 +351,16 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         kinds: &[FailureKind::Acceptance],
         message: r"^invalid\n",
         case: &[r#"["']@([A-Za-z]\b|[A-Za-z0-9-]*[A-Za-z0-9]{9,})"#],
+        not_in_case: &[],
+    },
+    KnownIssue {
+        id: "oxigraph-path-alternative-duplicates-in-update",
+        owner: Owner::Oxigraph,
+        description: "See oxigraph-path-alternative-duplicates. The template has a blank node, so every \
+                      solution creates a quad",
+        kinds: &[FailureKind::WrongResult],
+        message: r"^update\nexpected \d+ quads, but got \d+",
+        case: &[r"[^|]\|[^|]", r"_:|\["],
         not_in_case: &[],
     },
     KnownIssue {
