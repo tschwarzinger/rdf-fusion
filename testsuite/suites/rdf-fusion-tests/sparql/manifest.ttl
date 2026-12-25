@@ -84,6 +84,7 @@
         :min_max_with_nan
         :exists_with_optional_without_match
         :components_of_date_and_time
+        :datatype_of_error
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -617,3 +618,10 @@
          [ qt:query  <components_of_date_and_time.rq> ;
            qt:data   <components_of_date_and_time.ttl> ] ;
     mf:result  <components_of_date_and_time.srx> .
+
+:datatype_of_error rdf:type mf:QueryEvaluationTest ;
+    mf:name "DATATYPE of an expression that raises an error" ;
+    mf:action
+         [ qt:query  <datatype_of_error.rq> ;
+           qt:data   <datatype_of_error.ttl> ] ;
+    mf:result  <datatype_of_error.srx> .

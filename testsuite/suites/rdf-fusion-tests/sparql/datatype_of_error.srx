@@ -1,0 +1,24 @@
+<?xml version="1.0"?>
+<sparql xmlns="http://www.w3.org/2005/sparql-results#">
+  <head>
+    <variable name="o"/>
+    <variable name="a"/>
+    <variable name="b"/>
+    <variable name="c"/>
+  </head>
+  <results>
+    <result>
+      <binding name="o">
+        <uri>http://example.org/o</uri>
+      </binding>
+    </result>
+    <result>
+      <binding name="o">
+        <literal>a</literal>
+      </binding>
+      <binding name="b">
+        <uri>http://www.w3.org/2001/XMLSchema#string</uri>
+      </binding>
+    </result>
+  </results>
+</sparql>

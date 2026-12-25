@@ -1,0 +1,10 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+Projection: o, a, b, c
+  Extend: variable=?c, expression=DATATYPE(LANG(Struct({term_type:,value:,data_type:,language_tag:})))
+    Extend: variable=?b, expression=DATATYPE(LANG(o))
+      Extend: variable=?a, expression=DATATYPE(STR(s))
+        QuadPattern: triple_pattern=[?s <http://example.org/p> ?o]

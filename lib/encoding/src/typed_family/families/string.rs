@@ -557,16 +557,17 @@ impl FamilyArray for StringFamilyArray {
     }
 
     fn literal_data_types(&self) -> AResult<StringArray> {
+        let values = self.value_array();
         let languages = self.language_array();
-        Ok(StringArray::from_iter_values((0..languages.len()).map(
-            |i| {
+        Ok(StringArray::from_iter((0..languages.len()).map(|i| {
+            values.is_valid(i).then(|| {
                 if languages.is_valid(i) {
                     rdf::LANG_STRING.as_str()
                 } else {
                     xsd::STRING.as_str()
                 }
-            },
-        )))
+            })
+        })))
     }
 
     fn cast_to_plain_term_array(&self) -> AResult<PlainTermArray> {

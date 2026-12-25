@@ -1,0 +1,1 @@
+PREFIX : <http://example.org/> SELECT ?o (DATATYPE(STR(?s)) AS ?a) (DATATYPE(LANG(?o)) AS ?b) (DATATYPE(LANG(?unbound)) AS ?c) { ?s :p ?o }

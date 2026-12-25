@@ -188,10 +188,9 @@ impl FamilyArray for BooleanFamilyArray {
     }
 
     fn literal_data_types(&self) -> Result<StringArray, ArrowError> {
-        Ok(StringArray::new_repeated(
-            xsd::BOOLEAN.as_str(),
-            self.array.len(),
-        ))
+        Ok(StringArray::from_iter((0..self.array.len()).map(|i| {
+            self.array.is_valid(i).then_some(xsd::BOOLEAN.as_str())
+        })))
     }
 
     fn cast_to_plain_term_array(&self) -> AResult<PlainTermArray> {

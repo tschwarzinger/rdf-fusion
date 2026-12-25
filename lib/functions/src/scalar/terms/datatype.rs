@@ -1,6 +1,8 @@
 use crate::scalar::args::ScalarSparqlFunctionArgs;
 use crate::scalar::error::SparqlUDFCreationError;
 use crate::scalar::signature::SparqlUDFTypeSignatureBuilder;
+use datafusion::arrow::array::{Array, StringArray};
+use datafusion::arrow::buffer::NullBuffer;
 use datafusion::arrow::datatypes::DataType;
 use datafusion::common::exec_err;
 use datafusion::logical_expr::{
@@ -103,7 +105,16 @@ impl ScalarUDFImpl for DatatypeSparqlUDF {
             Some(DowncastEncodingArgs::PlainTerm(pt_args)) => {
                 let array = pt_args.get(0);
                 let parts = array.as_parts();
-                let new_values = parts.data_type.clone();
+                // The data type can have a value even if the term is null.
+                let nulls = NullBuffer::union(
+                    parts.data_type.nulls(),
+                    parts.struct_array.nulls(),
+                );
+                let new_values = StringArray::try_new(
+                    parts.data_type.offsets().clone(),
+                    parts.data_type.values().clone(),
+                    nulls,
+                )?;
                 self.encodings
                     .plain_term()
                     .create_named_nodes_array(new_values)

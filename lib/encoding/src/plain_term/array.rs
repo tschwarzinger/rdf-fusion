@@ -99,6 +99,8 @@ impl PlainTermArray {
         nulls: Option<NullBuffer>,
     ) -> AResult<Self> {
         let len = values.len();
+        // There are no literals without a value.
+        let nulls = NullBuffer::union(nulls.as_ref(), values.nulls());
         Self::try_new(
             Int8Array::from_value(i8::from(PlainTermType::Literal), len),
             values,
