@@ -226,6 +226,45 @@ alternately. The numbers are sums of the medians over all queries.
   `String(POS)`), as it prefers scans over lookups. This may matter for remote object stores, whose
   latency is not part of the model.
 
+### Real data: Wikidata and DBLP
+
+Measured with the `workload` command of the same tool: Delta storage, 3 repetitions, 4 cores, 6 GiB
+memory limit.
+
+- **Wikidata**: the first 3, 12, and 35.5 million direct (`wdt:`) triples of the truthy dump. A
+  prefix of the dump over-represents old entities, so the selectivities differ from full Wikidata.
+- **WDBench**: the 681 "multiple BGPs", which stem from the Wikidata query log, with `LIMIT 100000`
+  as in the benchmark, and the 106 connected ones with at least 3 patterns as `COUNT(*)` without
+  limit.
+- **DBLP**: 10 million triples (publications of 1/12 of the venues and their authors, dump of 2022)
+  with 160 queries from DBLP-QuAD (24 of them are rejected by the parser) and 12 analytical queries
+  written for this evaluation.
+
+Sums of the medians in ms, without queries that fail in at least one variant. *No lists* sets
+`hash_join_inlist_pushdown_max_distinct_values` to 0:
+
+| Workload | Queries | Off | On | No lists, off | No lists, on |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| WDBench with limit, 12M | 677 | 10,975 | 10,565 | 10,561 | 10,387 |
+| WDBench `COUNT`, 3M | 106 | 564 | 542 | 475 | 476 |
+| WDBench `COUNT`, 12M | 106 | 1786 | 1338 | 1577 | 1308 |
+| WDBench `COUNT`, 35.5M | 105 | 4453 | 3133 | 4252 | 2960 |
+| DBLP, 10M | 148 | 1022 | 1003 | 1072 | 1058 |
+
+- **The gain comes from a few queries.** At 35.5M, the six queries that profit most save 1325 ms and
+  the other 99 together lose 6 ms. One query (pairs of people with the same school, 1254 to 221 ms)
+  accounts for 1033 ms. The others that profit are also mostly many-to-many joins, for which the
+  heuristic creates millions of intermediate rows (e.g., 83 to 22 ms).
+- **The gain grows with the data.** There is none at 3M (without lists), 17% at 12M, and 30% at 35.5M.
+  In contrast to the synthetic benchmarks, it does not depend on the cost of pushed lists.
+- **There are regressions.** At 35.5M, 12 queries are more than 20% faster and 7 are more than 25%
+  slower. The worst one (36 to 115 ms) only occurs with lists. The others lose 1 to 11 ms.
+- **Lookups and small analytical queries** (DBLP) are neutral. One of the 12 analytical queries has
+  another join order (33 to 21 ms).
+- **Failures:** with limit, 4 queries exceed the memory limit without and 3 with the optimizer.
+  All of them contain Cartesian products. At 35.5M, one query times out (20 s) in all variants.
+- All variants that succeed return the same number of results.
+
 ### Loading and file size
 
 | Dataset | Storage | Load off / on | Size of the quad tables off / on |
@@ -278,8 +317,12 @@ a plan that reads 1978 rows took 54 ms, the heuristic read 121,619 rows in 41 ms
 reads 512,258 rows in 11 ms. A join that passes about 110 keys to a scan takes 3 to 5 ms, mostly for
 opening the file (pruning with a list of values), while scanning 60,000 rows takes 1 to 2 ms.
 
-- **Cheaper pruning for lists** is the most promising next step. It would speed up both the heuristic
-  and the optimizer, and `PUSHED_VALUE_COST` would have to be calibrated again.
+- **Cheaper pruning for lists** speeds up the heuristic and the optimizer alike. About half of the
+  cost of a list is reading and checking Bloom filters in the Parquet opener of DataFusion. Without
+  lists, the heuristic needs 84.3 ms for the skewed benchmark and the optimizer 84.8 ms (135.7 and
+  99.0 ms with lists). Hence, the gain on the skewed benchmark is mostly the avoided cost of lists.
+  `PUSHED_VALUE_COST` would have to be calibrated again. Lists should not simply be disabled, as they
+  enable lookups that avoid large scans, which matters for remote stores.
 - **Predicate transfer / Yannakakis**: not implemented. It reads all inputs before joining to protect
   against exploding intermediate results. In these benchmarks the scans dominate, and the join order
   already avoids such results. It becomes interesting for cyclic queries or bad estimates, e.g., as a
