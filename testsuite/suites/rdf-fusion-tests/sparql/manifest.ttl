@@ -26,6 +26,9 @@
         :not_exists_disjoint
         :exists_property_path_disjoint
         :bind_variable_not_in_scope
+        :exists_in_bind
+        :exists_in_optional_filter
+        :exists_in_aggregate
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -146,3 +149,24 @@
          [ qt:query  <bind_variable_not_in_scope.rq> ;
            qt:data   <bind_variable_not_in_scope.ttl> ] ;
     mf:result  <bind_variable_not_in_scope.srx> .
+
+:exists_in_bind rdf:type mf:QueryEvaluationTest ;
+    mf:name "EXISTS in a BIND expression" ;
+    mf:action
+         [ qt:query  <exists_in_bind.rq> ;
+           qt:data   <exists_in_bind.ttl> ] ;
+    mf:result  <exists_in_bind.srx> .
+
+:exists_in_optional_filter rdf:type mf:QueryEvaluationTest ;
+    mf:name "EXISTS in the filter of an OPTIONAL" ;
+    mf:action
+         [ qt:query  <exists_in_optional_filter.rq> ;
+           qt:data   <exists_in_optional_filter.ttl> ] ;
+    mf:result  <exists_in_optional_filter.srx> .
+
+:exists_in_aggregate rdf:type mf:QueryEvaluationTest ;
+    mf:name "EXISTS in an aggregate and an ORDER BY condition" ;
+    mf:action
+         [ qt:query  <exists_in_aggregate.rq> ;
+           qt:data   <exists_in_aggregate.ttl> ] ;
+    mf:result  <exists_in_aggregate.srx> .

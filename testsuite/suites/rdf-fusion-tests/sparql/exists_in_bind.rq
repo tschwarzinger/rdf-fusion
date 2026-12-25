@@ -1,0 +1,2 @@
+PREFIX : <http://example.org/>
+SELECT ?x ?e ?n { ?x :p ?y BIND(EXISTS { ?x :q ?v } AS ?e) BIND(NOT EXISTS { ?x :q ?v } AS ?n) }

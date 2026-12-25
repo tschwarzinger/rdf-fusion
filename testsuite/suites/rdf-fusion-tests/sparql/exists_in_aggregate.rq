@@ -1,0 +1,2 @@
+PREFIX : <http://example.org/>
+SELECT (COUNT(*) AS ?c) (MAX(EXISTS { ?x :q ?v }) AS ?m) { SELECT ?x { ?x :p ?y } ORDER BY EXISTS { ?x :q ?v } LIMIT 1 }

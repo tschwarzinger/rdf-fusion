@@ -11,7 +11,10 @@ use crate::patterns::PatternNode;
 use crate::{RdfFusionExprBuilder, RdfFusionExprBuilderContext};
 use datafusion::arrow::datatypes::DataType;
 use datafusion::common::tree_node::{Transformed, TreeNode, TreeNodeRecursion};
-use datafusion::common::{Column, DFSchema, DFSchemaRef, plan_datafusion_err, plan_err};
+use datafusion::common::{
+    Column, DFSchema, DFSchemaRef, JoinType, NullEquality, internal_datafusion_err,
+    internal_err, plan_datafusion_err, plan_err,
+};
 use datafusion::common::{ExprSchema, ScalarValue};
 use datafusion::logical_expr::{
     BinaryExpr, Expr, Extension, LogicalPlan, LogicalPlanBuilder, Operator, Sort,
@@ -156,6 +159,14 @@ impl RdfFusionLogicalPlanBuilder {
         variable: Variable,
         expr: Expr,
     ) -> DFResult<RdfFusionLogicalPlanBuilder> {
+        if contains_exists(&expr)? {
+            let mut columns = self.schema().columns();
+            columns.push(Column::new_unqualified(variable.as_str()));
+            let (builder, exprs) = self.evaluate_exists(vec![expr])?;
+            let [expr] = expect_expressions(exprs)?;
+            return builder.extend(variable, expr)?.select_columns(columns);
+        }
+
         let decoded = self.decode_for_exprs(std::slice::from_ref(&expr))?;
         let inner = decoded.plan_builder.build()?;
         let extend_node = ExtendNode::try_new(inner, variable, expr)?;
@@ -175,6 +186,16 @@ impl RdfFusionLogicalPlanBuilder {
         join_type: SparqlJoinType,
         filter: Option<Expr>,
     ) -> DFResult<RdfFusionLogicalPlanBuilder> {
+        if let Some(filter) = &filter
+            && contains_exists(filter)?
+        {
+            let filter = filter.clone();
+            return match join_type {
+                SparqlJoinType::Inner => self.join(rhs, join_type, None)?.filter(filter),
+                SparqlJoinType::Left => self.left_join_with_exists(rhs, filter),
+            };
+        }
+
         let context = self.context.clone();
         let mut lhs = self;
         let mut rhs = rhs;
@@ -206,6 +227,106 @@ impl RdfFusionLogicalPlanBuilder {
         ))
     }
 
+    /// Creates a left join with a `filter` that contains an `EXISTS` pattern.
+    ///
+    /// DataFusion does not support these filters. Therefore, this method creates a union of the
+    /// solutions of the inner join and the solutions of the left side that are not part of the
+    /// inner join.
+    ///
+    /// The plan of the left side is evaluated twice.
+    fn left_join_with_exists(self, rhs: LogicalPlan, filter: Expr) -> DFResult<Self> {
+        const COPY_PREFIX: &str = "__lhs__";
+        const MATCHED: &str = "__matched__";
+
+        let context = self.context.clone();
+        let lhs_columns = self.schema().columns();
+        let lhs = self.plan_builder.build()?;
+
+        // The join can bind variables that are unbound in the left side.
+        let copies = lhs_columns
+            .iter()
+            .map(|c| col(c.clone()).alias(format!("{COPY_PREFIX}{}", c.name())));
+        let lhs_with_copies = LogicalPlanBuilder::new(lhs.clone())
+            .project(lhs_columns.iter().cloned().map(col).chain(copies))?
+            .build()?;
+        let matched = context
+            .create(Arc::new(lhs_with_copies))
+            .join(rhs, SparqlJoinType::Inner, None)?
+            .filter(filter)?;
+
+        let (copies, result_columns) = matched
+            .schema()
+            .columns()
+            .into_iter()
+            .partition::<Vec<_>, _>(|c| c.name().starts_with(COPY_PREFIX));
+        let matched_lhs = matched
+            .plan_builder
+            .clone()
+            .project(copies.iter().cloned().map(col))?
+            .alias(MATCHED)?
+            .build()?;
+        let matched = matched.select_columns(result_columns)?;
+
+        let copy =
+            |c: &Column| Column::new(Some(MATCHED), format!("{COPY_PREFIX}{}", c.name()));
+        let unmatched = LogicalPlanBuilder::new(lhs)
+            .join_detailed(
+                matched_lhs,
+                JoinType::LeftAnti,
+                (
+                    lhs_columns.clone(),
+                    lhs_columns.iter().map(copy).collect::<Vec<_>>(),
+                ),
+                None,
+                NullEquality::NullEqualsNull,
+            )?
+            .build()?;
+
+        matched.union(unmatched)
+    }
+
+    /// Evaluates all `EXISTS` patterns in `exprs` and replaces them with references to additional
+    /// columns of the returned plan.
+    ///
+    /// DataFusion only supports `EXISTS` in filters. This method is necessary for all other
+    /// operators. The caller must remove the additional columns.
+    fn evaluate_exists(self, exprs: Vec<Expr>) -> DFResult<(Self, Vec<Expr>)> {
+        let context = self.context.clone();
+        let decoded = self.decode_for_exprs(&exprs)?;
+        let mut plan = decoded.plan_builder.build()?;
+
+        let exprs = exprs
+            .into_iter()
+            .map(|expr| {
+                let expr = expr.transform_up(|expr| {
+                    let Expr::Exists(exists) = expr else {
+                        return Ok(Transformed::no(expr));
+                    };
+                    let name = format!("__exists_{}", plan.schema().fields().len());
+                    let input = std::mem::take(&mut plan);
+                    plan = add_exists_column(input, &exists.subquery.subquery, &name)?;
+                    let result = col(Column::new_unqualified(name));
+                    Ok(Transformed::yes(if exists.negated {
+                        !result
+                    } else {
+                        result
+                    }))
+                })?;
+                Ok(expr.data)
+            })
+            .collect::<DFResult<Vec<_>>>()?;
+
+        Ok((context.create(Arc::new(plan)), exprs))
+    }
+
+    /// Projects the current plan to the given columns.
+    fn select_columns(self, columns: Vec<Column>) -> DFResult<Self> {
+        Ok(Self::new_with_builder(
+            self.context,
+            self.plan_builder.project(columns.into_iter().map(col))?,
+        ))
+    }
+
     /// Creates a limit node that applies skip (`start`) and fetch (`length`) to `inner`.
     pub fn slice(
         self,
@@ -221,6 +342,16 @@ impl RdfFusionLogicalPlanBuilder {
     /// Sorts the current plan by a given set of expressions.
     pub fn sort(self, expr: Vec<SortExpr>) -> DFResult<RdfFusionLogicalPlanBuilder> {
         let sort_exprs: Vec<_> = expr.iter().map(|se| se.expr.clone()).collect();
+        if contains_any_exists(&sort_exprs)? {
+            let columns = self.schema().columns();
+            let (builder, sort_exprs) = self.evaluate_exists(sort_exprs)?;
+            let expr = expr
+                .into_iter()
+                .zip(sort_exprs)
+                .map(|(sort, expr)| sort.with_expr(expr))
+                .collect();
+            return builder.sort(expr)?.select_columns(columns);
+        }
         let decoded = self.decode_for_exprs(&sort_exprs)?;
 
         let context = decoded.context.clone();
@@ -265,6 +396,15 @@ impl RdfFusionLogicalPlanBuilder {
         aggregates: &[(Variable, Expr)],
     ) -> DFResult<RdfFusionLogicalPlanBuilder> {
         let decode_exprs = aggregates.iter().map(|(_, e)| e.clone()).collect_vec();
+        if contains_any_exists(&decode_exprs)? {
+            let (builder, exprs) = self.evaluate_exists(decode_exprs)?;
+            let aggregates = aggregates
+                .iter()
+                .zip(exprs)
+                .map(|((variable, _), expr)| (variable.clone(), expr))
+                .collect::<Vec<_>>();
+            return builder.group(variables, &aggregates);
+        }
         let decoded = self.decode_for_exprs(&decode_exprs)?;
 
         let group_expr = variables
@@ -837,6 +977,71 @@ fn type_union_nulls(union: LogicalPlan) -> DFResult<LogicalPlan> {
         })
         .collect::<DFResult<Vec<_>>>()?;
     Ok(LogicalPlan::Union(Union { inputs, schema }))
+}
+
+/// Returns whether `expr` contains an `EXISTS` pattern.
+fn contains_exists(expr: &Expr) -> DFResult<bool> {
+    expr.exists(|e| Ok(matches!(e, Expr::Exists(_))))
+}
+
+/// Returns whether any of the `exprs` contains an `EXISTS` pattern.
+fn contains_any_exists(exprs: &[Expr]) -> DFResult<bool> {
+    exprs
+        .iter()
+        .map(contains_exists)
+        .process_results(|mut results| results.any(|r| r))
+}
+
+/// Extracts a fixed number of expressions.
+fn expect_expressions<const N: usize>(exprs: Vec<Expr>) -> DFResult<[Expr; N]> {
+    exprs
+        .try_into()
+        .map_err(|_| internal_datafusion_err!("Unexpected number of expressions."))
+}
+
+/// Adds a Boolean column with the given `name` to `plan` that is true if the correlated
+/// `subquery` has at least one result.
+fn add_exists_column(
+    plan: LogicalPlan,
+    subquery: &LogicalPlan,
+    name: &str,
+) -> DFResult<LogicalPlan> {
+    // See `RdfFusionExprBuilderContext::exists`.
+    let LogicalPlan::Filter(filter) = subquery else {
+        return internal_err!("The subquery of EXISTS must be a filter.");
+    };
+    let predicate = filter
+        .predicate
+        .clone()
+        .transform(|expr| {
+            Ok(match expr {
+                Expr::Column(c) => Transformed::yes(col(c.with_relation(name.into()))),
+                Expr::OuterReferenceColumn(_, c) => Transformed::yes(col(c)),
+                expr => Transformed::no(expr),
+            })
+        })?
+        .data;
+
+    let columns = plan
+        .schema()
+        .columns()
+        .into_iter()
+        .map(col)
+        .chain([col(Column::new(Some(name), "mark")).alias(name)])
+        .collect::<Vec<_>>();
+    let subquery = LogicalPlanBuilder::new_from_arc(Arc::clone(&filter.input))
+        .alias(name)?
+        .build()?;
+    LogicalPlanBuilder::new(plan)
+        .join_detailed(
+            subquery,
+            JoinType::LeftMark,
+            (Vec::<Column>::new(), Vec::<Column>::new()),
+            Some(predicate),
+            NullEquality::NullEqualsNothing,
+        )?
+        .project(columns)?
+        .build()
 }
 
 /// Creates a `LogicalPlanBuilder` from a user-defined logical node.

@@ -1,0 +1,32 @@
+<?xml version="1.0"?>
+<sparql xmlns="http://www.w3.org/2005/sparql-results#">
+  <head>
+    <variable name="x"/>
+    <variable name="e"/>
+    <variable name="n"/>
+  </head>
+  <results>
+    <result>
+      <binding name="x">
+        <uri>http://example.org/a</uri>
+      </binding>
+      <binding name="e">
+        <literal datatype="http://www.w3.org/2001/XMLSchema#boolean">true</literal>
+      </binding>
+      <binding name="n">
+        <literal datatype="http://www.w3.org/2001/XMLSchema#boolean">false</literal>
+      </binding>
+    </result>
+    <result>
+      <binding name="x">
+        <uri>http://example.org/b</uri>
+      </binding>
+      <binding name="e">
+        <literal datatype="http://www.w3.org/2001/XMLSchema#boolean">false</literal>
+      </binding>
+      <binding name="n">
+        <literal datatype="http://www.w3.org/2001/XMLSchema#boolean">true</literal>
+      </binding>
+    </result>
+  </results>
+</sparql>
