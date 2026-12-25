@@ -1,0 +1,2 @@
+PREFIX : <http://example.org/>
+SELECT ?p { SELECT DISTINCT ?p { ?s ?p ?o } ORDER BY DESC(?s) DESC(?s) LIMIT 1 }

@@ -368,11 +368,11 @@ impl GraphPatternRewriter {
         plan = new_plan;
 
         if let Some(project_vars) = &final_project_vars {
-            plan = self.apply_select_project(plan, project_vars)?;
-        }
-
-        if has_distinct {
-            plan = plan.distinct_with_sort(sort_exprs)?;
+            plan = if has_distinct {
+                plan.project_distinct_with_sort(project_vars, sort_exprs)?
+            } else {
+                self.apply_select_project(plan, project_vars)?
+            };
         }
 
         plan = self.apply_limit_offset(plan, modifier)?;

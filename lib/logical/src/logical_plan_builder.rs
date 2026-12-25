@@ -16,6 +16,8 @@ use datafusion::common::{
     internal_err, plan_datafusion_err, plan_err,
 };
 use datafusion::common::{ExprSchema, ScalarValue};
+use datafusion::functions_aggregate::first_last::first_value;
+use datafusion::logical_expr::utils::expr_to_columns;
 use datafusion::logical_expr::{
     BinaryExpr, Expr, Extension, LogicalPlan, LogicalPlanBuilder, Operator, Sort,
     SortExpr, UserDefinedLogicalNode, col,
@@ -444,7 +446,10 @@ impl RdfFusionLogicalPlanBuilder {
 
     /// Removes duplicate solutions from the current plan.
     pub fn distinct(self) -> DFResult<RdfFusionLogicalPlanBuilder> {
-        self.distinct_with_sort(Vec::new())
+        Ok(Self::new_with_builder(
+            self.context,
+            self.plan_builder.distinct()?,
+        ))
     }
 
     /// Removes duplicate solutions from the current plan, but might keep some.
@@ -454,37 +459,87 @@ impl RdfFusionLogicalPlanBuilder {
         self.distinct()
     }
 
-    /// Removes duplicate solutions from the current plan, with additional sorting.
-    pub fn distinct_with_sort(
+    /// Projects the current plan to `variables`, removes duplicate solutions, and sorts the result.
+    ///
+    /// `sorts` can refer to columns that are not part of `variables`. In this case, the position
+    /// of a solution is the position of its first duplicate.
+    ///
+    /// # Relevant Resources
+    /// - [SPARQL 1.1 - Converting Solution Modifiers](https://www.w3.org/TR/sparql11-query/#convertSolMod)
+    pub fn project_distinct_with_sort(
         self,
+        variables: &[Variable],
         sorts: Vec<SortExpr>,
     ) -> DFResult<RdfFusionLogicalPlanBuilder> {
-        let input = if sorts.is_empty() {
-            self
-        } else {
-            let sort_exprs: Vec<_> = sorts.iter().map(|se| se.expr.clone()).collect();
-            self.decode_for_exprs(&sort_exprs)?
-        };
-
-        if sorts.is_empty() {
-            return Ok(Self::new_with_builder(
-                input.context,
-                input.plan_builder.distinct()?,
-            ));
+        if sorts.is_empty() || variables.is_empty() {
+            return self.project(variables)?.distinct();
         }
 
-        let schema = input.plan_builder.schema();
-        let (on_expr, sorts) =
-            create_distinct_on_expressions(input.expr_builder_root(), sorts)?;
-        let select_expr = schema.columns().into_iter().map(col).collect();
-        let sorts = if sorts.is_empty() { None } else { Some(sorts) };
+        let mut sort_columns = HashSet::new();
+        for sort in &sorts {
+            expr_to_columns(&sort.expr, &mut sort_columns)?;
+            sort.expr.apply(|expr| {
+                if let Expr::Exists(exists) = expr {
+                    for expr in &exists.subquery.outer_ref_columns {
+                        if let Expr::OuterReferenceColumn(_, column) = expr {
+                            sort_columns.insert(column.clone());
+                        }
+                    }
+                }
+                Ok(TreeNodeRecursion::Continue)
+            })?;
+        }
+        let only_uses_projected_columns = sort_columns
+            .iter()
+            .all(|c| variables.iter().any(|v| v.as_str() == c.name()));
+        if only_uses_projected_columns {
+            return self.project(variables)?.distinct()?.sort(sorts);
+        }
 
-        Ok(Self::new_with_builder(
-            input.context,
-            input
-                .plan_builder
-                .distinct_on(on_expr, select_expr, sorts)?,
-        ))
+        let sort_exprs = sorts.iter().map(|s| s.expr.clone()).collect::<Vec<_>>();
+        let (builder, sort_exprs) = self.evaluate_exists(sort_exprs)?;
+        let sort_column = |i: usize| Column::new_unqualified(format!("__sort_{i}"));
+
+        // Duplicate expressions in the ordering are not supported by DataFusion and do not
+        // influence the result.
+        let mut keys = Vec::<(Expr, SortExpr)>::new();
+        for (expr, sort) in sort_exprs.into_iter().zip(sorts) {
+            if keys.iter().all(|(other, _)| other != &expr) {
+                let sort = sort.with_expr(col(sort_column(keys.len())));
+                keys.push((expr, sort));
+            }
+        }
+
+        let context = builder.context.clone();
+        let mut projections = variables
+            .iter()
+            .map(|v| col(Column::new_unqualified(v.as_str())))
+            .collect::<Vec<_>>();
+        projections.extend(
+            keys.iter()
+                .enumerate()
+                .map(|(i, (expr, _))| expr.clone().alias(sort_column(i).name)),
+        );
+        let input = Self::new_with_builder(
+            context.clone(),
+            builder.plan_builder.project(projections)?,
+        );
+
+        let sorts = keys.into_iter().map(|(_, sort)| sort).collect::<Vec<_>>();
+        let group_exprs = variables
+            .iter()
+            .map(|v| input.create_group_expr(v))
+            .collect::<DFResult<Vec<_>>>()?;
+        let first_keys = (0..sorts.len())
+            .map(|i| {
+                first_value(col(sort_column(i)), sorts.clone()).alias(sort_column(i).name)
+            })
+            .collect::<Vec<_>>();
+        let plan = input
+            .plan_builder
+            .aggregate(group_exprs, first_keys)?
+            .sort(sorts)?;
+        Self::new_with_builder(context, plan).project(variables)
     }
 
     /// Removes duplicate solutions from the current plan.
@@ -908,31 +963,6 @@ pub(crate) fn build_projections_for_encoding_alignment(
     } else {
         Ok(Some(projections))
     }
-}
-
-fn create_distinct_on_expressions(
-    expr_builder_root: RdfFusionExprBuilderContext<'_>,
-    mut sort_expr: Vec<SortExpr>,
-) -> DFResult<(Vec<Expr>, Vec<SortExpr>)> {
-    let mut on_expr = sort_expr
-        .iter()
-        .map(|se| se.expr.clone())
-        .collect::<Vec<_>>();
-
-    for column in expr_builder_root.schema().columns() {
-        let expr = col(column.clone());
-        let sortable_expr = expr_builder_root
-            .try_create_builder(expr.clone())?
-            .build_as_sortable_bytes()?;
-
-        // If, initially, the sortable expression is already part of on_expr we don't re-add it.
-        if !on_expr.contains(&sortable_expr) {
-            on_expr.push(expr.clone());
-            sort_expr.push(SortExpr::new(expr, true, true))
-        }
-    }
-
-    Ok((on_expr, sort_expr))
 }
 
 /// Replaces the untyped `NULL` literals that DataFusion's `union_by_name` uses for the columns

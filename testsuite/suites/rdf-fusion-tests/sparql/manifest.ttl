@@ -29,6 +29,7 @@
         :exists_in_bind
         :exists_in_optional_filter
         :exists_in_aggregate
+        :distinct_order_by_not_projected
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -170,3 +171,10 @@
          [ qt:query  <exists_in_aggregate.rq> ;
            qt:data   <exists_in_aggregate.ttl> ] ;
     mf:result  <exists_in_aggregate.srx> .
+
+:distinct_order_by_not_projected rdf:type mf:QueryEvaluationTest ;
+    mf:name "DISTINCT with an ORDER BY condition that is not projected" ;
+    mf:action
+         [ qt:query  <distinct_order_by_not_projected.rq> ;
+           qt:data   <distinct_order_by_not_projected.ttl> ] ;
+    mf:result  <distinct_order_by_not_projected.srx> .
