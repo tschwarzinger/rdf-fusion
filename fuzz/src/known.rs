@@ -77,7 +77,7 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         kinds: &[FailureKind::WrongResult],
         message: r"^(oxigraph|query|server|quads|update)\n",
         case: &[
-            r#"([?*]\s*\)*\s+(:|<|"|'|[-+.]?\d|true|false))|((:\w+|>|"\S*|\d|true|false)\s+[(^]*\s*([:<]|a\b)[^{}]*[*?]\s*\)*\s)"#,
+            r#"[?*][\s)]*[|/][^{}.;]*\s(:|<|"|\d)|([?*]\s*\)*\s+(:|<|"|'|[-+.]?\d|true|false))|((:\w+|>|"\S*|\d|true|false)\s+[(^]*\s*([:<]|a\b)[^{}]*[*?]\s*\)*\s)"#,
         ],
         not_in_case: &[],
     },
@@ -192,6 +192,16 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         not_in_case: &[],
     },
     KnownIssue {
+        id: "oxigraph-group-concat-language",
+        owner: Owner::Oxigraph,
+        description: "Oxigraph returns a language-tagged string for GROUP_CONCAT if all strings have the \
+                      same language. According to the specification, the result is a simple literal",
+        kinds: &[FailureKind::WrongResult],
+        message: r"^(oxigraph|query|server|quads|update)\n",
+        case: &[r"(?i)\bGROUP_CONCAT\b", r#""@[a-z]"#],
+        not_in_case: &[],
+    },
+    KnownIssue {
         id: "oxigraph-count-error",
         owner: Owner::Oxigraph,
         description: "Oxigraph does not bind the result of a COUNT if the expression raises an \
@@ -277,7 +287,7 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         message: r"^(oxigraph|query|server|quads|update)\n",
         case: &[r"[^<\s]\s+[<>]=?\s"],
         // The data can contain literals if they are not compared.
-        not_in_case: &[r#"[<>]=?\s+"|"(\^\^\S+)?\s+[<>]=?\s"#],
+        not_in_case: &[r#"\s[<>]=?\s+"|"(\^\^\S+)?\s+[<>]=?\s"#],
     },
     KnownIssue {
         id: "equality-of-incompatible-literals",
