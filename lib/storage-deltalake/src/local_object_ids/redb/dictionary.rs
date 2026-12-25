@@ -15,7 +15,7 @@ use datafusion::arrow::datatypes::Int64Type;
 use datafusion::common::runtime::SpawnedTask;
 use rdf_fusion_encoding::EncodingArray;
 use rdf_fusion_encoding::plain_term::{
-    PlainTermArray, PlainTermArrayElementBuilder, PlainTermScalar,
+    PlainTermArray, PlainTermArrayElementBuilder, PlainTermScalar, PlainTermType,
 };
 use redb::{
     Database, ReadableDatabase, ReadableTable, ReadableTableMetadata, Table,
@@ -435,6 +435,11 @@ impl LocalObjectIdTransaction for RedbObjectIdDictionaryTransaction {
             max_id = Some(max_id.map_or(id, |m| m.max(id)));
 
             let term_type = array_parts.term_type.value(i);
+            if PlainTermType::try_from(term_type).is_err() {
+                return Err(LocalObjectIdError::Corruption(format!(
+                    "Unknown term type {term_type}"
+                )));
+            }
             let value = array_parts.value.value(i);
             let data_type = array_parts
                 .data_type
