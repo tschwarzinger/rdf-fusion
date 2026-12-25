@@ -285,8 +285,17 @@ fn concat(parts: Vec<Solutions>) -> Solutions {
     let mut parts = parts.into_iter();
     let mut result = parts.next().expect("There is at least one part");
     for part in parts {
-        assert_eq!(result.variables, part.variables, "The variables differ");
-        result.rows.extend(part.rows);
+        // The order of the variables of SELECT * is not defined.
+        let columns = result
+            .variables
+            .iter()
+            .map(|variable| part.variables.iter().position(|v| v == variable))
+            .collect::<Option<Vec<_>>>()
+            .expect("The parts have the same variables");
+        let rows = part.rows.into_iter();
+        result.rows.extend(
+            rows.map(|row| columns.iter().map(|column| row[*column].clone()).collect()),
+        );
     }
     result
 }
