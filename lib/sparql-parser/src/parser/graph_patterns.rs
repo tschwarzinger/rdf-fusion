@@ -423,10 +423,10 @@ impl<'a> SparqlParser<'a> {
         }
         match self.peek().map(|token| token.value) {
             Some(v) if v.is_iri() => Ok(DataBlockValue::Iri(self.parse_iri()?)),
-            _ => match self.parse_literal() {
-                Ok(literal) => Ok(DataBlockValue::Literal(literal)),
-                Err(_) => self.expected("a data block value"),
-            },
+            Some(v) if v.is_string() || v.is_numeric_literal() || v.is_boolean() => {
+                Ok(DataBlockValue::Literal(self.parse_literal()?))
+            }
+            _ => self.expected("a data block value"),
         }
     }
 

@@ -457,7 +457,11 @@ impl<'a> SparqlParser<'a> {
                 self.expect_operator("=")?;
                 let value = self.parse_expr()?;
                 let is_separator = name.eq_ignore_ascii_case("SEPARATOR");
-                if matches!(function, FunctionName::BuiltIn(_)) && !is_separator {
+                let has_separator = matches!(function, FunctionName::BuiltIn(name)
+                    if name.value.eq_ignore_ascii_case("GROUP_CONCAT"));
+                if matches!(function, FunctionName::BuiltIn(_))
+                    && !(has_separator && is_separator)
+                {
                     return Err(SparqlSyntaxError::single(Diagnostic::error(
                         name_span,
                         format!("Unknown parameter: {name}"),
@@ -962,6 +966,7 @@ mod tests {
             "BOUND(1)",
             "BOUND((?a))",
             "BOUND(?a + 1)",
+            "COUNT(?a; SEPARATOR = \"a\")",
             "GROUP_CONCAT(?a; )",
             "GROUP_CONCAT(?a; S = \"a\")",
             "GROUP_CONCAT(?a; SEPARATOR = ?b)",
