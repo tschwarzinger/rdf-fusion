@@ -116,6 +116,15 @@ pub fn apply_numeric_binary(
         let lhs_type = lhs_type.try_get_homogenous_type_id_for_fast_path()?;
         let rhs_type = rhs_type.try_get_homogenous_type_id_for_fast_path()?;
 
+        // The division of integers returns a decimal. See above.
+        let is_integer = |type_id| {
+            [NumericFamily::INT_TYPE_ID, NumericFamily::INTEGER_TYPE_ID]
+                .contains(&type_id)
+        };
+        if op == NumericBinaryOp::Div && is_integer(lhs_type) && is_integer(rhs_type) {
+            return None;
+        }
+
         let result =
             match (lhs_type, rhs_type) {
                 (NumericFamily::DOUBLE_TYPE_ID, _)
@@ -126,15 +135,9 @@ pub fn apply_numeric_binary(
                 (NumericFamily::DECIMAL_TYPE_ID, _)
                 | (_, NumericFamily::DECIMAL_TYPE_ID) => NumericFamily::DECIMAL_TYPE_ID,
                 (NumericFamily::INTEGER_TYPE_ID, _)
-                | (_, NumericFamily::INTEGER_TYPE_ID) => match op {
-                    NumericBinaryOp::Div => NumericFamily::DECIMAL_TYPE_ID,
-                    _ => NumericFamily::INTEGER_TYPE_ID,
-                },
+                | (_, NumericFamily::INTEGER_TYPE_ID) => NumericFamily::INTEGER_TYPE_ID,
                 (NumericFamily::INT_TYPE_ID, _) | (_, NumericFamily::INT_TYPE_ID) => {
-                    match op {
-                        NumericBinaryOp::Div => NumericFamily::DECIMAL_TYPE_ID,
-                        _ => NumericFamily::INT_TYPE_ID,
-                    }
+                    NumericFamily::INT_TYPE_ID
                 }
                 _ => panic!("Invalid numeric array combination: {lhs_type} {rhs_type}",),
             };
@@ -297,6 +300,19 @@ mod tests {
         +--------------------------------+
         "
         )
+    }
+
+    #[test]
+    fn test_div_integers_without_valid_values() {
+        let lhs = NumericFamilyArray::new_integers(Int64Array::from(vec![Some(1), None]));
+        let rhs = NumericFamilyArray::new_integers(Int64Array::from(vec![Some(0), None]));
+        let result = apply_numeric_binary(&lhs, &rhs, NumericBinaryOp::Div);
+        assert_eq!(result.get_numeric_opt(0), None);
+        assert_eq!(result.get_numeric_opt(1), None);
+
+        let empty = NumericFamilyArray::new_integers(Int64Array::new_null(0));
+        let result = apply_numeric_binary(&empty, &empty, NumericBinaryOp::Div);
+        assert_eq!(result.len(), 0);
     }
 
     #[test]
