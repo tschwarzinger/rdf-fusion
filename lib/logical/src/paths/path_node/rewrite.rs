@@ -144,17 +144,16 @@ impl<'a> PropertyPathLowering<'a> {
         nodes: &[NamedNode],
     ) -> DFResult<LogicalPlanBuilder> {
         let filter = self.negated_property_set_filter(inf, nodes)?;
-        self.scan_quads(inf, all_predicates(), Some(filter))?
-            .distinct()
+        self.scan_quads(inf, all_predicates(), filter)?.distinct()
     }
 
     /// Returns a filter on the quads that checks whether the predicate does not match any of the
-    /// given `nodes`.
+    /// given `nodes`. Returns [`None`] if there are no `nodes`, as all predicates match `!()`.
     fn negated_property_set_filter(
         &self,
         inf: &PropertyPathLoweringInformation,
         nodes: &[NamedNode],
-    ) -> DFResult<Expr> {
+    ) -> DFResult<Option<Expr>> {
         let schema = inf.encoding.quad_schema();
         let predicate_builder = RdfFusionExprBuilderContext::new(self.context, &schema)
             .try_create_builder(col(COL_PREDICATE))?;
@@ -167,14 +166,7 @@ impl<'a> PropertyPathLowering<'a> {
                     .build_same_term_scalar(TermRef::from(nn.as_ref()))
             })
             .collect::<DFResult<Vec<Expr>>>()?;
-        let test_expression =
-            test_expressions
-                .into_iter()
-                .reduce(or)
-                .ok_or(plan_datafusion_err!(
-                    "The negated property set must not be empty"
-                ))?;
-        Ok(not(test_expression))
+        Ok(test_expressions.into_iter().reduce(or).map(not))
     }
 
     /// Reverses the inner path by swapping [COL_PATH_SOURCE] and [COL_PATH_TARGET].
@@ -430,7 +422,7 @@ impl<'a> PropertyPathLowering<'a> {
             }
             PropertyPathExpression::NegatedPropertySet(nodes) => (
                 all_predicates(),
-                Some(self.negated_property_set_filter(inf, nodes)?),
+                self.negated_property_set_filter(inf, nodes)?,
             ),
             _ => return Ok(None),
         };

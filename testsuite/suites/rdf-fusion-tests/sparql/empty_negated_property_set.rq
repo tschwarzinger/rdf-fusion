@@ -1,0 +1,2 @@
+PREFIX : <http://example.org/>
+SELECT ?x ?y { { :a !() ?x } UNION { ?y ^!() :a } }

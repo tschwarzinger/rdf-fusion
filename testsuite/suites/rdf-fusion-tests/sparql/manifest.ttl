@@ -60,6 +60,7 @@
         :count_distinct_constant_without_solutions
         :same_term_with_error
         :filters_across_disconnected_patterns
+        :empty_negated_property_set
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -418,3 +419,10 @@
          [ qt:query  <filters_across_disconnected_patterns.rq> ;
            qt:data   <filters_across_disconnected_patterns.ttl> ] ;
     mf:result  <filters_across_disconnected_patterns.srx> .
+
+:empty_negated_property_set rdf:type mf:QueryEvaluationTest ;
+    mf:name "Empty negated property set" ;
+    mf:action
+         [ qt:query  <empty_negated_property_set.rq> ;
+           qt:data   <empty_negated_property_set.ttl> ] ;
+    mf:result  <empty_negated_property_set.srx> .
