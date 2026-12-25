@@ -1,6 +1,7 @@
 use crate::dataset::{
     DATASET_DESCRIPTION_FILE, ParquetDatasetDescription, ParquetQuadTableDescription,
 };
+use crate::quad_statistics::QuadStatisticsCache;
 use crate::reader::{ParquetMetadataFetcher, max_concurrent_files};
 use crate::snapshot::ParquetQuadStorageSnapshot;
 use crate::writer_properties::file_sort_order;
@@ -19,6 +20,7 @@ use rdf_fusion_common::config::ParquetStorageOptions;
 use rdf_fusion_common::{RdfSortOrder, StorageError, url_to_object_store_url};
 use rdf_fusion_encoding::object_id::ObjectIdDictionary;
 use rdf_fusion_encoding::{QuadStorageEncoding, QuadStorageEncodingName};
+use rdf_fusion_extensions::storage::statistics::QuadStatistics;
 use rdf_fusion_extensions::storage::{
     QuadStorage, QuadStorageSnapshot, QuadStorageTransaction,
 };
@@ -184,9 +186,28 @@ pub struct ParquetQuadTable {
     sort_order: Option<RdfSortOrder>,
     /// The files, with their statistics.
     files: Arc<Vec<PartitionedFile>>,
+    /// The statistics about the quads in the files.
+    statistics: Arc<QuadStatisticsCache>,
 }
 
 impl ParquetQuadTable {
+    /// Returns the statistics about the quads in the files, or [`None`] if not all files have
+    /// statistics.
+    pub(crate) async fn quad_statistics(
+        &self,
+        fetcher: &ParquetMetadataFetcher,
+        max_concurrent_files: usize,
+    ) -> DFResult<Option<Arc<QuadStatistics>>> {
+        let files = self
+            .files
+            .iter()
+            .map(|file| file.object_meta.clone())
+            .collect::<Vec<_>>();
+        self.statistics
+            .get(fetcher, 0, &files, max_concurrent_files)
+            .await
+    }
+
     /// Returns the order of the quads in the files, if known.
     pub fn sort_order(&self) -> Option<&RdfSortOrder> {
         self.sort_order.as_ref()
@@ -213,6 +234,7 @@ impl ParquetQuadTable {
         Ok(Self {
             sort_order,
             files: Arc::new(files),
+            statistics: Arc::default(),
         })
     }
 
@@ -239,6 +261,7 @@ impl ParquetQuadTable {
         Self {
             sort_order: table.sort_order,
             files: Arc::new(files),
+            statistics: Arc::default(),
         }
     }
 }

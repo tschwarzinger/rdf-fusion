@@ -3,9 +3,9 @@ use crate::dataset::{
     DATASET_DESCRIPTION_FILE, ParquetDatasetDescription, ParquetFileDescription,
     ParquetQuadTableDescription,
 };
+use crate::quad_file_sink::QuadFileSink;
 use datafusion::arrow::array::RecordBatch;
 use datafusion::common::exec_datafusion_err;
-use datafusion::datasource::file_format::parquet::ParquetSink;
 use datafusion::datasource::listing::ListingTableUrl;
 use datafusion::datasource::physical_plan::{FileGroup, FileOutputMode, FileSinkConfig};
 use datafusion::datasource::sink::{DataSink, DataSinkExec};
@@ -251,18 +251,15 @@ impl RdfParquetLoader {
         }
         let schema = physical_plan.schema();
 
-        let page_statistics_columns = state
-            .config()
-            .rdf_fusion_options_or_default()
-            .storage
-            .parquet
-            .page_statistics_columns;
+        let options = state.config().rdf_fusion_options_or_default();
+        let options = &options.storage.parquet;
         let writer_options = RdfParquetWriterOptions::try_new_for_sort_order(
             &state.default_table_options().parquet,
             &schema,
             sort_order,
-            page_statistics_columns,
-        )?;
+            options.page_statistics_columns,
+        )?
+        .with_quad_statistics(options.quad_statistics);
         let config = FileSinkConfig {
             original_url: url.to_string(),
             object_store_url,
@@ -279,10 +276,7 @@ impl RdfParquetLoader {
                 FileOutputMode::Directory
             },
         };
-        let sink = Arc::new(
-            ParquetSink::new(config, writer_options.table_parquet_options().clone())
-                .with_sorting_columns(writer_options.sorting_columns()),
-        );
+        let sink = Arc::new(QuadFileSink::new(config, writer_options));
 
         // The sink writes the files in separate tasks, such that producing the batches (e.g.,
         // merging the sorted runs) runs in parallel to encoding the Parquet files.
@@ -293,9 +287,7 @@ impl RdfParquetLoader {
         ));
         collect(sink_exec, state.task_ctx()).await?;
 
-        let mut written = sink.written().into_iter().collect::<Vec<_>>();
-        written.sort_by(|(a, _), (b, _)| a.cmp(b));
-        Ok(written)
+        Ok(sink.take_written())
     }
 }
 

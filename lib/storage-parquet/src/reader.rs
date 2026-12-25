@@ -70,6 +70,11 @@ impl ParquetMetadataFetcher {
         }
     }
 
+    /// Returns the object store of the files.
+    pub fn store(&self) -> &Arc<dyn ObjectStore> {
+        &self.store
+    }
+
     /// Obtains the [`ParquetMetaData`] of a file.
     ///
     /// With [`PageIndexPolicy::Skip`], only the footer is fetched. The returned metadata may still

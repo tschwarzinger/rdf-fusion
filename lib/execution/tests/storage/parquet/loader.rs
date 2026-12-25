@@ -15,6 +15,7 @@ use rdf_fusion_execution::results::QueryResults;
 use rdf_fusion_execution::sparql::QueryOptions;
 use rdf_fusion_execution::{RdfFusionContext, RdfFusionContextBuilder};
 use rdf_fusion_extensions::storage::QuadStorage;
+use rdf_fusion_extensions::storage::statistics::QuadStatistics;
 use rdf_fusion_sparql_parser::ParserOptions;
 use rdf_fusion_storage::memory::MemoryQuadStorage;
 use rdf_fusion_storage::rdf_files::{ParseRdfFileNode, RdfFileScanOptions};
@@ -389,8 +390,12 @@ impl TestEnv {
     }
 
     async fn with_config(session_config: SessionConfig) -> Self {
+        Self::with_store(session_config, Arc::new(InMemory::new()))
+    }
+
+    /// Creates an environment with empty caches.
+    fn with_store(session_config: SessionConfig, store: Arc<InMemory>) -> Self {
         let context = SessionContext::new_with_config(session_config.clone());
-        let store = Arc::new(InMemory::new());
         context
             .runtime_env()
             .object_store_registry
@@ -690,4 +695,69 @@ async fn run_query(context: &RdfFusionContext, query: &str) -> (usize, String) {
         .indent(true)
         .to_string();
     (count, plan)
+}
+
+/// Returns the statistics of the Parquet dataset at `output_url`.
+async fn quad_statistics(env: &TestEnv, output_url: &Url) -> Option<Arc<QuadStatistics>> {
+    let storage = env.open_storage(output_url.clone()).await;
+    let snapshot = storage.snapshot().await.unwrap();
+    snapshot.statistics(&env.context.state()).await.unwrap()
+}
+
+#[tokio::test]
+async fn test_quad_statistics() {
+    let env = TestEnv::new(MAX_ROWS_PER_FILE).await;
+    env.put_ntriples("input.nt", NUM_TRIPLES).await;
+    let output_url = Url::parse("memory:///dataset/").unwrap();
+    env.load("memory:///input.nt", &output_url).await;
+
+    // The statistics of all files are merged.
+    let statistics = quad_statistics(&env, &output_url).await.unwrap();
+    assert_eq!(statistics.quads(), NUM_TRIPLES as u64);
+    let [predicate] = statistics.predicates().values().collect::<Vec<_>>()[..] else {
+        panic!("Expected a single predicate: {statistics:?}");
+    };
+    let subjects = predicate.subjects().estimate();
+    assert!((90.0..110.0).contains(&subjects), "{subjects}");
+
+    // A file with corrupted statistics is still readable but there are no statistics.
+    let path = Path::from(env.list_files("dataset").await[1].as_str());
+    let content = env.store.get(&path).await.unwrap().bytes().await.unwrap();
+    let footer = String::from_utf8_lossy(&content).into_owned();
+    let entry = &footer[footer.find("v1;offset=").unwrap()..];
+    let offset = entry["v1;offset=".len()..].split(';').next().unwrap();
+    let mut corrupted = content.to_vec();
+    corrupted[offset.parse::<usize>().unwrap() + 20] ^= 0xFF;
+    env.store.put(&path, corrupted.into()).await.unwrap();
+    assert!(quad_statistics(&env, &output_url).await.is_none());
+
+    // The same applies to statistics with an unknown version.
+    let mut unknown = content.to_vec();
+    let version = unknown.windows(10).rposition(|w| w == b"v1;offset=");
+    unknown[version.unwrap() + 1] = b'9';
+    env.store.put(&path, unknown.into()).await.unwrap();
+    // The metadata of the previous file is cached, as files are usually immutable.
+    let env = TestEnv::with_store(env.session_config, env.store);
+    assert!(quad_statistics(&env, &output_url).await.is_none());
+
+    let storage = env.open_storage(output_url).await;
+    let rdf_context = env.rdf_fusion_context(storage as _);
+    let (count, _) = run_query(
+        &rdf_context,
+        "SELECT * WHERE { ?s ?p ?o . ?s <http://example.org/p> ?o2 }",
+    )
+    .await;
+    assert_eq!(count, NUM_TRIPLES);
+}
+
+#[tokio::test]
+async fn test_without_quad_statistics() {
+    let mut options = RdfFusionOptions::default();
+    options.storage.parquet.quad_statistics = false;
+    let config = SessionConfig::new().with_option_extension(options);
+    let env = TestEnv::with_config(config).await;
+    env.put_ntriples("input.nt", NUM_TRIPLES).await;
+    let output_url = Url::parse("memory:///dataset/").unwrap();
+    env.load("memory:///input.nt", &output_url).await;
+    assert!(quad_statistics(&env, &output_url).await.is_none());
 }

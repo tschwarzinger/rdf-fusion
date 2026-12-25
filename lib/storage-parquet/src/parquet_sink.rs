@@ -1,13 +1,11 @@
-use crate::RdfParquetWriterOptions;
+use crate::{QuadParquetFileWriter, RdfParquetWriterOptions};
 use async_trait::async_trait;
 use datafusion::arrow::datatypes::SchemaRef;
 use datafusion::datasource::sink::DataSink;
 use datafusion::execution::{SendableRecordBatchStream, TaskContext};
-use datafusion::parquet::arrow::AsyncArrowWriter;
 use datafusion::physical_plan::{DisplayAs, DisplayFormatType};
 use futures::StreamExt;
 use object_store::ObjectStore;
-use object_store::buffered::BufWriter;
 use object_store::path::Path;
 use std::fmt::Debug;
 use std::sync::Arc;
@@ -59,11 +57,11 @@ impl DataSink for RdfParquetDataSink {
         mut data: SendableRecordBatchStream,
         _context: &Arc<TaskContext>,
     ) -> datafusion::common::Result<u64> {
-        let arrow_properties = self.options.to_writer_properties()?;
-        let mut writer = AsyncArrowWriter::try_new(
-            BufWriter::new(Arc::clone(&self.object_store), self.path.clone()),
+        let mut writer = QuadParquetFileWriter::try_new(
+            Arc::clone(&self.object_store),
+            self.path.clone(),
             Arc::clone(&self.schema),
-            Some(arrow_properties),
+            &self.options,
         )?;
 
         let mut row_count = 0;
@@ -73,7 +71,7 @@ impl DataSink for RdfParquetDataSink {
             writer.write(&batch).await?;
         }
 
-        writer.close().await?;
+        writer.finish().await?;
         Ok(row_count)
     }
 }

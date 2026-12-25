@@ -35,6 +35,10 @@ pub struct ExecutionOptions {
     /// once the dynamic filter of a hash join restricts a column to a few values that the other
     /// quad table can look up efficiently.
     pub quad_table_switching: bool,
+    /// Whether the joins of basic graph patterns are planned with a cost model that is based on
+    /// the statistics of the storage. If disabled, or if the storage has no statistics, a
+    /// heuristic orders the patterns by their estimated size.
+    pub join_optimizer: bool,
     /// Defines how many optimizations the query optimizer applies to SPARQL queries.
     ///
     /// The optimizer rules are installed when the RDF Fusion context is created. Hence, changing
@@ -47,6 +51,7 @@ impl Default for ExecutionOptions {
         Self {
             small_scan_threshold: 0,
             quad_table_switching: true,
+            join_optimizer: true,
             optimization_level: OptimizationLevel::default(),
         }
     }
@@ -164,6 +169,10 @@ pub struct ParquetStorageOptions {
     /// statistics. The remaining sort columns only have chunk-level statistics, which keeps the
     /// page index small. By default, all columns have page-level statistics.
     pub page_statistics_columns: usize,
+    /// Whether the Parquet writers store statistics about the quads (e.g., the number of quads per
+    /// predicate) in the files. They are used by the join optimizer (see
+    /// [`ExecutionOptions::join_optimizer`]).
+    pub quad_statistics: bool,
 }
 
 impl ParquetStorageOptions {
@@ -209,6 +218,7 @@ impl Default for ParquetStorageOptions {
                 DEFAULT_DATA_CACHE_BLOCK_SIZE,
             ),
             page_statistics_columns: 4,
+            quad_statistics: true,
         }
     }
 }
@@ -345,6 +355,13 @@ impl ExtensionOptions for RdfFusionOptions {
                     ))
                 })?;
             }
+            "execution.join_optimizer" => {
+                self.execution.join_optimizer = value.parse().map_err(|e| {
+                    DataFusionError::Configuration(format!(
+                        "Invalid value for execution.join_optimizer: {e}"
+                    ))
+                })?;
+            }
             "execution.optimization_level" => {
                 self.execution.optimization_level = value.parse().map_err(|e| {
                     DataFusionError::Configuration(format!(
@@ -440,6 +457,13 @@ impl ExtensionOptions for RdfFusionOptions {
                 })?;
                 self.storage.parquet.page_statistics_columns = columns;
             }
+            "storage.parquet.quad_statistics" => {
+                self.storage.parquet.quad_statistics = value.parse().map_err(|e| {
+                    DataFusionError::Configuration(format!(
+                        "Invalid value for storage.parquet.quad_statistics: {e}"
+                    ))
+                })?;
+            }
             "storage.parquet.sort_orders" => {
                 let value = value
                     .split(';')
@@ -487,6 +511,11 @@ impl ExtensionOptions for RdfFusionOptions {
                 key: format!("{}.execution.quad_table_switching", Self::PREFIX),
                 value: Some(self.execution.quad_table_switching.to_string()),
                 description: "Whether a Parquet quad pattern scan may switch to another quad table at execution time, once the dynamic filter of a hash join restricts a column to a few values.",
+            },
+            ConfigEntry {
+                key: format!("{}.execution.join_optimizer", Self::PREFIX),
+                value: Some(self.execution.join_optimizer.to_string()),
+                description: "Whether the joins of basic graph patterns are planned with a cost model that is based on the statistics of the storage. Otherwise, a heuristic is used.",
             },
             ConfigEntry {
                 key: format!("{}.execution.optimization_level", Self::PREFIX),
@@ -565,6 +594,11 @@ impl ExtensionOptions for RdfFusionOptions {
                 key: format!("{}.storage.parquet.page_statistics_columns", Self::PREFIX),
                 value: Some(self.storage.parquet.page_statistics_columns.to_string()),
                 description: "The number of leading sort columns that are written with page-level statistics. The remaining sort columns only have chunk-level statistics, which keeps the page index small. The default (4) writes page-level statistics for all columns.",
+            },
+            ConfigEntry {
+                key: format!("{}.storage.parquet.quad_statistics", Self::PREFIX),
+                value: Some(self.storage.parquet.quad_statistics.to_string()),
+                description: "Whether the Parquet writers store statistics about the quads in the files, which are used by the join optimizer.",
             },
             ConfigEntry {
                 key: format!("{}.storage.parquet.sort_orders", Self::PREFIX),
@@ -731,7 +765,7 @@ mod tests {
     #[test]
     fn test_env_mappings() {
         let mappings = RdfFusionOptions::env_mappings();
-        assert_eq!(mappings.len(), 19);
+        assert_eq!(mappings.len(), 21);
         assert!(mappings.iter().any(|(env, id)| {
             env == "RDF_FUSION_STORAGE_DELTA_LOG_MAX_AGE"
                 && id == "storage.delta.log_max_age"
@@ -812,7 +846,7 @@ mod tests {
     fn test_config_extension_options() {
         let config = RdfFusionOptions::default();
         let entries = config.entries();
-        assert_eq!(entries.len(), 19);
+        assert_eq!(entries.len(), 21);
     }
 
     #[test]

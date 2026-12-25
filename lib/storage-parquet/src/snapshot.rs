@@ -1,4 +1,6 @@
 use crate::pruning::EdgePageCache;
+use crate::quad_statistics::quad_statistics_score;
+use crate::reader::{ParquetMetadataFetcher, max_concurrent_files};
 use crate::scan_builder::{ParquetQuadScanBuilder, PushdownProjection};
 #[allow(unused_imports)]
 use crate::storage::ParquetQuadStorage;
@@ -22,6 +24,7 @@ use rdf_fusion_common::quads::COL_GRAPH;
 use rdf_fusion_common::{QuadComponent, RdfSortOrder, StorageError};
 use rdf_fusion_encoding::QuadStorageEncoding;
 use rdf_fusion_extensions::storage::QuadStorageSnapshot;
+use rdf_fusion_extensions::storage::statistics::QuadStatistics;
 use rdf_fusion_logical::quad_pattern::QuadPattern;
 use rdf_fusion_storage::block_cache::BlockCache;
 use rdf_fusion_storage::quad_tables::compute_scan_score;
@@ -228,6 +231,34 @@ impl QuadStorageSnapshot for ParquetQuadStorageSnapshot {
         );
 
         Ok(distinct_plan)
+    }
+
+    async fn statistics(
+        &self,
+        state: &SessionState,
+    ) -> Result<Option<Arc<QuadStatistics>>, StorageError> {
+        let table = self
+            .quad_tables
+            .iter()
+            .max_by_key(|table| {
+                table
+                    .sort_order()
+                    .map(|order| quad_statistics_score(order.components()))
+            })
+            .expect("A Parquet storage has at least one quad table");
+        let object_store = state
+            .runtime_env()
+            .object_store(&self.object_store_url)
+            .map_err(|e| StorageError::Other(Box::new(e)))?;
+        let fetcher = ParquetMetadataFetcher::new(state, object_store);
+        table
+            .quad_statistics(&fetcher, max_concurrent_files(state))
+            .await
+            .map_err(|e| StorageError::Other(Box::new(e)))
+    }
+
+    fn sort_orders(&self) -> Vec<Vec<QuadComponent>> {
+        self.native_sort_orders().into_iter().flatten().collect()
     }
 
     async fn len(&self, state: &SessionState) -> Result<usize, StorageError> {
