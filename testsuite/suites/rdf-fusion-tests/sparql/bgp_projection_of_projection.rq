@@ -1,0 +1,6 @@
+PREFIX : <http://example.org/>
+SELECT ?v2 {
+  { ?x :p ?z { SELECT ?p { ?s :p 1 . ?y :p ?p } } }
+  UNION
+  { ?o :p ?p . _:b0 :p ?y . ?y :p ?z }
+}

@@ -343,10 +343,18 @@ fn pushdown_projection(plan: &LogicalPlan) -> DFResult<Option<LogicalPlan>> {
     }
 
     if changed {
+        // The patterns may no longer contain columns of the existing projection.
+        let existing_projection = bgp.projection.as_ref().map(|columns| {
+            columns
+                .iter()
+                .filter(|column| proj_required_columns.contains(*column))
+                .cloned()
+                .collect()
+        });
         let new_bgp = BgpNode::try_new(
             new_patterns,
             bgp.filters.clone(),
-            bgp.projection.clone(),
+            existing_projection,
             new_columns_to_decode,
         )?;
         // `BgpNode::try_new` decodes the columns of the filters again. Reporting an unchanged node

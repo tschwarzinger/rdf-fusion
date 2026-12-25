@@ -39,6 +39,7 @@
         :hash_language_tag
         :cast_time_to_date_time
         :same_term_error
+        :bgp_projection_of_projection
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -250,3 +251,10 @@
          [ qt:query  <same_term_error.rq> ;
            qt:data   <same_term_error.ttl> ] ;
     mf:result  <same_term_error.srx> .
+
+:bgp_projection_of_projection rdf:type mf:QueryEvaluationTest ;
+    mf:name "Projecting a basic graph pattern multiple times" ;
+    mf:action
+         [ qt:query  <bgp_projection_of_projection.rq> ;
+           qt:data   <bgp_projection_of_projection.ttl> ] ;
+    mf:result  <bgp_projection_of_projection.srx> .
