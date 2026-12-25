@@ -3,6 +3,7 @@ members = [
   "bench",
   "cli",
   "examples",
+  "fuzz",
   "lib/compute",
   "lib/extensions",
   "lib/common",
@@ -112,6 +113,7 @@ gungraun = "0.20"
 insta = { version = "1.49", features = ["filters"] }
 prettytable-rs = "0.10"
 text-diff = "0.4"
+tower = { version = "0.5", features = ["util"] }
 tempfile = "3.27"
 tokio-test = "0.4"
 
@@ -129,6 +131,14 @@ oxrdfio = { version = "0.2", features = ["async-tokio"] }
 sparesults = { version = "0.3", features = ["async-tokio"] }
 spareval = "0.2"
 spargebra = "0.4"
+
+# Fuzzing dependencies
+
+arbitrary = "1.5"
+# Only used as a reference for the fuzzer. The `rdf-12` feature must not be enabled, as feature
+# unification would change `oxrdf` for the entire workspace.
+oxigraph = { version = "0.5", default-features = false }
+sparql-smith = "=0.1.0-alpha.12"
 
 # Internal dependencies
 rdf-fusion-compute = { version = "=0.4.0-dev", path = "lib/compute" }
@@ -219,6 +229,15 @@ debug = true
 strip = false
 
 [profile.profiling-nonlto.package.snmalloc-sys]
+debug = false
+
+# Profile of the fuzzer (`just fuzz`): fast, but with the debug assertions of all crates.
+[profile.fuzz]
+inherits = "release-nonlto"
+debug = "line-tables-only"
+debug-assertions = true
+
+[profile.fuzz.package."*"]
 debug = false
 
 [profile.bench]

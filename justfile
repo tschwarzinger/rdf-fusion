@@ -45,6 +45,13 @@ lint-web:
 test profile="test":
     cargo test --workspace --exclude rdf-fusion-examples --exclude rdf-fusion-wasm --profile {{ profile }}
 
+# Fuzz all targets, including the real `rdf-fusion` binary (see `fuzz/README.md`). Arguments are passed
+# to the fuzzer, e.g. `just fuzz --target query --seed 1 --seconds 60`. Findings are written to
+# `target/fuzz-findings`.
+fuzz *args="--seconds 300":
+    cargo build --package rdf-fusion-fuzz --package rdf-fusion-cli --profile fuzz
+    RDF_FUSION_FUZZ_BIN=target/fuzz/rdf-fusion target/fuzz/rdf-fusion-fuzz run {{ args }}
+
 # Builds the `rdf-fusion` binary and runs the integration tests (`cli/tests/integration.py`) that use
 # every command on the demo data, including smoke tests of the SPARQL endpoint.
 test-integration profile="dev":

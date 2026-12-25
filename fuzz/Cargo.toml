@@ -1,0 +1,41 @@
+[package]
+name = "rdf-fusion-fuzz"
+publish = false
+version = "0.0.0"
+authors.workspace = true
+license.workspace = true
+description = "Fuzzer for RDF Fusion"
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "rdf-fusion-fuzz"
+path = "src/main.rs"
+doc = false
+
+[dependencies]
+anyhow.workspace = true
+arbitrary.workspace = true
+axum.workspace = true
+clap = { workspace = true, features = ["derive", "env"] }
+datafusion.workspace = true
+deltalake.workspace = true
+futures.workspace = true
+object_store.workspace = true
+oxigraph.workspace = true
+oxrdfio.workspace = true
+rdf-fusion.workspace = true
+rdf-fusion-sparql-parser.workspace = true
+rdf-fusion-web.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+spargebra.workspace = true
+sparql-smith.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "time"] }
+tower.workspace = true
+url.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,53 @@
+//! Records panics.
+
+use std::backtrace::Backtrace;
+use std::sync::{Arc, Mutex, PoisonError};
+
+/// Records the panics of all threads.
+///
+/// DataFusion runs parts of a query in separate tasks and turns their panics into errors. Hence,
+/// catching panics is not sufficient.
+#[derive(Debug, Clone, Default)]
+pub struct PanicRecorder {
+    first: Arc<Mutex<Option<String>>>,
+}
+
+impl PanicRecorder {
+    /// Installs a panic hook that records panics instead of printing them.
+    pub fn install() -> Self {
+        let recorder = Self::default();
+        let first = Arc::clone(&recorder.first);
+        std::panic::set_hook(Box::new(move |info| {
+            let message = info
+                .payload_as_str()
+                .unwrap_or("panic without message")
+                .replace('\n', " ");
+            let location = info.location().map(ToString::to_string).unwrap_or_default();
+            // Panics in the standard library (e.g., `unwrap`) already have the location of the
+            // caller. For dependencies, the frames of RDF Fusion are more helpful.
+            let backtrace = Backtrace::force_capture().to_string();
+            let frames = backtrace
+                .lines()
+                .map(str::trim)
+                .filter(|line| {
+                    line.contains("rdf_fusion") && !line.contains("rdf_fusion_fuzz")
+                })
+                .take(6)
+                .collect::<Vec<_>>()
+                .join("\n");
+            first
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get_or_insert(format!("{message} (at {location})\n{frames}"));
+        }));
+        recorder
+    }
+
+    /// Returns and clears the first recorded panic.
+    pub fn take(&self) -> Option<String> {
+        self.first
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+}
