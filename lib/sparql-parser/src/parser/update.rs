@@ -26,10 +26,10 @@ impl<'a> SparqlParser<'a> {
             if !self.consume_operator(";") {
                 break;
             }
+            prologue = self.parse_prologue()?;
             if self.at_end() {
                 break;
             }
-            prologue = self.parse_prologue()?;
         }
 
         if !self.at_end() {
@@ -206,13 +206,15 @@ impl<'a> SparqlParser<'a> {
 
         let mut delete = QuadPatterns::default();
         let mut insert = QuadPatterns::default();
-        if self.parse_keyword("DELETE") {
+        let has_delete = self.parse_keyword("DELETE");
+        if has_delete {
             delete = self.parse_quad_pattern()?;
         }
-        if self.parse_keyword("INSERT") {
+        let has_insert = self.parse_keyword("INSERT");
+        if has_insert {
             insert = self.parse_quad_pattern()?;
         }
-        if delete.is_empty() && insert.is_empty() {
+        if !has_delete && !has_insert {
             return self.expected("a DELETE or INSERT clause");
         }
 
@@ -374,6 +376,29 @@ mod tests {
         let update = parse_update("");
         assert!(update.operations.is_empty());
         assert!(update.trailing_prologue.is_empty());
+    }
+
+    #[test]
+    fn empty_templates() {
+        for input in [
+            "DELETE { } WHERE { ?s ?p ?o }",
+            "INSERT { } WHERE { ?s ?p ?o }",
+            "DELETE { } INSERT { } WHERE { ?s ?p ?o }",
+        ] {
+            assert_eq!(parse_update(input).operations.len(), 1, "{input}");
+        }
+        assert!(
+            SparqlParser::new("WITH <g> WHERE { ?s ?p ?o }", default_registry())
+                .parse_update()
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn trailing_prologue() {
+        let update = parse_update("CLEAR ALL ; PREFIX a: <a> BASE <b>");
+        assert_eq!(update.operations.len(), 1);
+        assert_eq!(update.trailing_prologue.len(), 2);
     }
 
     #[test]
