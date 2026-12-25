@@ -265,6 +265,49 @@ Sums of the medians in ms, without queries that fail in at least one variant. *N
   All of them contain Cartesian products. At 35.5M, one query times out (20 s) in all variants.
 - All variants that succeed return the same number of results.
 
+### Statistics from the page index
+
+Can the metadata that Parquet stores anyway replace the sketches? An experiment (not part of the code)
+executed the same optimizer with less information. The variants without sketches assume unique
+subjects and that the smaller set of terms is contained in the larger one. Sums of the medians in ms
+(Delta storage, default settings, 3 repetitions, 7 for skewed and BSBM):
+
+| Information per predicate | Format change | WDBench `COUNT`, 35.5M | DBLP, 10M | Skewed | BSBM, 1000 products |
+| --- | --- | ---: | ---: | ---: | ---: |
+| None (heuristic) | | 5539 | 1096 | 179 | 255 |
+| Row counts | no | 5410 | 1057 | 174 | 256 |
+| Min/max of the object pages | no | 3547 | 1083 | 146 | 269 |
+| Page sizes, best estimate | no | 4260 | 1106 | 147 | 259 |
+| Page sizes, lower end | no | 3464 | 1056 | 141 | 250 |
+| Skew-adjusted number of objects | one number | 3475 | 1069 | 145 | 250 |
+| Distinct subjects and objects | sketches | 4062 | 1071 | 141 | 251 |
+| Full statistics | sketches | 3915 | 1058 | 140 | 245 |
+
+- **Min/max** of the object pages (`GPOS`) only detects objects that fill entire pages (4096 rows). As
+  a distinct count, the geometric mean of its bounds is off by a factor of 45 (median).
+- **Page sizes** close this gap. Object ids are delta encoded, so a miniblock (64 values) without a
+  change needs no space. The size of a page in the offset index thus reveals the number of
+  miniblocks with changes. For predicates with at least 5 pages, the median error is 2.0 (p90: 4.4
+  for Wikidata, for which the threshold was chosen, and 4.5 for DBLP). If almost all miniblocks
+  contain changes, the page may have between `rows / 64` and `rows` distinct objects.
+- **The distinct count is the wrong target.** The size of a many-to-many join depends on the sum of
+  the squared frequencies. `rows² / sum(count²)` is the number of equally frequent objects that would
+  have the same self-join size. For example, `wdt:P166` has 152,568 distinct objects but only 2972
+  after this adjustment. This one number per predicate is better than the full statistics for Wikidata
+  and equal within the noise for the other datasets.
+- The lower end of the estimate from the page sizes is as good, probably because it is pessimistic
+  about many-to-many joins. This choice was made after seeing the results for Wikidata.
+- The regressions remain. The worst one (WDBench 17: 56 to 145–173 ms with min/max, page sizes, and
+  the skew-adjusted number) disappears without `IN` lists.
+- **Not covered:** the row count per predicate was exact. In practice, it is known up to the pages at
+  the boundaries. The files were sorted and compacted (one file per sort order). Many small files,
+  string columns, and correlated subjects are open.
+
+**DataFusion** (55.3) reads the `distinct_count` of the column chunks and uses it as
+`|L| * |R| / max(distinct)`. The Arrow writer does not write this value. It would not help either: it
+refers to a row group instead of a predicate, and the maximum over all row groups is used. However,
+the scans could report the estimate for their pattern as `ColumnStatistics::distinct_count`.
+
 ### Loading and file size
 
 | Dataset | Storage | Load off / on | Size of the quad tables off / on |
