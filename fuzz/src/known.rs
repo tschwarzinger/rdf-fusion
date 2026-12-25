@@ -66,17 +66,17 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         kinds: &[FailureKind::WrongResult],
         message: r"^(oxigraph|query|server|quads|update)\n",
         case: &[
-            r#"([?*]\s*\)*\s+(:|<|"|'|[-+.]?\d|true|false))|((:\w+|>|"\S*|\d|true|false)\s+[(^]*\s*[:<][^{}]*[*?]\s*\)*\s)"#,
+            r#"([?*]\s*\)*\s+(:|<|"|'|[-+.]?\d|true|false))|((:\w+|>|"\S*|\d|true|false)\s+[(^]*\s*([:<]|a\b)[^{}]*[*?]\s*\)*\s)"#,
         ],
         not_in_case: &[],
     },
     KnownIssue {
-        id: "oxigraph-construct-where-group-by",
+        id: "oxigraph-construct-group-by",
         owner: Owner::Oxigraph,
-        description: "Oxigraph rejects CONSTRUCT WHERE with GROUP BY",
+        description: "Oxigraph rejects ASK, CONSTRUCT, and DESCRIBE with GROUP BY",
         kinds: &[FailureKind::Acceptance],
         message: r"SELECT \* is not authorized with GROUP BY",
-        case: &[r"(?i)CONSTRUCT[^{}]*WHERE"],
+        case: &[r"(?i)CONSTRUCT|DESCRIBE|ASK"],
         not_in_case: &[],
     },
     KnownIssue {
@@ -99,6 +99,30 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         kinds: &[FailureKind::WrongResult],
         message: r#"^(oxigraph|query|server|quads|update)\n(?s).*unexpected [^\n]*"0"\^\^<[^>]*integer>"#,
         case: &[r"(?i)\bCOUNT\s*\(\s*(DISTINCT\s*)?[^?*\s]"],
+        not_in_case: &[],
+    },
+    KnownIssue {
+        id: "oxigraph-count-error-in-expression",
+        owner: Owner::Oxigraph,
+        description: "See oxigraph-count-error. The COUNT is part of another expression",
+        kinds: &[FailureKind::WrongResult],
+        message: r"^(oxigraph|query|server|quads|update)\n",
+        case: &[
+            r"(?i)\bCOUNT\s*\(\s*(DISTINCT\s*)?[^?*\s][^{}]*\)\s*([-+*/=<>!]|&&|\|\|)|([-+*/=<>!,]|&&|\|\|)\s*COUNT\s*\(\s*(DISTINCT\s*)?[^?*\s]",
+        ],
+        not_in_case: &[],
+    },
+    KnownIssue {
+        id: "oxigraph-boolean-value-of-ill-typed-literals",
+        owner: Owner::Oxigraph,
+        description: "Oxigraph raises an error for the effective boolean value of ill-typed boolean \
+                      and numeric literals. According to the specification, it is false",
+        kinds: &[FailureKind::WrongResult],
+        message: r"^(oxigraph|query|server|quads|update)\n",
+        case: &[
+            r#""(abc|1\.5|9{20}|300|1e0|x|maybe|TRUE)?"\^\^\S*(integer|byte|decimal|double|boolean)|"-1"\^\^\S*nonNeg"#,
+            r"(?i)\bIF\b|!|&&|\|\||FILTER|HAVING",
+        ],
         not_in_case: &[],
     },
     KnownIssue {
@@ -140,7 +164,17 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
                       error in SPARQL 1.1. Oxigraph returns false",
         kinds: &[FailureKind::WrongResult],
         message: r"^(oxigraph|query|server|quads|update)\n",
-        case: &[r"(?i)[^!<>]=|\bIN\b"],
+        case: &[r"(?i)[^<>]=|\bIN\b"],
+        not_in_case: &[],
+    },
+    KnownIssue {
+        id: "arithmetic-with-durations",
+        owner: Owner::Disputed,
+        description: "Oxigraph supports arithmetic operators for durations and dates. The \
+                      specification only defines them for numbers but allows additional ones",
+        kinds: &[FailureKind::WrongResult],
+        message: r"^(oxigraph|query|server|quads|update)\n",
+        case: &[r"(?i)duration", r#"\s[-+]\s|-["?$(]"#],
         not_in_case: &[],
     },
     KnownIssue {

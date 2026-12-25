@@ -146,6 +146,7 @@ impl Case {
         panics: &PanicRecorder,
     ) -> Option<Failure> {
         panics.take();
+        panics.take_caught();
         let future =
             for_each_case!(self, case => Box::pin(case.run(extensions)).boxed_local());
         let result = AssertUnwindSafe(future).catch_unwind().await;
@@ -153,10 +154,14 @@ impl Case {
         let panic = panics
             .take()
             .map(|message| Failure::new(FailureKind::Panic, "panic", message));
-        panic.or(match result {
+        panic.or_else(|| match result {
             Ok(Ok(())) => None,
             Ok(Err(failure)) => Some(failure),
-            Err(_) => Some(Failure::new(FailureKind::Panic, "panic", "unknown panic")),
+            Err(_) => {
+                let message = panics.take_caught();
+                let message = message.unwrap_or_else(|| "unknown panic".to_owned());
+                Some(Failure::new(FailureKind::Panic, "panic", message))
+            }
         })
     }
 

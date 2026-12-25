@@ -5,8 +5,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 /// The functions in which RDF Fusion catches the panics of its dependencies.
 const CAUGHT_IN: &[&str] = &[
-    "metadata::DFParquetMetadata>::fetch_metadata",
-    "rdf_fusion_storage_parquet::reader::validate_footer",
+    "fetch_metadata",
+    "validate_footer",
+    "stream::catch_unwind::CatchUnwind",
 ];
 
 /// Records the panics of all threads.
@@ -16,6 +17,8 @@ const CAUGHT_IN: &[&str] = &[
 #[derive(Debug, Clone, Default)]
 pub struct PanicRecorder {
     first: Arc<Mutex<Option<String>>>,
+    /// The last panic that should have been caught by RDF Fusion.
+    caught: Arc<Mutex<Option<String>>>,
 }
 
 impl PanicRecorder {
@@ -23,6 +26,7 @@ impl PanicRecorder {
     pub fn install() -> Self {
         let recorder = Self::default();
         let first = Arc::clone(&recorder.first);
+        let caught = Arc::clone(&recorder.caught);
         std::panic::set_hook(Box::new(move |info| {
             let message = info
                 .payload_as_str()
@@ -40,6 +44,8 @@ impl PanicRecorder {
                 .iter()
                 .any(|function| backtrace.contains(function))
             {
+                *caught.lock().unwrap_or_else(PoisonError::into_inner) =
+                    Some(format!("{message} (at {location})"));
                 return;
             }
             let frames = backtrace
@@ -57,6 +63,14 @@ impl PanicRecorder {
                 .get_or_insert(format!("{message} (at {location})\n{frames}"));
         }));
         recorder
+    }
+
+    /// Returns and clears the last panic that should have been caught by RDF Fusion.
+    pub fn take_caught(&self) -> Option<String> {
+        self.caught
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
     }
 
     /// Returns and clears the first recorded panic.
