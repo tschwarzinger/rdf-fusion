@@ -1,0 +1,2 @@
+PREFIX : <http://example.org/>
+SELECT ?s { ?s :p ?y . ?x ?x2 1 FILTER(IF(LANG(?y) = "en", ?s, ?y) = :a) }

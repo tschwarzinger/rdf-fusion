@@ -86,6 +86,18 @@ impl BgpNode {
     }
 }
 
+impl BgpNode {
+    /// Computes the schema for the filters. In contrast to the inputs, the schema contains the
+    /// decoded columns.
+    pub(crate) fn compute_filter_schema(&self) -> DFSchemaRef {
+        let merged_schema = crate::schema::merge_schemas(
+            self.patterns.iter().map(|p| p.schema().as_ref()),
+        );
+        compute_schema(merged_schema, None, &self.columns_to_decode)
+            .expect("Only fails for invalid projections")
+    }
+}
+
 /// Validates that all columns referenced in `exprs` exist in `schema`.
 fn validate_filter_columns(
     schema: &DFSchema,

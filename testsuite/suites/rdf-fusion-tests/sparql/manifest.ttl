@@ -70,6 +70,7 @@
         :order_by_equal_variables_in_union
         :string_argument_compatibility
         :string_functions_with_language_tags
+        :filter_function_across_patterns
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -505,3 +506,10 @@
          [ qt:query  <string_functions_with_language_tags.rq> ;
            qt:data   <string_functions_with_language_tags.ttl> ] ;
     mf:result  <string_functions_with_language_tags.srx> .
+
+:filter_function_across_patterns rdf:type mf:QueryEvaluationTest ;
+    mf:name "FILTER with functions across disconnected triple patterns" ;
+    mf:action
+         [ qt:query  <filter_function_across_patterns.rq> ;
+           qt:data   <filter_function_across_patterns.ttl> ] ;
+    mf:result  <filter_function_across_patterns.srx> .

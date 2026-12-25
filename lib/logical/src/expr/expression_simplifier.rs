@@ -1,3 +1,4 @@
+use crate::bgp::BgpNode;
 use crate::expr::scalars::try_extract_scalar_term;
 use crate::expr::{expr_data_type, unwrap_encoding_changes};
 use datafusion::common::tree_node::{Transformed, TreeNode, TreeNodeRecursion};
@@ -163,7 +164,11 @@ impl OptimizerRule for SimplifySparqlExpressionsRule {
             return Ok(Transformed::no(plan));
         }
 
-        let schema = if !plan.inputs().is_empty() {
+        let schema = if let LogicalPlan::Extension(extension) = &plan
+            && let Some(bgp) = extension.node.as_any().downcast_ref::<BgpNode>()
+        {
+            bgp.compute_filter_schema()
+        } else if !plan.inputs().is_empty() {
             DFSchemaRef::new(crate::schema::merge_input_schemas(&plan.inputs()))
         } else if let LogicalPlan::TableScan(_) = &plan {
             // There is special handling in DF for this. We just bail out for now.

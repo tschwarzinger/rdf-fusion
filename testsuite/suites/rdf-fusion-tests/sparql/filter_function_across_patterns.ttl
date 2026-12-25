@@ -1,0 +1,2 @@
+@prefix : <http://example.org/> .
+:a :p "x"@en ; :q 1 . :b :p "x", "x"@en ; :r :c . :c :p :a .
