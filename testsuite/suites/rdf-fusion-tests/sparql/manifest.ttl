@@ -59,6 +59,7 @@
         :filter_constant_variable_above_aggregate
         :count_distinct_constant_without_solutions
         :same_term_with_error
+        :filters_across_disconnected_patterns
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -410,3 +411,10 @@
          [ qt:query  <same_term_with_error.rq> ;
            qt:data   <same_term_with_error.ttl> ] ;
     mf:result  <same_term_with_error.srx> .
+
+:filters_across_disconnected_patterns rdf:type mf:QueryEvaluationTest ;
+    mf:name "Filters with a common variable across disconnected triple patterns" ;
+    mf:action
+         [ qt:query  <filters_across_disconnected_patterns.rq> ;
+           qt:data   <filters_across_disconnected_patterns.ttl> ] ;
+    mf:result  <filters_across_disconnected_patterns.srx> .

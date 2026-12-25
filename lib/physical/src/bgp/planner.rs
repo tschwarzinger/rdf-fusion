@@ -846,6 +846,14 @@ impl BgpPlanner {
                     return true;
                 }
 
+                // The column may have already been decoded for the filter of another join.
+                let needs_decode = needs_decode
+                    && [&left_schema, &right_schema].iter().any(|schema| {
+                        schema
+                            .field_with_name(name)
+                            .is_ok_and(|field| is_object_id_data_type(field.data_type()))
+                    });
+
                 if needs_decode {
                     if left_schema.index_of(name).is_ok() {
                         temp_decode_left.push((name.to_string(), name.to_string()));

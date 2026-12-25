@@ -1,0 +1,2 @@
+PREFIX : <http://example.org/>
+SELECT ?x ?y ?z { ?a :p ?x . ?b :q ?y . ?c :r ?z FILTER STRSTARTS(?y, ?x) FILTER STRSTARTS(?z, ?x) }
