@@ -1,0 +1,2 @@
+PREFIX : <http://example.org/>
+SELECT ?x { ?x :p ?y FILTER EXISTS { ?z :p? ?w } }

@@ -24,6 +24,7 @@
         :path_seeded_zero_or_one_forward
         :path_seeded_zero_or_one_backward
         :not_exists_disjoint
+        :exists_property_path_disjoint
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -130,3 +131,10 @@
          [ qt:query  <not_exists_disjoint.rq> ;
            qt:data   <not_exists_disjoint.ttl> ] ;
     mf:result  <not_exists_disjoint.srx> .
+
+:exists_property_path_disjoint rdf:type mf:QueryEvaluationTest ;
+    mf:name "EXISTS with a property path that shares no variables" ;
+    mf:action
+         [ qt:query  <exists_property_path_disjoint.rq> ;
+           qt:data   <exists_property_path_disjoint.ttl> ] ;
+    mf:result  <exists_property_path_disjoint.srx> .

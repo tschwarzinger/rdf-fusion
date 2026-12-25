@@ -11,7 +11,7 @@ use crate::paths::rewrite_property_path_node;
 use crate::patterns::PatternNode;
 use crate::patterns::rewrite_pattern_node;
 use crate::quad_pattern::QuadPatternNode;
-use datafusion::common::tree_node::{Transformed, TreeNode, TreeNodeRecursion};
+use datafusion::common::tree_node::{Transformed, TreeNodeRecursion};
 use datafusion::logical_expr::{Extension, LogicalPlan, UserDefinedLogicalNode};
 use datafusion::optimizer::{OptimizerConfig, OptimizerRule};
 use rdf_fusion_common::DFResult;
@@ -25,6 +25,9 @@ use rdf_fusion_extensions::RdfFusionContextView;
 /// SPARQL joins) always build on already-lowered inputs. Each individual lowering is fully
 /// responsible for lowering the nodes it produces (e.g. a property path is lowered into
 /// patterns which are in turn lowered), so a single pass over the original plan is sufficient.
+///
+/// The rule also lowers the plans of subqueries (i.e., the patterns of `EXISTS`), as DataFusion
+/// does not run this rule for them.
 #[derive(Debug)]
 pub struct RdfFusionLoweringRule {
     /// The RDF Fusion configuration.
@@ -84,7 +87,7 @@ impl OptimizerRule for RdfFusionLoweringRule {
             return Ok(Transformed::no(plan));
         }
 
-        plan.transform_down_up(
+        plan.transform_down_up_with_subqueries(
             |plan| {
                 if is_bgp_or_quad_pattern(&plan) {
                     Ok(Transformed::new(plan, false, TreeNodeRecursion::Jump))
@@ -113,7 +116,7 @@ fn is_bgp_or_quad_pattern(plan: &LogicalPlan) -> bool {
 
 fn contains_lowerable_node(plan: &LogicalPlan) -> DFResult<bool> {
     let mut found = false;
-    plan.apply(|plan| {
+    plan.apply_with_subqueries(|plan| {
         let LogicalPlan::Extension(Extension { node }) = plan else {
             return Ok(TreeNodeRecursion::Continue);
         };
