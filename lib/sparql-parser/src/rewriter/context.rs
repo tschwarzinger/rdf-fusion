@@ -51,7 +51,7 @@ impl RewriterContext {
         self.base_iri.as_ref()
     }
 
-    /// Resolves an IRI using the base iri.
+    /// Resolves an IRI using the base iri. Returns an error for relative IRIs without a base IRI.
     pub fn resolve_iri(&self, iri: &ast::Iri) -> Result<NamedNode, SparqlParseError> {
         match iri {
             ast::Iri::IriRef(r) => {
@@ -64,7 +64,11 @@ impl RewriterContext {
                     })?;
                     Ok(NamedNode::new_unchecked(resolved.as_str().to_string()))
                 } else {
-                    Ok(NamedNode::new_unchecked(r.value.clone().into_owned()))
+                    NamedNode::new(r.value.clone()).map_err(|e| {
+                        SparqlParseError::new_without_span(format!(
+                            "Invalid IRI '{iriref}': {e}. Relative IRIs require a base IRI"
+                        ))
+                    })
                 }
             }
             ast::Iri::PrefixedName(p) => {
@@ -227,5 +231,28 @@ impl RewriterContextBuilder {
             base_iri: self.base_iri,
             prefixes: self.prefixes,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::borrow::Cow;
+
+    #[test]
+    fn relative_iris_require_a_base_iri() {
+        let relative = ast::Iri::IriRef(ast::IriRef {
+            value: Cow::Borrowed("a"),
+            span: crate::span::Span::new(0, 3),
+        });
+        let context = RewriterContextBuilder::default().build();
+        assert!(context.resolve_iri(&relative).is_err());
+
+        let base = Iri::parse("http://example.org/".to_owned()).unwrap();
+        let context = RewriterContextBuilder::default()
+            .with_base_iri(base)
+            .build();
+        let resolved = context.resolve_iri(&relative).unwrap();
+        assert_eq!(resolved.as_str(), "http://example.org/a");
     }
 }
