@@ -35,6 +35,7 @@
         :ill_typed_literal_functions
         :in_unbound
         :equal_different_kinds
+        :str_blank_node
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -218,3 +219,10 @@
          [ qt:query  <equal_different_kinds.rq> ;
            qt:data   <equal_different_kinds.ttl> ] ;
     mf:result  <equal_different_kinds.srx> .
+
+:str_blank_node rdf:type mf:QueryEvaluationTest ;
+    mf:name "STR of a blank node is an error" ;
+    mf:action
+         [ qt:query  <str_blank_node.rq> ;
+           qt:data   <str_blank_node.ttl> ] ;
+    mf:result  <str_blank_node.srx> .

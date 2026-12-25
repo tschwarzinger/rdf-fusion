@@ -1,0 +1,1 @@
+@prefix : <http://example.org/> . _:x :p 1 .

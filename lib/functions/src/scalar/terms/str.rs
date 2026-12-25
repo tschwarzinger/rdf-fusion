@@ -1,6 +1,8 @@
 use crate::scalar::error::SparqlUDFCreationError;
 use crate::scalar::signature::SparqlUDFTypeSignatureBuilder;
-use datafusion::arrow::array::{Array, StringArray};
+use datafusion::arrow::array::{Array, AsArray, BooleanArray, StringArray};
+use datafusion::arrow::buffer::NullBuffer;
+use datafusion::arrow::compute::nullif;
 use datafusion::arrow::datatypes::DataType;
 use datafusion::common::internal_err;
 use datafusion::logical_expr::{
@@ -9,7 +11,7 @@ use datafusion::logical_expr::{
 use itertools::repeat_n;
 use rdf_fusion_common::DFResult;
 use rdf_fusion_common::vocab::xsd;
-use rdf_fusion_encoding::plain_term::PlainTermArray;
+use rdf_fusion_encoding::plain_term::{PlainTermArray, PlainTermType};
 use rdf_fusion_encoding::typed_family::StringFamilyArray;
 use rdf_fusion_encoding::{EncodingArray, RdfFusionEncodings, TermEncoding};
 use rdf_fusion_extensions::functions::BuiltinName;
@@ -83,6 +85,16 @@ impl ScalarUDFImpl for StrSparqlUDF {
             let tf_encoding = self.encodings.typed_family();
             let tf_array = tf_encoding.try_new_array(input)?;
             let printed = tf_array.pretty_print()?;
+            // The STR of a blank node is an error.
+            let blank_node_type_id = tf_encoding.blank_node_family_type_id();
+            let is_blank_node = tf_array
+                .inner()
+                .as_union()
+                .type_ids()
+                .iter()
+                .map(|type_id| Some(*type_id == blank_node_type_id))
+                .collect::<BooleanArray>();
+            let printed = nullif(&printed, &is_blank_node)?.as_string().clone();
             let result = tf_encoding
                 .create_array_from_family(StringFamilyArray::new_simple(printed))?;
             Ok(ColumnarValue::Array(result.into_array_ref()))
@@ -95,7 +107,16 @@ impl ScalarUDFImpl for StrSparqlUDF {
 fn impl_str_plain_term(array: &PlainTermArray) -> PlainTermArray {
     let parts = array.as_parts();
     let len = array.len();
-    let nulls = array.inner().nulls().cloned();
+    let nulls = parts
+        .term_type
+        .iter()
+        .enumerate()
+        .map(|(i, term_type)| {
+            array.inner().is_valid(i)
+                && term_type != Some(PlainTermType::BlankNode.into())
+        })
+        .collect::<NullBuffer>();
+    let nulls = Some(nulls);
 
     let value = parts.value.clone();
     let data_types = StringArray::from_iter_values(repeat_n(xsd::STRING.as_str(), len));
@@ -127,8 +148,8 @@ mod tests {
         +----------------------------------------------------------------------------------------------+-------------------------------------------------------------------+
         | {rdf-fusion.null=}                                                                           | {rdf-fusion.null=}                                                |
         | {rdf-fusion.iri=http://example.com/test}                                                     | {rdf-fusion.strings={value: http://example.com/test, language: }} |
-        | {rdf-fusion.blank-node=my-blank-node}                                                        | {rdf-fusion.strings={value: my-blank-node, language: }}           |
-        | {rdf-fusion.blank-node=123456}                                                               | {rdf-fusion.strings={value: 123456, language: }}                  |
+        | {rdf-fusion.blank-node=my-blank-node}                                                        | {rdf-fusion.null=}                                                |
+        | {rdf-fusion.blank-node=123456}                                                               | {rdf-fusion.null=}                                                |
         | {rdf-fusion.numeric={integer=10}}                                                            | {rdf-fusion.strings={value: 10, language: }}                      |
         | {rdf-fusion.numeric={float=10.0}}                                                            | {rdf-fusion.strings={value: 10, language: }}                      |
         | {rdf-fusion.numeric={float=0.0}}                                                             | {rdf-fusion.strings={value: 0, language: }}                       |

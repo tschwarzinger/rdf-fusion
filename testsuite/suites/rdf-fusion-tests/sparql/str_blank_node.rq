@@ -1,0 +1,3 @@
+PREFIX : <http://example.org/>
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+SELECT (COALESCE(STR(?x), 1) AS ?a) (COALESCE(STR(MAX(?x)), 1) AS ?b) { ?x :p ?y } GROUP BY ?x
