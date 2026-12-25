@@ -625,6 +625,7 @@ impl SwitchableQuadTables for DeltaSwitchableQuadTables {
         )
         .map_err(|e| datafusion::error::DataFusionError::External(Box::new(e)))?
         .with_edge_page_refinement(false)
+        .with_bloom_filter_pruning(false)
         .with_additional_filter(filter)
         .build()
         .await

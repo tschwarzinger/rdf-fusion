@@ -72,6 +72,13 @@ impl SortedPruningConfig {
         self
     }
 
+    /// Configures whether Bloom filters are checked. They are never checked if
+    /// `bloom_filter_on_read` is disabled.
+    pub fn with_bloom_filter_pruning(mut self, bloom_filter_pruning: bool) -> Self {
+        self.bloom_filter &= bloom_filter_pruning;
+        self
+    }
+
     /// Returns the Arrow schema of the table being pruned.
     pub fn schema(&self) -> &Schema {
         self.schema.inner().as_ref()

@@ -161,6 +161,7 @@ impl SwitchableQuadTables for ParquetQuadStorageSnapshot {
     ) -> DFResult<Arc<dyn ExecutionPlan>> {
         self.scan_builder(idx, pattern, projection, state, num_partitions)
             .with_edge_page_refinement(false)
+            .with_bloom_filter_pruning(false)
             .with_additional_filter(filter)
             .build()
             .await

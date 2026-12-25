@@ -77,6 +77,7 @@ pub struct ParquetQuadScanBuilder<'a> {
     pushdown_projection: PushdownProjection,
     eager_pruning: bool,
     edge_page_refinement: bool,
+    bloom_filter_pruning: bool,
     split_file_groups: Option<usize>,
     additional_filter: Option<Expr>,
     quad_table_switch: Option<QuadTableSwitch>,
@@ -100,6 +101,7 @@ impl<'a> ParquetQuadScanBuilder<'a> {
             pushdown_projection: PushdownProjection::No,
             eager_pruning: false,
             edge_page_refinement: true,
+            bloom_filter_pruning: true,
             split_file_groups: None,
             additional_filter: None,
             quad_table_switch: None,
@@ -147,6 +149,16 @@ impl<'a> ParquetQuadScanBuilder<'a> {
     /// remaining rows when the scan executes.
     pub fn with_edge_page_refinement(mut self, edge_page_refinement: bool) -> Self {
         self.edge_page_refinement = edge_page_refinement;
+        self
+    }
+
+    /// Defines whether eager pruning checks Bloom filters (enabled by default, if
+    /// `bloom_filter_on_read` is enabled).
+    ///
+    /// Each Bloom filter is read with a separate request, which is usually not worthwhile if the
+    /// scan looks up its values in the sort order of the quad table.
+    pub fn with_bloom_filter_pruning(mut self, bloom_filter_pruning: bool) -> Self {
+        self.bloom_filter_pruning = bloom_filter_pruning;
         self
     }
 
@@ -483,7 +495,8 @@ impl<'a> ParquetQuadScanBuilder<'a> {
             self.encoding.quad_schema(),
             combined_logical_filter,
         )
-        .with_edge_page_refinement(self.edge_page_refinement);
+        .with_edge_page_refinement(self.edge_page_refinement)
+        .with_bloom_filter_pruning(self.bloom_filter_pruning);
         let pruner = SortedTablePruner::new(
             &fetcher,
             reader_factory.as_ref(),
