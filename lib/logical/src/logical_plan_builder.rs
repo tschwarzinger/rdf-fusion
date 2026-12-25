@@ -17,7 +17,7 @@ use datafusion::common::{
 };
 use datafusion::common::{ExprSchema, ScalarValue};
 use datafusion::functions_aggregate::first_last::first_value;
-use datafusion::logical_expr::utils::expr_to_columns;
+use datafusion::logical_expr::utils::{expr_to_columns, split_conjunction};
 use datafusion::logical_expr::{
     BinaryExpr, Expr, Extension, LogicalPlan, LogicalPlanBuilder, Operator, Sort,
     SortExpr, UserDefinedLogicalNode, col,
@@ -149,33 +149,11 @@ impl RdfFusionLogicalPlanBuilder {
                 .expr_builder(expression)?
                 .build_effective_boolean_value()?,
         };
-        if expression.column_refs().is_empty()
-            && contains_scalar_subquery(&expression)?
-            && contains_global_aggregate(decoded.plan_builder.plan())?
-        {
-            return decoded.filter_global_aggregate(expression);
-        }
-
         Ok(Self::new_with_builder(
             decoded.context.clone(),
-            decoded.plan_builder.filter(expression)?,
+            protect_global_aggregates(decoded.plan_builder, &expression)?
+                .filter(expression)?,
         ))
-    }
-
-    /// Applies a filter without references to the columns of the current plan.
-    ///
-    /// DataFusion pushes these filters into the input of an aggregation, even if the aggregation
-    /// does not have groups. This is wrong, as such an aggregation also returns a row for an empty
-    /// input. Therefore, this method evaluates the filter on a separate row.
-    fn filter_global_aggregate(self, expression: Expr) -> DFResult<Self> {
-        const CONDITION: &str = "__condition__";
-        let columns = self.schema().columns();
-        let condition = LogicalPlanBuilder::empty(true)
-            .project([lit(true).alias(CONDITION)])?
-            .filter(expression)?
-            .build()?;
-        Self::new_with_builder(self.context, self.plan_builder.cross_join(condition)?)
-            .select_columns(columns)
     }
 
     /// Extends the current plan with a new variable binding.
@@ -236,6 +214,13 @@ impl RdfFusionLogicalPlanBuilder {
         }
 
         let (lhs, rhs) = lhs.align_encodings_of_common_columns(rhs)?;
+        let rhs = match &filter {
+            Some(filter) => {
+                protect_global_aggregates(LogicalPlanBuilder::new(rhs), filter)?
+                    .build()?
+            }
+            None => rhs,
+        };
         let join_node = SparqlJoinNode::try_new(
             context.encodings().clone(),
             lhs.build()?,
@@ -1067,16 +1052,32 @@ fn expect_expressions<const N: usize>(exprs: Vec<Expr>) -> DFResult<[Expr; N]> {
         .map_err(|_| internal_datafusion_err!("Unexpected number of expressions."))
 }
 
-/// Returns whether `expr` contains a scalar subquery.
-fn contains_scalar_subquery(expr: &Expr) -> DFResult<bool> {
-    expr.exists(|expr| Ok(matches!(expr, Expr::ScalarSubquery(_))))
-}
-
-/// Returns whether `plan` contains an aggregation without groups.
-fn contains_global_aggregate(plan: &LogicalPlan) -> DFResult<bool> {
-    plan.exists(|plan| {
-        Ok(matches!(plan, LogicalPlan::Aggregate(a) if a.group_expr.is_empty()))
-    })
+/// Prevents that DataFusion pushes `filter` into the input of an aggregation without groups.
+///
+/// DataFusion pushes filters that do not reference a column into the input of all aggregations.
+/// This is wrong if the aggregation does not have groups, as it also returns a row for an empty
+/// input. Filters are not pushed through limits. A limit of one row does not change the result, as
+/// these aggregations always return a single row.
+fn protect_global_aggregates(
+    plan: LogicalPlanBuilder,
+    filter: &Expr,
+) -> DFResult<LogicalPlanBuilder> {
+    let is_affected = split_conjunction(filter)
+        .iter()
+        .any(|expr| expr.column_refs().is_empty());
+    if !is_affected {
+        return Ok(plan);
+    }
+    let plan = plan.build()?.transform_down(|plan| {
+        Ok(match &plan {
+            LogicalPlan::Aggregate(a) if a.group_expr.is_empty() => {
+                let plan = LogicalPlanBuilder::new(plan).limit(0, Some(1))?.build()?;
+                Transformed::new(plan, true, TreeNodeRecursion::Jump)
+            }
+            _ => Transformed::no(plan),
+        })
+    })?;
+    Ok(LogicalPlanBuilder::new(plan.data))
 }
 
 /// Adds a Boolean column with the given `name` to `plan` that is true if the correlated

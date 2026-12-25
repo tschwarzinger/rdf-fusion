@@ -50,6 +50,7 @@
         :strlang_invalid
         :join_computed_values
         :optional_exists_mixed_encodings
+        :optional_false_aggregate
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -338,3 +339,10 @@
          [ qt:query  <optional_exists_mixed_encodings.rq> ;
            qt:data   <optional_exists_mixed_encodings.ttl> ] ;
     mf:result  <optional_exists_mixed_encodings.srx> .
+
+:optional_false_aggregate rdf:type mf:QueryEvaluationTest ;
+    mf:name "Filter without variables on an optional aggregate" ;
+    mf:action
+         [ qt:query  <optional_false_aggregate.rq> ;
+           qt:data   <optional_false_aggregate.ttl> ] ;
+    mf:result  <optional_false_aggregate.srx> .

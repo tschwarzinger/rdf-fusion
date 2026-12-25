@@ -1,0 +1,3 @@
+PREFIX : <http://example.org/>
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+SELECT * { OPTIONAL { { SELECT (COUNT(*) AS ?c) {} } FILTER(false) } }
