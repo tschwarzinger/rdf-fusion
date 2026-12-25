@@ -7,8 +7,21 @@ use rdf_fusion_fuzz::rng::case_seed;
 use rdf_fusion_fuzz::runner::Runner;
 use std::time::Duration;
 
+/// Deeply nested queries require a larger stack in builds without optimizations. The fuzzer itself
+/// uses optimizations and the default size.
+const STACK_SIZE: usize = 256 * 1024 * 1024;
+
 #[test]
 fn smoke_run_has_no_findings() {
+    std::thread::Builder::new()
+        .stack_size(STACK_SIZE)
+        .spawn(smoke_run)
+        .expect("Can spawn a thread")
+        .join()
+        .expect("The smoke run has findings");
+}
+
+fn smoke_run() {
     let runner = Runner::new(Extensions::default()).expect("Can create a runner");
     let options = MinimizeOptions {
         max_attempts: 200,

@@ -20,7 +20,7 @@ struct Arguments {
 
 #[derive(Args, Clone)]
 struct TargetArguments {
-    /// The targets to run. Defaults to all targets that do not need the `rdf-fusion` binary.
+    /// The targets to run. Defaults to all targets. The `cli` target requires `--bin`.
     #[arg(short, long, value_enum, value_delimiter = ',')]
     target: Vec<Target>,
     /// The `rdf-fusion` binary for the `cli` target
@@ -31,7 +31,9 @@ struct TargetArguments {
 impl TargetArguments {
     fn targets(&self) -> anyhow::Result<Vec<Target>> {
         let targets = if self.target.is_empty() {
-            Target::IN_PROCESS.to_vec()
+            let mut targets = Target::IN_PROCESS.to_vec();
+            targets.extend(self.bin.is_some().then_some(Target::Cli));
+            targets
         } else {
             self.target.clone()
         };
