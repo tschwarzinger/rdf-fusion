@@ -1,0 +1,9 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+Projection: ENC_PT(x) AS x, ENC_PT(y) AS y
+  Extend: variable=?y, expression=STRENDS(Union 3:{value:abc,language:en}, Union 3:{value:b,language:en})
+    Extend: variable=?x, expression=CONTAINS(Union 3:{value:abc,language:en}, Union 3:{value:b,language:en})
+      EmptyRelation: rows=1

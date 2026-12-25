@@ -1,0 +1,9 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+Projection: ENC_PT(y) AS y
+  Projection: y
+    Extend: variable=?y, expression=xsd:decimal(ENC_TF(x))
+      QuadPattern: triple_pattern=[?s <http://example.org/p> ?x]

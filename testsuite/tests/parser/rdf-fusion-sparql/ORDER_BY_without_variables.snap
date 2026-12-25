@@ -1,0 +1,7 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+Sort: AS_SORTABLE_BYTES(RAND()) ASC NULLS FIRST
+  EmptyRelation: rows=1

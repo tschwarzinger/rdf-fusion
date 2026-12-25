@@ -1,0 +1,11 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+Projection: y AS y, s AS s, ENC_PT(v2) AS v2
+  Projection: y, s, v2
+    SparqlJoin: Left 
+      QuadPattern: triple_pattern=[?y <http://example.org/p> ?s]
+      Aggregate: groupBy=[[]], aggr=[[SUM(Union 0:NULL) AS v1, COUNT(Struct({term_type:,value:,data_type:,language_tag:})) AS v2]]
+        EmptyRelation: rows=1

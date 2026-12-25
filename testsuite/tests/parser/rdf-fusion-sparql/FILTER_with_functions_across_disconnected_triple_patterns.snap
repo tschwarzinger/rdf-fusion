@@ -1,0 +1,10 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+Projection: s
+  Filter: EBV(EQ(IF(EQ(ENC_TF(LANG(y)), Union 3:{value:en,language:}), ENC_TF(s), ENC_TF(y)), Union 2:http://example.org/a))
+    BasicGraphPattern: 
+      QuadPattern: triple_pattern=[?s <http://example.org/p> ?y]
+      QuadPattern: triple_pattern=[?x ?x2 "1"^^<http://www.w3.org/2001/XMLSchema#integer>]

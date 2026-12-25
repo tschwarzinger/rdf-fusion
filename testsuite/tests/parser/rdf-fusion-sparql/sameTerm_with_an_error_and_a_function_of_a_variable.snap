@@ -1,0 +1,10 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+Projection: x
+  Filter: ENC_PT(xsd:dateTime(CONCAT())) = COALESCE(y, Struct({term_type:2,value:1,data_type:http://www.w3.org/2001/XMLSchema#integer,language_tag:}))
+    BasicGraphPattern: 
+      QuadPattern: triple_pattern=[?s <http://example.org/r> ?y]
+      QuadPattern: triple_pattern=[<http://example.org/a> <http://example.org/p> ?x]

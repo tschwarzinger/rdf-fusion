@@ -1,0 +1,11 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+Projection: ENC_PT(double) AS double, ENC_PT(float) AS float, ENC_PT(decimal) AS decimal, ENC_PT(positive) AS positive
+  Extend: variable=?positive, expression=ROUND(Union 5:1:2.5)
+    Extend: variable=?decimal, expression=ROUND(Union 5:2:-2.500000000000000000)
+      Extend: variable=?float, expression=ROUND(xsd:float(Union 5:2:-2.500000000000000000))
+        Extend: variable=?double, expression=ROUND(Union 5:1:-2.5)
+          EmptyRelation: rows=1
