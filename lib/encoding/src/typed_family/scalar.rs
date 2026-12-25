@@ -35,6 +35,18 @@ impl TypedFamilyScalar {
 
     /// Creates a new [`TypedFamilyScalar`] without checking invariants.
     pub fn new_unchecked(encoding: TypedFamilyEncodingRef, inner: ScalarValue) -> Self {
+        // DataFusion also creates null values without a type id (e.g., for missing columns).
+        let inner = match inner {
+            ScalarValue::Union(None, fields, mode) => ScalarValue::Union(
+                Some((
+                    TypedFamilyEncoding::NULL_TYPE_ID,
+                    Box::new(ScalarValue::Null),
+                )),
+                fields,
+                mode,
+            ),
+            inner => inner,
+        };
         Self { encoding, inner }
     }
 

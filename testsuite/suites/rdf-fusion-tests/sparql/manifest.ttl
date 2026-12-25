@@ -33,6 +33,7 @@
         :order_by_numbers
         :order_by_ill_typed_literal
         :ill_typed_literal_functions
+        :in_unbound
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -202,3 +203,10 @@
          [ qt:query  <ill_typed_literal_functions.rq> ;
            qt:data   <ill_typed_literal_functions.ttl> ] ;
     mf:result  <ill_typed_literal_functions.srx> .
+
+:in_unbound rdf:type mf:QueryEvaluationTest ;
+    mf:name "IN with only unbound variables" ;
+    mf:action
+         [ qt:query  <in_unbound.rq> ;
+           qt:data   <in_unbound.ttl> ] ;
+    mf:result  <in_unbound.srx> .
