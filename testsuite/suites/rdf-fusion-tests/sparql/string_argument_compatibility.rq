@@ -1,0 +1,2 @@
+PREFIX : <http://example.org/>
+SELECT (COALESCE(CONTAINS("a", ?x), "error") AS ?contains) (COALESCE(STRSTARTS("a", ?x), "error") AS ?starts) (COALESCE(STRENDS("a", ?x), "error") AS ?ends) (COALESCE(STRBEFORE("a", ?x), "error") AS ?before) { ?s :p ?x }

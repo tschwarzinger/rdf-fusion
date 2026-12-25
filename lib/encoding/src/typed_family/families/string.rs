@@ -11,7 +11,7 @@ use datafusion::arrow::array::{
 use datafusion::arrow::buffer::NullBuffer;
 use datafusion::arrow::compute::kernels::cmp::eq;
 use datafusion::arrow::compute::{
-    and, cast, filter, is_not_null, is_null, not, nullif, or,
+    and, cast, filter, is_not_null, is_null, not, nullif, or, prep_null_mask_filter,
 };
 use datafusion::arrow::datatypes::{DataType, Field, Fields};
 use datafusion::arrow::error::ArrowError;
@@ -357,7 +357,8 @@ impl StringFamilyArray {
         let res = kernel(values, other_values)?;
 
         let is_rhs_lang_null = is_null(other_languages)?;
-        let is_lang_eq = eq(languages, other_languages)?;
+        // A missing language tag is not equal to a language tag.
+        let is_lang_eq = prep_null_mask_filter(&eq(languages, other_languages)?);
         let compatibility_mask = or(&is_rhs_lang_null, &is_lang_eq)?;
 
         let final_res = nullif(&res, &not(&compatibility_mask)?)?;

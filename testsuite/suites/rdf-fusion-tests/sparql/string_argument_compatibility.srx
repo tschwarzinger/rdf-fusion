@@ -1,0 +1,25 @@
+<?xml version="1.0"?>
+<sparql xmlns="http://www.w3.org/2005/sparql-results#">
+  <head>
+    <variable name="contains"/>
+    <variable name="starts"/>
+    <variable name="ends"/>
+    <variable name="before"/>
+  </head>
+  <results>
+    <result>
+      <binding name="contains">
+        <literal>error</literal>
+      </binding>
+      <binding name="starts">
+        <literal>error</literal>
+      </binding>
+      <binding name="ends">
+        <literal>error</literal>
+      </binding>
+      <binding name="before">
+        <literal>error</literal>
+      </binding>
+    </result>
+  </results>
+</sparql>

@@ -202,7 +202,7 @@ mod tests {
         | {rdf-fusion.strings={value: foobar, language: en}} | {rdf-fusion.strings={value: foo, language: }}   | {rdf-fusion.boolean=true}             |
         | {rdf-fusion.strings={value: foobar, language: en}} | {rdf-fusion.strings={value: foo, language: en}} | {rdf-fusion.boolean=true}             |
         | {rdf-fusion.strings={value: foobar, language: de}} | {rdf-fusion.strings={value: foo, language: en}} | {rdf-fusion.null=}                    |
-        | {rdf-fusion.strings={value: foobar, language: }}   | {rdf-fusion.strings={value: foo, language: en}} | {rdf-fusion.boolean=true}             |
+        | {rdf-fusion.strings={value: foobar, language: }}   | {rdf-fusion.strings={value: foo, language: en}} | {rdf-fusion.null=}                    |
         +----------------------------------------------------+-------------------------------------------------+---------------------------------------+
         "
         );
@@ -236,7 +236,7 @@ mod tests {
         | {rdf-fusion.strings={value: foobar, language: en}} | {rdf-fusion.strings={value: bar, language: }}   | {rdf-fusion.boolean=true}           |
         | {rdf-fusion.strings={value: foobar, language: en}} | {rdf-fusion.strings={value: bar, language: en}} | {rdf-fusion.boolean=true}           |
         | {rdf-fusion.strings={value: foobar, language: de}} | {rdf-fusion.strings={value: bar, language: en}} | {rdf-fusion.null=}                  |
-        | {rdf-fusion.strings={value: foobar, language: }}   | {rdf-fusion.strings={value: bar, language: en}} | {rdf-fusion.boolean=true}           |
+        | {rdf-fusion.strings={value: foobar, language: }}   | {rdf-fusion.strings={value: bar, language: en}} | {rdf-fusion.null=}                  |
         +----------------------------------------------------+-------------------------------------------------+-------------------------------------+
         "
         );
