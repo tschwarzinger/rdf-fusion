@@ -36,6 +36,13 @@ const SWITCH_FACTOR: usize = 4;
 /// which no lookup improves on.
 const MIN_PLANNED_PAGES: usize = 32;
 
+/// The minimum number of pages of the planned scan per value for considering other quad tables.
+///
+/// Usually, the alternative scan reads a page for every value. With fewer planned pages than this,
+/// [`SWITCH_FACTOR`] requires that more than two values share a page on average. This is unlikely,
+/// and planning the alternative scan gets more expensive with every value.
+const MIN_PLANNED_PAGES_PER_VALUE: usize = 2;
+
 /// The quad tables that a [`QuadTableSwitch`] can switch between. All quad tables contain the same
 /// quads.
 #[async_trait]
@@ -75,9 +82,9 @@ pub trait SwitchableQuadTables: Debug + Send + Sync {
 ///    scan already reads only the pages that may contain the values (see `KeyedScan`).
 /// 2. **Count the planned pages.** The planned scan reads the pages of the lookup column that
 ///    overlap the rows selected by its pruning, including the pruning with the IN lists. If these
-///    are fewer than `MIN_PLANNED_PAGES`, planning another scan would take longer than reading
-///    them, and the scan keeps the planned quad table without loading any metadata of the other
-///    quad table.
+///    are fewer than `MIN_PLANNED_PAGES`, or fewer than `MIN_PLANNED_PAGES_PER_VALUE` for every
+///    value of the lookup, planning another scan would likely take longer than it saves. Then, the
+///    scan keeps the planned quad table without loading any metadata of the other quad table.
 /// 3. **Count the alternative pages.** The alternative scan is planned with eager pruning, using
 ///    the IN lists of all columns as an additional filter (see `in_list_filter`). Its pruning
 ///    binary searches the values of the lookup column in the page index of the quad table.
@@ -255,6 +262,11 @@ impl QuadTableSwitch {
         if planned_pages < MIN_PLANNED_PAGES {
             return Ok(SwitchDecision::kept(format!(
                 "the planned scan reads only {planned_pages} pages"
+            )));
+        }
+        if planned_pages < num_values.saturating_mul(MIN_PLANNED_PAGES_PER_VALUE) {
+            return Ok(SwitchDecision::kept(format!(
+                "the planned scan reads only {planned_pages} pages for {num_values} values"
             )));
         }
 

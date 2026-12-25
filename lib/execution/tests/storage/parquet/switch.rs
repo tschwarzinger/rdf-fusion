@@ -161,7 +161,7 @@ async fn test_switch_keeps_planned_scan_for_non_selective_join() {
       HashJoinExec (CollectLeft, on=[author])
     scans:
       [ex:pub100 ex:authoredBy ?author] (no dynamic filter) -> none
-      [?author ex:name ?name] (filter: subject IN) -> [kept: Native(GSPO) reads 100 pages for 100 values, which are not clearly fewer than 199 pages]
+      [?author ex:name ?name] (filter: subject IN) -> [kept: the planned scan reads only 199 pages for 100 values]
     ");
     // By default, a kept quad table is not shown.
     assert!(
@@ -596,5 +596,49 @@ async fn test_switch_is_not_considered_for_small_scans() {
     scans:
       [ex:pub1 ex:authoredBy ?author] (no dynamic filter) -> none
       [?author ex:name ?name] (filter: subject IN) -> [kept: the planned scan reads only 20 pages]
+    ");
+}
+
+#[tokio::test]
+async fn test_switch_is_not_considered_for_too_many_values() {
+    // The authors are spread over all 20,000 authors, i.e., they do not share pages. The planned
+    // scan reads the 200 pages of all names.
+    let mut ntriples = test_ntriples();
+    for num_authors in [40, 120] {
+        for i in 0..num_authors {
+            let author = i * (20_000 / num_authors);
+            ntriples.push_str(&format!(
+                "<http://example.org/group{num_authors}> <http://example.org/hasMember> <http://example.org/author{author:05}> .\n"
+            ));
+        }
+    }
+    let env = create_switch_test_with(ntriples, &["NATIVE(GPOS)", "NATIVE(GSPO)"]).await;
+    let run = async |group: &str| {
+        env.query(&format!(
+            "SELECT ?author ?name WHERE {{ ex:{group} ex:hasMember ?author . ?author ex:name ?name }}"
+        ))
+        .run()
+        .await
+    };
+
+    let few = run("group40").await;
+    assert_snapshot!(few.transcript(), @"
+    solutions: 40
+    joins:
+      HashJoinExec (CollectLeft, on=[author])
+    scans:
+      [ex:group40 ex:hasMember ?author] (no dynamic filter) -> none
+      [?author ex:name ?name] (filter: subject IN) -> [switched to Native(GSPO) for 40 values of subject, reading 40 instead of 199 pages]
+    ");
+
+    let many = run("group120").await;
+    assert_eq!(many.result.switch_bytes_scanned_planning, 0);
+    assert_snapshot!(many.transcript(), @"
+    solutions: 120
+    joins:
+      HashJoinExec (CollectLeft, on=[author])
+    scans:
+      [ex:group120 ex:hasMember ?author] (no dynamic filter) -> none
+      [?author ex:name ?name] (filter: subject IN) -> [kept: the planned scan reads only 199 pages for 120 values]
     ");
 }
