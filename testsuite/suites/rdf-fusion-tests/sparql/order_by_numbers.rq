@@ -1,0 +1,7 @@
+PREFIX : <http://example.org/>
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+SELECT ?x {
+  { SELECT ?x { VALUES ?x { 3 -1 0 -2.5 1e2 "-INF"^^xsd:double } } ORDER BY ?x LIMIT 3 }
+  UNION
+  { SELECT ?x { VALUES ?x { 9007199254740993 9007199254740992 9007199254740994 } } ORDER BY ?x LIMIT 1 }
+}

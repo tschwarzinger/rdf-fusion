@@ -123,6 +123,11 @@ pub fn make_null_aware_comparator(
     })
 }
 
+/// Encodes `value` such that the order of the bytes corresponds to the order of the values.
+fn i128_to_sortable_bytes(value: i128) -> [u8; 16] {
+    (value ^ i128::MIN).to_be_bytes()
+}
+
 /// A closure that compares two values of the same family.
 pub type FamilyComparator = Box<dyn Fn(usize, usize) -> Option<Ordering> + Send + Sync>;
 

@@ -1,4 +1,5 @@
 use crate::plain_term::{PlainTermArray, PlainTermType};
+use crate::typed_family::families::i128_to_sortable_bytes;
 use crate::typed_family::families::{
     FamilyArray, FamilyComparator, TypeClaim, TypedFamily,
 };
@@ -307,20 +308,36 @@ impl FamilyArray for DurationFamilyArray {
     fn cast_to_sortable_bytes(&self) -> Result<BinaryArray, ArrowError> {
         let mut builder = GenericBinaryBuilder::<i32>::with_capacity(
             self.inner_ref().len(),
-            self.inner_ref().len() * 24,
+            self.inner_ref().len() * 32,
         );
         for i in 0..self.inner_ref().len() {
             if self.array.is_null(i) {
                 builder.append_null();
             } else {
-                let val = Duration::new(
+                builder.append_value(duration_to_sortable_bytes(
                     self.months().value(i),
-                    Decimal::from_be_bytes(self.seconds().value(i).to_be_bytes()),
-                )
-                .unwrap();
-                builder.append_value(val.to_be_bytes());
+                    self.seconds().value(i),
+                ));
             }
         }
         Ok(builder.finish())
     }
+}
+
+/// Encodes a duration such that the order of the bytes corresponds to the (partial) order of the
+/// values. The `seconds` are the inner value of a [`Decimal`].
+///
+/// Durations with months and seconds are only partially ordered. Using the average length of a
+/// month results in a total order that is compatible with the partial one.
+fn duration_to_sortable_bytes(months: i64, seconds: i128) -> [u8; 32] {
+    const SECONDS_PER_MONTH: i128 = 2_629_746;
+    let scale = 10_i128.pow(Decimal::SCALE.unsigned_abs().into());
+    let whole_seconds =
+        i128::from(months) * SECONDS_PER_MONTH + seconds.div_euclid(scale);
+    let fraction = seconds.rem_euclid(scale);
+
+    let mut result = [0; 32];
+    result[..16].copy_from_slice(&i128_to_sortable_bytes(whole_seconds));
+    result[16..].copy_from_slice(&i128_to_sortable_bytes(fraction));
+    result
 }

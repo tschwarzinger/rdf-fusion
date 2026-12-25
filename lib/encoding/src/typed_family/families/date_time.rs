@@ -1,4 +1,5 @@
 use crate::plain_term::{PlainTermArray, PlainTermType};
+use crate::typed_family::families::i128_to_sortable_bytes;
 use crate::typed_family::families::{
     FamilyArray, FamilyComparator, TypeClaim, TypedFamily,
 };
@@ -497,14 +498,16 @@ impl FamilyArray for DateTimeFamilyArray {
     fn cast_to_sortable_bytes(&self) -> Result<BinaryArray, ArrowError> {
         let mut builder = GenericBinaryBuilder::<i32>::with_capacity(
             self.inner_ref().len(),
-            self.inner_ref().len() * 18,
+            self.inner_ref().len() * 16,
         );
         for i in 0..self.inner_ref().len() {
             if self.array.is_null(i) {
                 builder.append_null();
             } else {
-                let ts = self.get_timestamp(i);
-                builder.append_value(ts.to_be_bytes());
+                // The time zone is not relevant, as the value is already in UTC.
+                builder.append_value(i128_to_sortable_bytes(
+                    self.timestamp_values().value(i),
+                ));
             }
         }
         Ok(builder.finish())

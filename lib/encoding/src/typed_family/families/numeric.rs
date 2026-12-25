@@ -1,4 +1,5 @@
 use crate::plain_term::{PlainTermArray, PlainTermType};
+use crate::typed_family::families::i128_to_sortable_bytes;
 use crate::typed_family::families::{
     FamilyArray, FamilyComparator, TypeClaim, TypedFamily,
 };
@@ -620,7 +621,7 @@ impl FamilyArray for NumericFamilyArray {
     fn cast_to_sortable_bytes(&self) -> Result<BinaryArray, ArrowError> {
         let mut builder = GenericBinaryBuilder::<i32>::with_capacity(
             self.inner_ref().len(),
-            self.inner_ref().len() * 8,
+            self.inner_ref().len() * 24,
         );
         let is_null = self.null_buffer();
         let parts = self.as_parts();
@@ -628,13 +629,48 @@ impl FamilyArray for NumericFamilyArray {
             if is_null.is_null(i) {
                 builder.append_null();
             } else {
-                let n = parts.get_numeric(i);
-                let d = Double::from(n);
-                builder.append_value(d.to_be_bytes());
+                builder.append_value(numeric_to_sortable_bytes(parts.get_numeric(i)));
             }
         }
         Ok(builder.finish())
     }
+}
+
+/// Encodes `value` such that the order of the bytes corresponds to the order of the values. Values
+/// of different types that are equal have the same encoding.
+///
+/// Starts with the value as an `xsd:double`. The second part distinguishes integers and decimals
+/// that are mapped to the same double.
+fn numeric_to_sortable_bytes(value: Numeric) -> [u8; 24] {
+    let double = f64::from(Double::from(value));
+    // Merges the different representations of NaN and zero. NaN is larger than all other values.
+    let double = if double.is_nan() {
+        f64::NAN.abs()
+    } else {
+        double + 0.0
+    };
+    let bits = double.to_bits();
+    let bits = if double.is_sign_negative() {
+        !bits
+    } else {
+        bits ^ (1 << 63)
+    };
+
+    let exact = match value {
+        Numeric::Int(value) => Decimal::from(value),
+        Numeric::Integer(value) => Decimal::from(value),
+        Numeric::Decimal(value) => value,
+        Numeric::Float(_) | Numeric::Double(_) => {
+            Decimal::try_from(Double::from(double)).unwrap_or_default()
+        }
+    };
+
+    let mut result = [0; 24];
+    result[..8].copy_from_slice(&bits.to_be_bytes());
+    result[8..].copy_from_slice(&i128_to_sortable_bytes(i128::from_be_bytes(
+        exact.to_be_bytes(),
+    )));
+    result
 }
 
 pub struct NumericFamilyArrayParts<'arr> {

@@ -30,6 +30,7 @@
         :exists_in_optional_filter
         :exists_in_aggregate
         :distinct_order_by_not_projected
+        :order_by_numbers
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -178,3 +179,10 @@
          [ qt:query  <distinct_order_by_not_projected.rq> ;
            qt:data   <distinct_order_by_not_projected.ttl> ] ;
     mf:result  <distinct_order_by_not_projected.srx> .
+
+:order_by_numbers rdf:type mf:QueryEvaluationTest ;
+    mf:name "ORDER BY with negative numbers and large integers" ;
+    mf:action
+         [ qt:query  <order_by_numbers.rq> ;
+           qt:data   <order_by_numbers.ttl> ] ;
+    mf:result  <order_by_numbers.srx> .
