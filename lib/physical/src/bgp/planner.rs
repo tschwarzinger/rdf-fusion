@@ -1373,7 +1373,7 @@ fn is_small_pattern(exec: &Arc<dyn ExecutionPlan>) -> bool {
 }
 
 /// Returns whether `expr` references any of the `columns` (by name).
-fn references_any(expr: &Expr, columns: &[Column]) -> bool {
+pub(super) fn references_any(expr: &Expr, columns: &[Column]) -> bool {
     let mut referenced = HashSet::new();
     if expr_to_columns(expr, &mut referenced).is_err() {
         return true;

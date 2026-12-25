@@ -1,5 +1,5 @@
 use crate::bgp::cardinality::{CardinalityEstimator, HashedQuadPattern, ScanRows};
-use crate::bgp::planner::PreparedPattern;
+use crate::bgp::planner::{PreparedPattern, references_any};
 use datafusion::common::Column;
 use datafusion::common::stats::Precision;
 use datafusion::logical_expr::Expr;
@@ -55,6 +55,10 @@ pub(super) struct OptimizerInput<'a> {
 /// share. Small differences are within the error of the estimates.
 const MAX_COST_RATIO: f64 = 0.8;
 
+/// The join tree of the heuristic is retained if the optimizer saves less. This corresponds to about
+/// 0.2 ms.
+const MIN_SAVED_COST: f64 = 20_000.0;
+
 impl OptimizerInput<'_> {
     /// Replaces the `join_trees` with cheaper ones. Each tree consists of the same patterns as
     /// before.
@@ -78,25 +82,48 @@ impl OptimizerInput<'_> {
                 .map(|idx| self.pattern_cost(idx, &estimator, &variables))
                 .collect(),
             filters: self.nested_loop_filters(&variables),
-            max_lookup_values: self.max_lookup_values as f64,
+            max_pushed_values: self.max_lookup_values as f64,
+            row_cost: self.row_cost(),
         };
         for tree in join_trees {
             let patterns = tree
                 .contained_patterns()
                 .into_iter()
                 .fold(0, |acc, idx| acc | 1 << idx);
+            let cost = optimizer.cost(tree);
+            if cost < MIN_SAVED_COST {
+                continue;
+            }
             let Some((best, best_cost)) = optimizer.optimize(patterns) else {
                 continue;
             };
-            let cost = optimizer.cost(tree);
             debug!(
                 "Estimated {} rows. Cost of the heuristic: {cost}, cost of the optimizer: {best_cost}",
                 estimator.join_rows(patterns)
             );
-            if best_cost < cost * MAX_COST_RATIO {
+            if best_cost < cost * MAX_COST_RATIO && best_cost + MIN_SAVED_COST < cost {
                 *tree = best;
             }
         }
+    }
+
+    /// The cost of processing a row, see [`JoinOptimizer::row_cost`].
+    fn row_cost(&self) -> f64 {
+        if self.has_object_ids() {
+            1.0
+        } else {
+            DECODED_ROW_COST
+        }
+    }
+
+    fn has_object_ids(&self) -> bool {
+        self.patterns.iter().all(|pattern| {
+            let schema = pattern.exec.schema();
+            schema
+                .fields()
+                .iter()
+                .all(|field| field.data_type().is_primitive())
+        })
     }
 
     fn create_estimator<'a>(
@@ -132,8 +159,13 @@ impl OptimizerInput<'_> {
             &scan_rows,
             &bound_columns,
         );
+        // Filters on decoded columns are evaluated after joining all patterns. Hence, they do not
+        // reduce the intermediate results.
+        let has_object_ids = self.has_object_ids();
         for filter in self.filters {
-            estimator.add_filter(filter);
+            if !has_object_ids || !references_any(filter, self.columns_to_decode) {
+                estimator.add_filter(filter);
+            }
         }
         estimator
     }
@@ -167,6 +199,13 @@ impl OptimizerInput<'_> {
             variables: variables.patterns[idx],
             scanned_rows,
             lookup_variables,
+            distinct: components
+                .iter()
+                .filter_map(|(_, name)| {
+                    let variable = *variables.names.get(name)?;
+                    Some((variable, estimator.distinct_values(idx, name)?))
+                })
+                .collect(),
         }
     }
 
@@ -238,36 +277,54 @@ pub(super) struct PatternCost {
     /// The variables for which the storage can look up a few values without scanning the entire
     /// pattern.
     pub lookup_variables: u64,
+    /// The variables (positions of their bits) and the number of their distinct values.
+    pub distinct: Vec<(usize, f64)>,
 }
 
-/// The weights of the operations in the cost model, relative to reading a row of a scan.
+/// The weights of the operations in the cost model, relative to reading a row of a scan (about 10 ns
+/// for object ids).
 ///
 /// The hash table is more expensive to build than to probe. Furthermore, rows on the build side
 /// must be buffered.
-const BUILD_ROW_COST: f64 = 4.0;
+const BUILD_ROW_COST: f64 = 2.0;
 const PROBE_ROW_COST: f64 = 1.0;
 const OUTPUT_ROW_COST: f64 = 1.0;
 const NESTED_LOOP_ROW_COST: f64 = 0.1;
 
-/// The number of rows that are read for looking up a single value. The storage reads entire pages.
-const LOOKUP_ROWS: f64 = 4096.0;
+/// The cost of pushing a distinct value of the build side into the scans on the probe side (about
+/// 40 µs). Pruning the files, reading the pages of the value, and evaluating the filter is expensive
+/// compared to scanning a few pages completely, regardless of the size of the scan.
+const PUSHED_VALUE_COST: f64 = 4096.0;
 
-/// The maximum number of patterns for which all join trees are enumerated.
-const MAX_EXHAUSTIVE_PATTERNS: usize = 10;
+/// The cost of each row on the build side if its values are pushed into the probe side. The pushed
+/// list contains duplicates.
+const PUSHED_ROW_COST: f64 = 100.0;
+
+/// The cost of processing a row if the terms are not encoded as object ids. Reading a string that
+/// passes the pushed filters takes 1 µs or more.
+const DECODED_ROW_COST: f64 = 20.0;
+
+/// The maximum number of patterns for which all join trees are enumerated. If all patterns have a
+/// common variable (stars), the enumeration takes less than 1 ms for 8 patterns, but 4 ms for 10.
+const MAX_EXHAUSTIVE_PATTERNS: usize = 8;
 
 /// Finds the cheapest order for joining the patterns of a BGP.
 ///
 /// The cost of a plan is the number of rows that are read by the scans, inserted into hash tables,
 /// probed, and produced. The probe side of a hash join is filtered by the values of the build side
-/// (sideways information passing). If there are only a few values, the storage looks them up instead
-/// of scanning the entire pattern.
+/// (sideways information passing). If there are only a few values, they are always pushed into the
+/// scans, and the storage looks them up instead of scanning the entire pattern. The cost model
+/// includes this decision but cannot influence it.
 pub(super) struct JoinOptimizer<'a> {
     pub estimator: &'a CardinalityEstimator<'a>,
     pub patterns: Vec<PatternCost>,
     /// The variables of the filters that can be evaluated in a nested loop join.
     pub filters: Vec<u64>,
-    /// The maximum number of values for looking up rows on the probe side.
-    pub max_lookup_values: f64,
+    /// The maximum number of distinct values that are pushed into the probe side as a list.
+    pub max_pushed_values: f64,
+    /// The cost of processing a row, relative to a row of object ids. In contrast, the cost of
+    /// pushing values into the scans hardly depends on the encoding.
+    pub row_cost: f64,
 }
 
 /// A plan for a set of patterns.
@@ -316,7 +373,7 @@ impl JoinOptimizer<'_> {
             patterns: 1 << idx,
             variables: self.patterns[idx].variables,
             rows: self.estimator.join_rows(1 << idx),
-            cost: self.patterns[idx].scanned_rows,
+            cost: self.patterns[idx].scanned_rows * self.row_cost,
         }
     }
 
@@ -336,23 +393,54 @@ impl JoinOptimizer<'_> {
             // The smaller side is buffered.
             return build.cost
                 + probe.cost
-                + build.rows
-                + build.rows * probe.rows * NESTED_LOOP_ROW_COST
-                + rows * OUTPUT_ROW_COST;
+                + self.row_cost
+                    * (build.rows
+                        + build.rows * probe.rows * NESTED_LOOP_ROW_COST
+                        + rows * OUTPUT_ROW_COST);
         }
 
-        let mut probe_cost = probe.cost + probe.rows * PROBE_ROW_COST;
-        if let JoinTree::Pattern(idx) = &probe.tree {
-            let pattern = &self.patterns[*idx];
-            if pattern.lookup_variables & common != 0
-                && build.rows <= self.max_lookup_values
-            {
-                let looked_up = build.rows.max(1.0) * LOOKUP_ROWS;
-                let cost = looked_up.min(pattern.scanned_rows) + rows * PROBE_ROW_COST;
-                probe_cost = probe_cost.min(cost);
-            }
+        let mut probe_cost = probe.cost + probe.rows * PROBE_ROW_COST * self.row_cost;
+        if probe.cost > 0.0
+            && let pushed_values = self.distinct_values(build, common)
+            && pushed_values <= self.max_pushed_values
+        {
+            let pushdown_cost =
+                pushed_values * PUSHED_VALUE_COST + build.rows * PUSHED_ROW_COST;
+            probe_cost = match &probe.tree {
+                JoinTree::Pattern(idx)
+                    if self.patterns[*idx].lookup_variables & common != 0 =>
+                {
+                    pushdown_cost + rows * PROBE_ROW_COST * self.row_cost
+                }
+                _ => probe_cost + pushdown_cost,
+            };
         }
-        build.cost + probe_cost + build.rows * BUILD_ROW_COST + rows * OUTPUT_ROW_COST
+        build.cost
+            + probe_cost
+            + self.row_cost * (build.rows * BUILD_ROW_COST + rows * OUTPUT_ROW_COST)
+    }
+
+    /// Estimates the number of distinct values that a plan has for the given variables.
+    fn distinct_values(&self, plan: &Plan, variables: u64) -> f64 {
+        let mut result = 1.0;
+        let mut remaining = variables;
+        while remaining != 0 {
+            let variable = remaining.trailing_zeros() as usize;
+            remaining &= remaining - 1;
+            let distinct = self
+                .patterns
+                .iter()
+                .enumerate()
+                .filter(|(idx, _)| plan.patterns & 1 << idx != 0)
+                .filter_map(|(_, pattern)| {
+                    let (_, distinct) =
+                        pattern.distinct.iter().find(|(v, _)| *v == variable)?;
+                    Some(*distinct)
+                })
+                .fold(f64::INFINITY, f64::min);
+            result *= distinct;
+        }
+        result.min(plan.rows).max(1.0)
     }
 
     /// Whether the plans have a common variable or enable a filter.
@@ -397,6 +485,11 @@ impl JoinOptimizer<'_> {
                     let rows = *rows.get_or_insert_with(|| {
                         self.estimator.join_rows(to_patterns(set))
                     });
+                    // The probe side may be cheaper if values are looked up.
+                    if best.is_some_and(|(_, best_cost)| build.cost >= best_cost) {
+                        build_set = (build_set - 1) & set;
+                        continue;
+                    }
                     let cost = self.join_cost(build, probe, rows);
                     if best.is_none_or(|(_, best_cost)| cost < best_cost) {
                         best = Some((build_set, cost));
@@ -491,9 +584,12 @@ mod tests {
             .enumerate()
             .map(|(idx, pattern)| {
                 let mut variables = 0;
+                let mut distinct = Vec::new();
                 for (_, name) in pattern.compute_projected_components() {
                     let position = names.iter().position(|n| *n == name);
-                    variables |= 1 << position.unwrap_or(names.len());
+                    let bit = position.unwrap_or(names.len());
+                    variables |= 1 << bit;
+                    distinct.push((bit, estimator.distinct_values(idx, &name).unwrap()));
                     if position.is_none() {
                         names.push(name);
                     }
@@ -502,6 +598,7 @@ mod tests {
                     variables,
                     scanned_rows: estimator.pattern_rows(idx),
                     lookup_variables: 0,
+                    distinct,
                 }
             })
             .collect::<Vec<_>>();
@@ -509,7 +606,8 @@ mod tests {
             estimator: &estimator,
             patterns: costs,
             filters: vec![],
-            max_lookup_values: 150.0,
+            max_pushed_values: 150.0,
+            row_cost: 1.0,
         };
         let all = (1 << patterns.len()) - 1;
         let (tree, cost) = optimizer.optimize(all).unwrap();
@@ -518,11 +616,16 @@ mod tests {
         (tree, cost, greedy.cost)
     }
 
-    /// Returns the first pattern on the build side.
-    fn first(tree: &JoinTree) -> usize {
+    /// Returns whether the pattern is joined before any other join is executed.
+    fn is_joined_first(tree: &JoinTree, pattern: usize) -> bool {
         match tree {
-            JoinTree::Pattern(idx) => *idx,
-            JoinTree::Join(build, _) => first(build),
+            JoinTree::Pattern(_) => false,
+            JoinTree::Join(build, probe) => match (build.as_ref(), probe.as_ref()) {
+                (JoinTree::Pattern(a), JoinTree::Pattern(b)) => {
+                    [*a, *b].contains(&pattern)
+                }
+                _ => is_joined_first(build, pattern) || is_joined_first(probe, pattern),
+            },
         }
     }
 
@@ -535,7 +638,7 @@ mod tests {
             pattern("?s moderates ?tag"),
         ])
         .await;
-        assert_eq!(first(&tree), 3, "{tree:?}");
+        assert!(is_joined_first(&tree, 3), "{tree:?}");
         assert_eq!(tree.contained_patterns().len(), 4);
         assert!(cost <= greedy_cost);
     }
@@ -569,12 +672,14 @@ mod tests {
             variables,
             scanned_rows: 10.0,
             lookup_variables: 0,
+            distinct: vec![],
         };
         let mut optimizer = JoinOptimizer {
             estimator: &estimator,
             patterns: vec![cost(0b0011), cost(0b1100)],
             filters: vec![],
-            max_lookup_values: 150.0,
+            max_pushed_values: 150.0,
+            row_cost: 1.0,
         };
         assert!(optimizer.optimize(0b11).is_none());
 
