@@ -121,6 +121,46 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         not_in_case: &[r"(?i)GROUP\s+BY"],
     },
     KnownIssue {
+        id: "in-empty-list-with-error",
+        owner: Owner::Disputed,
+        description: "?unbound IN () is false, as IN is a disjunction of comparisons without operands. \
+                      Oxigraph raises an error",
+        kinds: &[FailureKind::WrongResult],
+        message: r"^(oxigraph|query|server|quads|update)\n",
+        case: &[r"(?i)\bIN\s*\(\s*\)"],
+        not_in_case: &[],
+    },
+    KnownIssue {
+        id: "oxigraph-substr-out-of-range",
+        owner: Owner::Oxigraph,
+        description: "Oxigraph raises an error for SUBSTR with the smallest integer",
+        kinds: &[FailureKind::WrongResult],
+        message: r"^(oxigraph|query|server|quads|update)\n",
+        case: &[r"(?i)\bSUBSTR\b", r"-9223372036854775808"],
+        not_in_case: &[],
+    },
+    KnownIssue {
+        id: "cast-of-date-to-date-time",
+        owner: Owner::Disputed,
+        description: "Oxigraph supports xsd:dateTime(?date). According to SPARQL 1.1, only xsd:dateTime \
+                      and strings can be cast",
+        kinds: &[FailureKind::WrongResult],
+        message: r"^(oxigraph|query|server|quads|update)\n",
+        case: &[r"(?i)xsd:dateTime\s*\(", r"\^\^\S*date\b"],
+        not_in_case: &[],
+    },
+    KnownIssue {
+        id: "exists-assigns-outer-variable",
+        owner: Owner::RdfFusion,
+        description: "A BIND in EXISTS that assigns a variable of the outer group is not supported if a \
+                      nested group uses the outer variable. The specification does not define the \
+                      substitution of assigned variables",
+        kinds: &[FailureKind::Acceptance, FailureKind::InternalError],
+        message: r"already exists in schema",
+        case: &[r"(?i)\bEXISTS\b", r"(?i)\bBIND\b"],
+        not_in_case: &[],
+    },
+    KnownIssue {
         id: "oxigraph-count-error",
         owner: Owner::Oxigraph,
         description: "Oxigraph does not bind the result of a COUNT if the expression raises an \
@@ -290,7 +330,7 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         description: "Oxigraph does not use the longest match for tokens (e.g., it accepts GROUPBY, \
                       PREFIX:<p:>, GRAPH:{}, ?x<?a&&?b>?y, and - 1 as a literal)",
         kinds: &[FailureKind::Acceptance],
-        message: r"^valid\n.*(row values defined here|found `(<[^>]*>|[A-Za-z0-9]{6,}|[A-Za-z]+:|-|\{|end of input)`|function or aggregate: (LIMIT|OFFSET)\d+)",
+        message: r"^(valid|memory)\n.*(row values defined here|found `(<[^>]*>|[A-Za-z0-9]{6,}|[A-Za-z]+:|-|\{|end of input)`|function or aggregate: (LIMIT|OFFSET)\d+)",
         case: &[],
         not_in_case: &[],
     },

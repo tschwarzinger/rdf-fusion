@@ -34,6 +34,8 @@ pub struct RunOptions {
     pub worker_arguments: Vec<String>,
     /// The directory for the findings.
     pub output: PathBuf,
+    /// The known issues whose cases are reported. This allows to check whether an issue hides bugs.
+    pub report_known: Vec<String>,
 }
 
 /// The results of a run.
@@ -108,13 +110,23 @@ pub fn run(
 
     let report = |finding: Finding| {
         let mut summary = summary.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(issue) = &finding.known_issue {
+        let is_reviewed = finding
+            .known_issue
+            .as_ref()
+            .is_some_and(|issue| options.report_known.contains(issue));
+        if let Some(issue) = &finding.known_issue
+            && !is_reviewed
+        {
             *summary.known_issues.entry(issue.clone()).or_default() += 1;
             return;
         }
         let entry = summary
             .findings
-            .entry(finding.fingerprint())
+            .entry(if is_reviewed {
+                finding.seed.to_string()
+            } else {
+                finding.fingerprint()
+            })
             .or_insert_with(|| (finding.clone(), 0));
         entry.1 += 1;
         let is_new = entry.1 == 1;

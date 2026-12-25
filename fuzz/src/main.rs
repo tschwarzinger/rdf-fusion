@@ -74,6 +74,9 @@ enum Command {
         /// The directory for the findings
         #[arg(long, default_value = "target/fuzz-findings")]
         output: PathBuf,
+        /// Also report every case of these known issues, to check whether they hide other bugs
+        #[arg(long, value_delimiter = ',')]
+        report_known: Vec<String>,
     },
     /// Runs and minimizes the case with a seed that was reported by `run`
     Seed {
@@ -135,6 +138,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
             jobs,
             hang_timeout,
             output,
+            report_known,
         } => {
             let seed = seed.unwrap_or_else(random_seed);
             let list = targets.targets()?;
@@ -159,6 +163,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                 hang_timeout: Duration::from_secs(hang_timeout),
                 worker_arguments,
                 output,
+                report_known,
             };
             println!("Seed of the run: {seed}, targets: {:?}", options.targets);
             let summary = run(&options, |finding, is_new| {
