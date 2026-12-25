@@ -129,6 +129,7 @@ oxrdf = "0.3"
 oxrdfio = { version = "0.2", features = ["async-tokio"] }
 sparesults = { version = "0.3", features = ["async-tokio"] }
 spareval = "0.2"
+spargeo = "0.5"
 spargebra = "0.4"
 
 # Geospatial dependencies (only used by the unpublished `rdf-fusion-geosparql` crate)

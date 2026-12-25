@@ -45,6 +45,8 @@ insta.workspace = true
 rand.workspace = true
 rdf-fusion-testsuite = { path = "../../testsuite" }
 rdf-fusion.workspace = true
+sparesults.workspace = true
+spargeo.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [[bench]]
