@@ -93,7 +93,7 @@ impl<'a> ExtractableBgp<'a> {
     }
 
     /// Returns the inputs of the BGP. Usually, these are
-    /// [`QuadPatternNode`](crate::quad_pattern::QuadPatternNode)s.
+    /// [`QuadPatternNode`]s.
     pub fn patterns(&self) -> &'a [LogicalPlan] {
         &self.bgp.patterns
     }
@@ -311,7 +311,7 @@ pub struct BgpReplacement {
 /// Applies the registered [`BgpExtraction`]s to all [`BgpNode`]s in a plan.
 ///
 /// This rule must run after the filters and projections have been pushed into the BGPs (see
-/// [`BgpPushdownRule`](crate::bgp::BgpPushdownRule)).
+/// [`BgpPushdownRule`]).
 #[derive(Debug)]
 pub struct BgpExtractionRule {
     view: RdfFusionContextView,
