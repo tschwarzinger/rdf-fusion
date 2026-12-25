@@ -395,9 +395,24 @@ impl<'a> SparqlParser<'a> {
                 }))
             }
             CallKind::Scalar => {
+                // The AST does not contain parentheses, e.g., of `BOUND((?x))`.
+                let is_variable =
+                    self.peek_nth(1).is_some_and(|token| token.value.is_var());
                 let args = self.parse_scalar_args()?;
                 if let FunctionName::BuiltIn(name) = &name {
                     check_number_of_arguments(name, args.len())?;
+                    let is_variable = is_variable
+                        && matches!(
+                            args.as_slice(),
+                            [FunctionArg::Positional(arg)]
+                                if matches!(arg.value, Expression::Var(_))
+                        );
+                    if name.value.eq_ignore_ascii_case("BOUND") && !is_variable {
+                        return Err(SparqlSyntaxError::single(Diagnostic::error(
+                            name.span,
+                            "BOUND expects a variable",
+                        )));
+                    }
                 }
                 Ok(Expression::Function(Function { name, args }))
             }
@@ -428,9 +443,6 @@ impl<'a> SparqlParser<'a> {
         if !self.peek_operator(")") {
             args.push(FunctionArg::Positional(self.parse_expr()?));
             while self.consume_operator(";") {
-                if self.peek_operator(")") {
-                    break;
-                }
                 let Some(name) = self.peek_keyword_value() else {
                     return self.expected("a named parameter (NAME = value)");
                 };
@@ -438,6 +450,16 @@ impl<'a> SparqlParser<'a> {
                 self.bump();
                 self.expect_operator("=")?;
                 let value = self.parse_expr()?;
+                let is_string = matches!(
+                    value.value,
+                    Expression::Literal(crate::ast::Literal::String(_))
+                );
+                if name.eq_ignore_ascii_case("SEPARATOR") && !is_string {
+                    return Err(SparqlSyntaxError::single(Diagnostic::error(
+                        value.span,
+                        "The separator must be a string",
+                    )));
+                }
                 args.push(FunctionArg::Named(
                     Spanned {
                         value: name,
@@ -902,6 +924,12 @@ mod tests {
             "REPLACE(?a, ?b)",
             "IF(?a, ?b)",
             "CONCAT(?a, )",
+            "BOUND(1)",
+            "BOUND((?a))",
+            "BOUND(?a + 1)",
+            "GROUP_CONCAT(?a; )",
+            "GROUP_CONCAT(?a; SEPARATOR = ?b)",
+            "GROUP_CONCAT(?a; SEPARATOR = \"a\"@en)",
         ] {
             assert!(is_invalid_expr(invalid), "{invalid}");
         }
