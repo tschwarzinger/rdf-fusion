@@ -97,7 +97,8 @@ async fn build_extension_planners(
     quad_pattern_planners.push(Arc::new(QuadPatternPlanner::new(Arc::clone(snapshot))));
 
     let bgp_planner = BgpPlanner::new(decoding_udf.clone())
-        .with_quad_pattern_planners(quad_pattern_planners.clone());
+        .with_quad_pattern_planners(quad_pattern_planners.clone())
+        .with_snapshot(Arc::clone(snapshot));
     let mut planners: Vec<Arc<dyn ExtensionPlanner + Send + Sync>> = vec![
         Arc::new(bgp_planner),
         Arc::new(KleenePlusPathPlanner),

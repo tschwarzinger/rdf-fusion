@@ -1,8 +1,10 @@
+use crate::bgp::cardinality::HashedQuadPattern;
+use crate::bgp::optimizer::{JoinTree, OptimizerInput};
 use crate::object_id::exec::{DecodeObjectIdsExec, ObjectIdDecodingExecProjection};
 use crate::quad_pattern::MaterializedQuadPatternExec;
 use async_trait::async_trait;
 use datafusion::arrow::array::ArrayRef;
-use datafusion::arrow::datatypes::{Fields, Schema};
+use datafusion::arrow::datatypes::{Fields, Schema, SchemaRef};
 use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::catalog::Session;
 use datafusion::common::stats::Precision;
@@ -10,6 +12,7 @@ use datafusion::common::{
     Column, DFSchema, DataFusionError, JoinSide, JoinType, NullEquality,
     Result as DFResult, ScalarValue, Statistics, plan_err,
 };
+use datafusion::execution::SessionState;
 use datafusion::logical_expr::physical_planning_context::PhysicalPlanningContext;
 use datafusion::logical_expr::utils::{expr_to_columns, split_conjunction};
 use datafusion::logical_expr::{Expr, LogicalPlan, ScalarUDF, UserDefinedLogicalNode};
@@ -29,22 +32,28 @@ use datafusion::physical_plan::{
 use datafusion::physical_planner::{ExtensionPlanner, PhysicalPlanner};
 use futures::future::try_join_all;
 use rdf_fusion_common::Term;
+use rdf_fusion_common::config::RdfFusionSessionConfigExt;
 use rdf_fusion_encoding::object_id::is_object_id_data_type;
 use rdf_fusion_encoding::plain_term::PlainTermArray;
 use rdf_fusion_encoding::plain_term::decoders::DefaultPlainTermDecoder;
 use rdf_fusion_encoding::string::StringTermArray;
 use rdf_fusion_encoding::{QuadStorageEncoding, TermDecoder};
+use rdf_fusion_extensions::storage::QuadStorageSnapshot;
 use rdf_fusion_logical::bgp::BgpNode;
 use rdf_fusion_logical::quad_pattern::QuadPatternNode;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use tracing::warn;
 
 pub struct BgpPlanner {
     decoding_udf: Option<Arc<ScalarUDF>>,
     /// The planners that are used for planning quad patterns with bound variables. If empty, no
     /// variables are bound (see [`BgpPlanner::bind_single_row_values`]).
     quad_pattern_planners: Vec<Arc<dyn ExtensionPlanner + Send + Sync>>,
+    /// The snapshot that provides the statistics for optimizing the join order. If [`None`], the
+    /// order is always determined by a heuristic (see [`BgpPlanner::create_heuristic_join_trees`]).
+    snapshot: Option<Arc<dyn QuadStorageSnapshot>>,
 }
 
 #[async_trait]
@@ -62,7 +71,7 @@ impl ExtensionPlanner for BgpPlanner {
             return Ok(None);
         };
 
-        let physical_inputs = self
+        let (physical_inputs, nodes) = self
             .bind_single_row_values(
                 planner,
                 logical_inputs,
@@ -128,7 +137,7 @@ impl ExtensionPlanner for BgpPlanner {
             planning_ctx,
         )?;
 
-        let (mut patterns, mut pending_filters) = match prepared {
+        let (patterns, mut pending_filters) = match prepared {
             Some(result) => result,
             None => {
                 return Ok(Some(Arc::new(EmptyExec::new(Arc::new(
@@ -137,81 +146,45 @@ impl ExtensionPlanner for BgpPlanner {
             }
         };
 
-        // 3. Build the Join Tree
+        // 3. Determine the join order
         //
-        // Build a join tree per connected component first, then join the resulting
-        // components. This avoids creating a CrossJoinExec mid-plan whose Cartesian
-        // product would be fed into the build side of subsequent HashJoinExecs.
-        let mut remaining_counts: HashMap<String, usize> = HashMap::new();
-        for pattern in &patterns {
-            for field in pattern.schema().fields() {
-                *remaining_counts.entry(field.name().clone()).or_default() += 1;
-            }
-        }
+        // Each connected component has its own join tree. The components are joined afterward. This
+        // avoids creating a CrossJoinExec mid-plan whose Cartesian product would be fed into the
+        // build side of subsequent HashJoinExecs.
+        let mut join_trees = self.create_heuristic_join_trees(
+            &patterns,
+            &pending_filters,
+            &bgp.columns_to_decode,
+        );
+        self.optimize_join_trees(
+            &mut join_trees,
+            &patterns,
+            &nodes,
+            &flat_filters,
+            &bgp.columns_to_decode,
+            session,
+        )
+        .await?;
 
-        let decrement_remaining =
-            |plan: &Arc<dyn ExecutionPlan>, counts: &mut HashMap<String, usize>| {
-                for field in plan.schema().fields() {
-                    if let Some(count) = counts.get_mut(field.name()) {
-                        *count -= 1;
-                        if *count == 0 {
-                            counts.remove(field.name());
-                        }
-                    }
-                }
-            };
-
-        let mut components: Vec<Arc<dyn ExecutionPlan>> = Vec::new();
-        while !patterns.is_empty() {
-            let mut exec = patterns.remove(0);
-            decrement_remaining(&exec, &mut remaining_counts);
-
-            while let Some(next_idx) = self.find_next_join_pattern(
-                &exec,
+        // 4. Build the joins
+        let mut components = Vec::with_capacity(join_trees.len());
+        for tree in &join_trees {
+            let final_schema = (join_trees.len() == 1).then_some(bgp.schema.as_ref());
+            components.push(self.create_joins(
+                planner,
+                tree,
                 &patterns,
-                &pending_filters,
+                &top_level_needs,
+                final_schema,
                 &bgp.columns_to_decode,
-            ) {
-                let next = patterns.remove(next_idx);
-                decrement_remaining(&next, &mut remaining_counts);
-
-                let final_schema = if components.is_empty()
-                    && patterns.is_empty()
-                    && pending_filters.is_empty()
-                {
-                    Some(bgp.schema.as_ref())
-                } else {
-                    None
-                };
-
-                exec = self.join_execs(
-                    planner,
-                    exec,
-                    next,
-                    &top_level_needs,
-                    &remaining_counts,
-                    final_schema,
-                    &bgp.columns_to_decode,
-                    &mut pending_filters,
-                    session,
-                    planning_ctx,
-                )?;
-
-                // Apply cross-column filters post-join
-                exec = self.apply_ready_filters(
-                    planner,
-                    exec,
-                    &mut pending_filters,
-                    &bgp.columns_to_decode,
-                    session,
-                    planning_ctx,
-                )?;
-            }
-
-            components.push(exec);
+                &mut pending_filters,
+                session,
+                planning_ctx,
+            )?);
         }
 
-        // Join the disconnected components.
+        // Join the disconnected components. They have no common columns.
+        let remaining_columns = HashSet::new();
         let mut exec = components.remove(0);
         while !components.is_empty() {
             let next_idx = components
@@ -233,7 +206,7 @@ impl ExtensionPlanner for BgpPlanner {
                 exec,
                 next,
                 &top_level_needs,
-                &remaining_counts,
+                &remaining_columns,
                 final_schema,
                 &bgp.columns_to_decode,
                 &mut pending_filters,
@@ -252,7 +225,7 @@ impl ExtensionPlanner for BgpPlanner {
             )?;
         }
 
-        // 4. Determine filter needs
+        // 5. Determine filter needs
         let mut filter_needs = HashSet::new();
         for filter in &pending_filters {
             let mut cols = HashSet::new();
@@ -261,11 +234,11 @@ impl ExtensionPlanner for BgpPlanner {
             }
         }
 
-        // 5. Decode only what's needed for filters
+        // 6. Decode only what's needed for filters
         exec =
             self.decode_columns_for_filters(exec, bgp, &top_level_needs, &filter_needs)?;
 
-        // 6. Apply any remaining filters that were waiting on decoded strings
+        // 7. Apply any remaining filters that were waiting on decoded strings
         exec = self.apply_ready_filters(
             planner,
             exec,
@@ -275,7 +248,7 @@ impl ExtensionPlanner for BgpPlanner {
             planning_ctx,
         )?;
 
-        // 7. Apply any final filters
+        // 8. Apply any final filters
         for filter in pending_filters {
             let df_schema = DFSchema::from_unqualified_fields(
                 exec.schema().fields().clone(),
@@ -290,10 +263,10 @@ impl ExtensionPlanner for BgpPlanner {
             exec = Arc::new(FilterExec::try_new(phys_expr, exec)?);
         }
 
-        // 8. Decode remaining columns
+        // 9. Decode remaining columns
         exec = self.decode_final_columns(exec, bgp)?;
 
-        // 9. Final Projection to align with bgp.schema
+        // 10. Final Projection to align with bgp.schema
         let exec_schema = exec.schema();
         let is_identity = exec_schema.fields().len() == bgp.schema.fields().len()
             && exec_schema
@@ -319,15 +292,41 @@ impl ExtensionPlanner for BgpPlanner {
     }
 }
 
-/// A list of prepared sort patterns, along with any remaining filters that need to be applied.
-type PreparedSortPatterns = Option<(Vec<Arc<dyn ExecutionPlan>>, Vec<Expr>)>;
+/// The sorted patterns, along with any remaining filters that need to be applied.
+type PreparedPatterns = Option<(Vec<PreparedPattern>, Vec<Expr>)>;
+
+/// A pattern after applying its filters and projection.
+pub(super) struct PreparedPattern {
+    pub(super) exec: Arc<dyn ExecutionPlan>,
+    /// The index of the pattern in the BGP.
+    input: usize,
+    pub(super) is_materialized: bool,
+    /// The number of rows of the scan before applying filters.
+    pub(super) num_rows: Precision<usize>,
+    /// The number of bytes of the scan before applying filters.
+    num_bytes: usize,
+}
+
+/// The patterns with bound values, and the corresponding logical nodes. A node is [`None`] if the
+/// pattern is not a [`QuadPatternNode`].
+type BoundPatterns<'a> = (
+    Cow<'a, [Arc<dyn ExecutionPlan>]>,
+    Vec<Option<QuadPatternNode>>,
+);
 
 impl BgpPlanner {
     pub fn new(decoding_udf: Option<Arc<ScalarUDF>>) -> Self {
         Self {
             decoding_udf,
             quad_pattern_planners: Vec::new(),
+            snapshot: None,
         }
+    }
+
+    /// Sets the snapshot that provides the statistics for optimizing the join order.
+    pub fn with_snapshot(mut self, snapshot: Arc<dyn QuadStorageSnapshot>) -> Self {
+        self.snapshot = Some(snapshot);
+        self
     }
 
     /// Sets the planners that are used for planning quad patterns with bound variables. The
@@ -365,14 +364,7 @@ impl BgpPlanner {
         physical_inputs: &'a [Arc<dyn ExecutionPlan>],
         session: &dyn Session,
         planning_ctx: &PhysicalPlanningContext,
-    ) -> DFResult<Cow<'a, [Arc<dyn ExecutionPlan>]>> {
-        if self.quad_pattern_planners.is_empty()
-            || logical_inputs.len() != physical_inputs.len()
-            || !physical_inputs.iter().any(|p| single_row(p).is_some())
-        {
-            return Ok(Cow::Borrowed(physical_inputs));
-        }
-
+    ) -> DFResult<BoundPatterns<'a>> {
         let mut nodes = logical_inputs
             .iter()
             .map(|plan| match plan {
@@ -384,6 +376,13 @@ impl BgpPlanner {
                 _ => None,
             })
             .collect::<Vec<_>>();
+        if self.quad_pattern_planners.is_empty()
+            || logical_inputs.len() != physical_inputs.len()
+            || !physical_inputs.iter().any(|p| single_row(p).is_some())
+        {
+            return Ok((Cow::Borrowed(physical_inputs), nodes));
+        }
+
         // The plans of the patterns (without the re-added bound columns).
         let mut plans = physical_inputs.to_vec();
         let mut bindings = Bindings::new();
@@ -445,7 +444,7 @@ impl BgpPlanner {
                 add_bound_columns(plan, input.schema().fields(), &bindings)
             })
             .collect::<DFResult<Vec<_>>>()?;
-        Ok(Cow::Owned(result))
+        Ok((Cow::Owned(result), nodes))
     }
 
     /// Plans `node` with the first of the [`Self::quad_pattern_planners`] that supports it.
@@ -480,12 +479,12 @@ impl BgpPlanner {
         needed_columns: &HashSet<String>,
         session: &dyn Session,
         planning_ctx: &PhysicalPlanningContext,
-    ) -> DFResult<PreparedSortPatterns> {
+    ) -> DFResult<PreparedPatterns> {
         let mut patterns = Vec::with_capacity(physical_inputs.len());
         let mut pending_filters = filters.to_vec();
 
         // Compute statistics once per input; return early if any input is guaranteed empty.
-        let mut input_bytes = Vec::with_capacity(physical_inputs.len());
+        let mut input_sizes = Vec::with_capacity(physical_inputs.len());
         let stats_ctx = StatisticsContext::new();
         let stats_args = StatisticsArgs::new();
         for exec in physical_inputs {
@@ -493,10 +492,12 @@ impl BgpPlanner {
             if let Precision::Exact(0) = stats.num_rows {
                 return Ok(None);
             }
-            input_bytes.push(self.pattern_scan_bytes(&stats)?);
+            input_sizes.push((stats.num_rows, self.pattern_scan_bytes(&stats)?));
         }
 
-        for (exec, bytes) in physical_inputs.iter().zip(input_bytes) {
+        for (input, (exec, (num_rows, num_bytes))) in
+            physical_inputs.iter().zip(input_sizes).enumerate()
+        {
             let mut current_exec = Arc::clone(exec);
 
             if !pending_filters.is_empty() {
@@ -540,19 +541,21 @@ impl BgpPlanner {
                 )?;
             }
 
-            let is_materialized = is_materialized(exec);
-            patterns.push((current_exec, is_materialized, bytes));
+            patterns.push(PreparedPattern {
+                exec: current_exec,
+                input,
+                is_materialized: is_materialized(exec),
+                num_rows,
+                num_bytes,
+            });
         }
 
         // Materialized patterns are joined first, as they require no further I/O. Furthermore,
         // their size (in memory) is not comparable to the estimated size of the scans that have
         // not been executed (usually compressed bytes in the storage). Within both groups,
         // patterns are ordered by their size.
-        patterns.sort_by_key(|(_, is_materialized, bytes)| (!is_materialized, *bytes));
-        Ok(Some((
-            patterns.into_iter().map(|(exec, _, _)| exec).collect(),
-            pending_filters,
-        )))
+        patterns.sort_by_key(|pattern| (!pattern.is_materialized, pattern.num_bytes));
+        Ok(Some((patterns, pending_filters)))
     }
 
     fn pattern_scan_bytes(&self, stats: &Statistics) -> DFResult<usize> {
@@ -616,25 +619,65 @@ impl BgpPlanner {
         Ok(exec)
     }
 
-    /// Returns the index of the pattern in `patterns` that should be joined next with
-    /// `current_exec`, or `None` if no remaining pattern is connected to `current_exec`.
+    /// Orders the joins without estimating their cardinalities. Returns a (left-deep) join tree for
+    /// each connected component.
     ///
-    /// 1. A small pattern that is only connected to `current_exec` via a pending filter (e.g.,
-    ///    `FILTER(?a < ?b)`) is joined as soon as the filter can be evaluated. Joining it early
-    ///    (with a nested loop join) acts as a filter. Otherwise, such patterns are only joined at
-    ///    the end, after all other (potentially large) patterns have been joined.
-    /// 2. Otherwise, the first pattern that shares a column with `current_exec` and enables
-    ///    joining such a small pattern in the next step is chosen.
-    /// 3. Otherwise, the first pattern that shares a column with `current_exec` is chosen.
-    /// 4. Otherwise, `None` is returned so the caller can finish the current connected component.
-    fn find_next_join_pattern(
+    /// Starts with the first pattern and repeatedly joins the pattern that is chosen by
+    /// [`Self::find_next_join_pattern`].
+    fn create_heuristic_join_trees(
         &self,
-        current_exec: &Arc<dyn ExecutionPlan>,
-        patterns: &[Arc<dyn ExecutionPlan>],
+        patterns: &[PreparedPattern],
         pending_filters: &[Expr],
         columns_to_decode: &[Column],
+    ) -> Vec<JoinTree> {
+        // Evaluating a filter on columns that must be decoded (object ids) decodes the columns in
+        // the join tree. Joining such columns with columns that have not been decoded would fail.
+        // Hence, filters that require decoding are not considered for joining patterns early.
+        let mut pending_filters = pending_filters
+            .iter()
+            .filter(|filter| !references_any(filter, columns_to_decode))
+            .cloned()
+            .collect::<Vec<_>>();
+        let mut remaining = (0..patterns.len()).collect::<Vec<_>>();
+        let mut trees = Vec::new();
+        while !remaining.is_empty() {
+            let first = remaining.remove(0);
+            let mut tree = JoinTree::Pattern(first);
+            let mut schema = patterns[first].exec.schema();
+            while let Some(next) = Self::find_next_join_pattern(
+                &schema,
+                patterns,
+                &remaining,
+                &pending_filters,
+            ) {
+                let next = remaining.remove(next);
+                tree = JoinTree::join(tree, JoinTree::Pattern(next));
+                schema = join_schemas(&schema, &patterns[next].exec.schema());
+                pending_filters.retain(|filter| !has_all_columns(&schema, filter));
+            }
+            trees.push(tree);
+        }
+        trees
+    }
+
+    /// Returns the position in `remaining` of the pattern that should be joined next with a plan
+    /// that has the given schema, or `None` if no remaining pattern is connected to it.
+    ///
+    /// 1. A small pattern that is only connected via a pending filter (e.g., `FILTER(?a < ?b)`) is
+    ///    joined as soon as the filter can be evaluated. Joining it early (with a nested loop join)
+    ///    acts as a filter. Otherwise, such patterns are only joined at the end, after all other
+    ///    (potentially large) patterns have been joined.
+    /// 2. Otherwise, the first pattern that shares a column and enables joining such a small
+    ///    pattern in the next step is chosen.
+    /// 3. Otherwise, the first pattern that shares a column is chosen.
+    /// 4. Otherwise, `None` is returned so the caller can finish the current connected component.
+    fn find_next_join_pattern(
+        current_schema: &SchemaRef,
+        patterns: &[PreparedPattern],
+        remaining: &[usize],
+        pending_filters: &[Expr],
     ) -> Option<usize> {
-        let current_schema = current_exec.schema();
+        let remaining = remaining.iter().map(|idx| &patterns[*idx].exec);
         let shares_column = |pattern: &Arc<dyn ExecutionPlan>| {
             pattern
                 .schema()
@@ -642,50 +685,29 @@ impl BgpPlanner {
                 .iter()
                 .any(|f| current_schema.index_of(f.name()).is_ok())
         };
-
         if pending_filters.is_empty() {
-            return patterns.iter().position(shares_column);
+            return remaining.into_iter().position(shares_column);
         }
 
-        // Evaluating a filter on columns that must be decoded (object ids) decodes the columns in
-        // the join tree. Joining such columns with columns that have not been decoded would fail.
-        // Hence, filters that require decoding are not considered for joining patterns early.
-        let pending_filters = pending_filters
-            .iter()
-            .filter(|filter| !references_any(filter, columns_to_decode))
-            .cloned()
-            .collect::<Vec<_>>();
-        let pending_filters = pending_filters.as_slice();
-        if pending_filters.is_empty() {
-            return patterns.iter().position(shares_column);
-        }
-
-        let small_patterns = patterns
-            .iter()
+        let small_patterns = remaining
+            .clone()
             .enumerate()
             .filter(|(_, pattern)| !shares_column(pattern) && is_small_pattern(pattern))
             .collect::<Vec<_>>();
 
         if let Some((idx, _)) = small_patterns.iter().find(|(_, pattern)| {
-            enables_filter(&current_schema, &pattern.schema(), pending_filters)
+            enables_filter(current_schema, &pattern.schema(), pending_filters)
         }) {
             return Some(*idx);
         }
 
         // Prefer patterns that allow joining a small pattern in the next step.
         if !small_patterns.is_empty()
-            && let Some(idx) = patterns.iter().position(|pattern| {
+            && let Some(idx) = remaining.clone().position(|pattern| {
                 if !shares_column(pattern) {
                     return false;
                 }
-                let joined = Schema::new(
-                    current_schema
-                        .fields()
-                        .iter()
-                        .chain(pattern.schema().fields().iter())
-                        .cloned()
-                        .collect::<Vec<_>>(),
-                );
+                let joined = join_schemas(current_schema, &pattern.schema());
                 small_patterns.iter().any(|(_, small)| {
                     enables_filter(&joined, &small.schema(), pending_filters)
                 })
@@ -694,7 +716,156 @@ impl BgpPlanner {
             return Some(idx);
         }
 
-        patterns.iter().position(shares_column)
+        remaining.into_iter().position(shares_column)
+    }
+
+    /// Replaces the `join_trees` of the heuristic if a cheaper one is found with the statistics of
+    /// the storage.
+    async fn optimize_join_trees(
+        &self,
+        join_trees: &mut [JoinTree],
+        patterns: &[PreparedPattern],
+        nodes: &[Option<QuadPatternNode>],
+        filters: &[Expr],
+        columns_to_decode: &[Column],
+        session: &dyn Session,
+    ) -> DFResult<()> {
+        let options = session.config().rdf_fusion_options_or_default().execution;
+        if !options.join_optimizer {
+            return Ok(());
+        }
+        let Some(snapshot) = &self.snapshot else {
+            return Ok(());
+        };
+        let Some(state) = session.as_any().downcast_ref::<SessionState>() else {
+            return Ok(());
+        };
+        let scanned_rows = patterns
+            .iter()
+            .filter(|pattern| !pattern.is_materialized)
+            .map(|p| p.num_rows.get_value().copied().unwrap_or(usize::MAX))
+            .fold(0, usize::saturating_add);
+        if scanned_rows < MIN_OPTIMIZED_ROWS
+            || patterns.len() > u64::BITS as usize
+            || join_trees
+                .iter()
+                .all(|tree| matches!(tree, JoinTree::Pattern(_)))
+        {
+            return Ok(());
+        }
+        let Some(nodes) = patterns
+            .iter()
+            .map(|pattern| nodes.get(pattern.input)?.as_ref())
+            .collect::<Option<Vec<_>>>()
+        else {
+            return Ok(());
+        };
+
+        let statistics = match snapshot.statistics(state).await {
+            Ok(Some(statistics)) => statistics,
+            Ok(None) => return Ok(()),
+            Err(error) => {
+                // The statistics are not necessary for answering the query.
+                warn!("Cannot optimize the join order without statistics: {error}");
+                return Ok(());
+            }
+        };
+        let hashed_patterns = try_join_all(nodes.iter().map(|node| {
+            HashedQuadPattern::try_new(node.quad_pattern(), node.storage_encoding())
+        }))
+        .await?;
+        let optimizer_input = OptimizerInput {
+            patterns,
+            nodes: &nodes,
+            hashed_patterns: &hashed_patterns,
+            filters,
+            columns_to_decode,
+            sort_orders: match options.quad_table_switching {
+                true => snapshot.sort_orders(),
+                false => vec![],
+            },
+            max_lookup_values: session
+                .config()
+                .options()
+                .optimizer
+                .hash_join_inlist_pushdown_max_distinct_values,
+        };
+        optimizer_input.optimize(&statistics, join_trees);
+        Ok(())
+    }
+
+    /// Creates the joins of the given `tree`.
+    ///
+    /// The `final_schema` is the schema of the result if there is nothing left to do.
+    #[allow(clippy::too_many_arguments)]
+    fn create_joins(
+        &self,
+        planner: &dyn PhysicalPlanner,
+        tree: &JoinTree,
+        patterns: &[PreparedPattern],
+        top_level_needs: &HashSet<String>,
+        final_schema: Option<&DFSchema>,
+        columns_to_decode: &[Column],
+        pending_filters: &mut Vec<Expr>,
+        session: &dyn Session,
+        planning_ctx: &PhysicalPlanningContext,
+    ) -> DFResult<Arc<dyn ExecutionPlan>> {
+        let (left, right) = match tree {
+            JoinTree::Pattern(idx) => return Ok(Arc::clone(&patterns[*idx].exec)),
+            JoinTree::Join(left, right) => (left, right),
+        };
+        let mut create = |tree: &JoinTree| {
+            self.create_joins(
+                planner,
+                tree,
+                patterns,
+                top_level_needs,
+                None,
+                columns_to_decode,
+                pending_filters,
+                session,
+                planning_ctx,
+            )
+        };
+        let left = create(left)?;
+        let right = create(right)?;
+
+        // The columns that are necessary for joining the patterns outside this tree.
+        let is_joined = tree.contained_patterns();
+        let remaining_columns = patterns
+            .iter()
+            .enumerate()
+            .filter(|(idx, _)| !is_joined.contains(idx))
+            .flat_map(|(_, pattern)| {
+                let schema = pattern.exec.schema();
+                let names = schema.fields().iter().map(|f| f.name().clone());
+                names.collect::<Vec<_>>()
+            })
+            .collect::<HashSet<_>>();
+
+        let final_schema = final_schema.filter(|_| pending_filters.is_empty());
+        let exec = self.join_execs(
+            planner,
+            left,
+            right,
+            top_level_needs,
+            &remaining_columns,
+            final_schema,
+            columns_to_decode,
+            pending_filters,
+            session,
+            planning_ctx,
+        )?;
+
+        // Apply cross-column filters post-join
+        self.apply_ready_filters(
+            planner,
+            exec,
+            pending_filters,
+            columns_to_decode,
+            session,
+            planning_ctx,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -704,7 +875,7 @@ impl BgpPlanner {
         left: Arc<dyn ExecutionPlan>,
         right: Arc<dyn ExecutionPlan>,
         top_level_needs: &HashSet<String>,
-        remaining_columns: &HashMap<String, usize>,
+        remaining_columns: &HashSet<String>,
         final_schema: Option<&DFSchema>,
         columns_to_decode: &[Column],
         pending_filters: &mut Vec<Expr>,
@@ -749,7 +920,7 @@ impl BgpPlanner {
                 for (i, l_field) in left_schema.fields().iter().enumerate() {
                     let base_name = l_field.name();
                     if top_level_needs.contains(base_name)
-                        || remaining_columns.contains_key(base_name)
+                        || remaining_columns.contains(base_name)
                     {
                         projection.push(i);
                     }
@@ -758,7 +929,7 @@ impl BgpPlanner {
                     if !right_is_join_key[r_idx] {
                         let base_name = r_field.name();
                         if top_level_needs.contains(base_name)
-                            || remaining_columns.contains_key(base_name)
+                            || remaining_columns.contains(base_name)
                         {
                             projection.push(left_len + r_idx);
                         }
@@ -814,7 +985,7 @@ impl BgpPlanner {
         mut left: Arc<dyn ExecutionPlan>,
         mut right: Arc<dyn ExecutionPlan>,
         top_level_needs: &HashSet<String>,
-        remaining_columns: &HashMap<String, usize>,
+        remaining_columns: &HashSet<String>,
         columns_to_decode: &[Column],
         pending_filters: &mut Vec<Expr>,
         session: &dyn Session,
@@ -842,7 +1013,7 @@ impl BgpPlanner {
                 let needs_decode =
                     use_oids && columns_to_decode.iter().any(|dc| dc.name == name);
 
-                if needs_decode && remaining_columns.contains_key(name) {
+                if needs_decode && remaining_columns.contains(name) {
                     return true;
                 }
 
@@ -982,8 +1153,7 @@ impl BgpPlanner {
         let exec_schema = exec.schema();
         let all_needed = exec_schema.fields().iter().all(|field| {
             let base_name = field.name();
-            top_level_needs.contains(base_name)
-                || remaining_columns.contains_key(base_name)
+            top_level_needs.contains(base_name) || remaining_columns.contains(base_name)
         });
         if all_needed {
             return Ok(exec);
@@ -992,7 +1162,7 @@ impl BgpPlanner {
         for (idx, field) in exec_schema.fields().iter().enumerate() {
             let base_name = field.name();
             if top_level_needs.contains(base_name)
-                || remaining_columns.contains_key(base_name)
+                || remaining_columns.contains(base_name)
             {
                 projection.push((
                     Arc::new(PhysicalColumn::new(field.name(), idx)) as _,
@@ -1166,6 +1336,27 @@ fn project(
             _ => return Ok(plan),
         }
     }
+}
+
+/// The join order is not optimized if the scans of a BGP read fewer rows in total. In this case, the
+/// potential savings do not justify the additional planning time.
+const MIN_OPTIMIZED_ROWS: usize = 4096;
+
+/// Returns the schema of joining plans with the given schemas.
+fn join_schemas(left: &Schema, right: &Schema) -> SchemaRef {
+    let new_fields = right
+        .fields()
+        .iter()
+        .filter(|field| left.index_of(field.name()).is_err());
+    let fields = left.fields().iter().chain(new_fields).cloned();
+    Arc::new(Schema::new(fields.collect::<Vec<_>>()))
+}
+
+/// Returns whether all columns of the `filter` are in the `schema`.
+fn has_all_columns(schema: &Schema, filter: &Expr) -> bool {
+    let mut columns = HashSet::new();
+    expr_to_columns(filter, &mut columns).is_ok()
+        && columns.iter().all(|c| schema.index_of(&c.name).is_ok())
 }
 
 /// The maximum number of (estimated) rows of a pattern that is joined early via a filter (see
@@ -1422,7 +1613,7 @@ mod tests {
             .map(|(_, exec)| Arc::clone(exec))
             .collect::<Vec<_>>();
 
-        let bound = planner
+        let (bound, _) = planner
             .bind_single_row_values(
                 &MockPlanner {
                     plans: HashMap::new(),
