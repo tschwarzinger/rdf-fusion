@@ -1,6 +1,6 @@
 use datafusion::arrow::array::{ArrayRef, RecordBatch};
 use datafusion::arrow::compute::BatchCoalescer;
-use datafusion::arrow::datatypes::{Field, Schema, SchemaRef};
+use datafusion::arrow::datatypes::{DataType, Field, Schema, SchemaRef};
 use datafusion::common::assert_eq_or_internal_err;
 use datafusion::common::tree_node::TreeNodeRecursion;
 use datafusion::config::ConfigOptions;
@@ -10,7 +10,7 @@ use datafusion::logical_expr::{
 };
 use datafusion::physical_expr::equivalence::ProjectionMapping;
 use datafusion::physical_expr::expressions::Column as PhysicalColumn;
-use datafusion::physical_expr::{PhysicalExpr, ScalarFunctionExpr};
+use datafusion::physical_expr::{OrderingRequirements, PhysicalExpr, ScalarFunctionExpr};
 use datafusion::physical_plan::execution_plan::CardinalityEffect;
 use datafusion::physical_plan::metrics::{
     BaselineMetrics, ExecutionPlanMetricsSet, MetricsSet, Time,
@@ -27,9 +27,23 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, ready};
 
-fn has_sort_below(plan: &Arc<dyn ExecutionPlan>) -> bool {
-    if plan.is::<SortExec>() || plan.is::<SortPreservingMergeExec>() {
-        return true;
+/// Returns whether the order of `plan` stems from a SPARQL `ORDER BY`.
+///
+/// In contrast to other sorts (e.g., for merging sorted files), an `ORDER BY` always sorts by the
+/// binary values of `AS_SORTABLE_BYTES`.
+fn has_order_by_below(plan: &Arc<dyn ExecutionPlan>) -> bool {
+    let ordering = plan
+        .downcast_ref::<SortExec>()
+        .map(SortExec::expr)
+        .or_else(|| {
+            plan.downcast_ref::<SortPreservingMergeExec>()
+                .map(SortPreservingMergeExec::expr)
+        });
+    if let Some(ordering) = ordering {
+        let schema = plan.schema();
+        return ordering.iter().any(|sort_expr| {
+            matches!(sort_expr.expr.data_type(&schema), Ok(DataType::Binary))
+        });
     }
     let children = plan.children();
     if children.len() == 1
@@ -39,7 +53,7 @@ fn has_sort_below(plan: &Arc<dyn ExecutionPlan>) -> bool {
             .copied()
             .unwrap_or(false)
     {
-        return has_sort_below(children[0]);
+        return has_order_by_below(children[0]);
     }
     false
 }
@@ -221,9 +235,24 @@ impl ExecutionPlan for DecodeObjectIdsExec {
         // Work around DataFusion 55's `handle_custom_pushdown`, which blindly pushes a parent
         // `SortExec` through any custom operator reporting `maintains_input_order() == [true]`
         // without checking whether the operator changes the sort key's type. Report `true` only
-        // when there is a `SortExec` below us in an order-maintaining chain (including when a
+        // when there is an `ORDER BY` below us in an order-maintaining chain (including when a
         // `ProjectionExec` between us and the sort projected away the sort key).
-        vec![has_sort_below(&self.input)]
+        vec![has_order_by_below(&self.input)]
+    }
+
+    fn required_input_ordering(&self) -> Vec<Option<OrderingRequirements>> {
+        // If there is an `ORDER BY` below us, requiring the current order prevents that a different
+        // parent `SortExec` is pushed through this operator (see `maintains_input_order`).
+        let ordering = if has_order_by_below(&self.input) {
+            self.input.output_ordering()
+        } else {
+            None
+        };
+        vec![
+            ordering
+                .cloned()
+                .map(|ordering| OrderingRequirements::new_soft(ordering.into())),
+        ]
     }
 
     fn apply_expressions(
