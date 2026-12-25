@@ -500,16 +500,16 @@ impl SparqlPrettyPrintable for VarOrIri<'_> {
 impl SparqlPrettyPrintable for ValuesClause<'_> {
     fn pretty_print(&self, f: &mut Formatter<'_>) -> fmt::Result {
         write!(f, "VALUES ")?;
+        // Rows with a wrong number of values are invalid but must not become valid.
+        let has_single_values = self.values.value.iter().all(|row| row.len() == 1);
         match self.variables.len() {
             // An `InlineDataOneVar` block: bare variable and bare values.
-            1 => {
+            1 if has_single_values => {
                 self.variables[0].pretty_print(f)?;
                 write!(f, " {{")?;
-                for row in self.values.value.iter() {
+                for value in self.values.value.iter().filter_map(|row| row.first()) {
                     write!(f, " ")?;
-                    if let Some(value) = row.first() {
-                        value.pretty_print(f)?;
-                    }
+                    value.pretty_print(f)?;
                 }
                 write!(f, " }}")
             }
@@ -1240,6 +1240,18 @@ mod tests {
         let printed = update(input);
         assert_eq!(printed, expected);
         assert_eq!(update(&printed), expected);
+    }
+
+    #[test]
+    fn values_with_one_variable() {
+        assert_query_is_printed_as(
+            "ASK { VALUES (?x) { (1) (UNDEF) } }",
+            "ASK WHERE { VALUES ?x { 1 UNDEF } }",
+        );
+        assert_query_is_printed_as(
+            "ASK { VALUES (?x) { () (1) } }",
+            "ASK WHERE { VALUES (?x) { () (1) } }",
+        );
     }
 
     #[test]
