@@ -1,0 +1,10 @@
+# Starting with the reported posts is cheap, starting with the tags is not.
+PREFIX : <http://example.com/skewed/>
+
+SELECT ?liker ?title WHERE {
+    ?tag :broader :topic0 .
+    ?post :hasTag ?tag .
+    ?liker :likes ?post .
+    ?post :title ?title .
+    ?post :reportedBy ?reporter .
+}

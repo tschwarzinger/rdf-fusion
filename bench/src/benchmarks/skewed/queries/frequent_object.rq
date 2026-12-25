@@ -1,0 +1,10 @@
+# Most posts have the bound language, and many have the bound tag.
+PREFIX : <http://example.com/skewed/>
+
+SELECT ?post ?name WHERE {
+    ?post :language "en" .
+    ?post :hasTag :tag0 .
+    ?post :creator ?creator .
+    ?creator :livesIn :city0 .
+    ?creator :label ?name .
+}

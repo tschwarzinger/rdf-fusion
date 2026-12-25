@@ -1,0 +1,11 @@
+# The filter depends on a skewed value.
+PREFIX : <http://example.com/skewed/>
+
+SELECT ?title ?views WHERE {
+    ?post :views ?views .
+    ?post :title ?title .
+    ?post :hasTag ?tag .
+    ?moderator :moderates ?tag .
+    ?moderator :age ?age .
+    FILTER(?views > 500000)
+}

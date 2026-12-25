@@ -1,0 +1,10 @@
+# Joins two skewed object columns. The moderated tags should be joined first.
+PREFIX : <http://example.com/skewed/>
+
+SELECT ?moderator (COUNT(*) AS ?count) WHERE {
+    ?person :interestedIn ?tag .
+    ?post :hasTag ?tag .
+    ?moderator :moderates ?tag .
+    ?post :reportedBy ?person .
+}
+GROUP BY ?moderator

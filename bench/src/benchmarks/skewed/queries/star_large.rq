@@ -1,0 +1,12 @@
+# A star with a selective language and a selective predicate.
+PREFIX : <http://example.com/skewed/>
+
+SELECT ?post ?title ?views ?reporter WHERE {
+    ?post a :Post .
+    ?post :title ?title .
+    ?post :views ?views .
+    ?post :creator ?creator .
+    ?post :hasTag ?tag .
+    ?post :language "de" .
+    ?post :reportedBy ?reporter .
+}

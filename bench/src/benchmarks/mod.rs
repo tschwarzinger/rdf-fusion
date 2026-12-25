@@ -4,6 +4,7 @@ use std::path::Path;
 pub mod bsbm;
 mod name;
 pub mod ontology;
+pub mod skewed;
 
 use crate::environment::BenchmarkContext;
 use crate::report::BenchmarkReport;

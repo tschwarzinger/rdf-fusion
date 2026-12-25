@@ -24,6 +24,8 @@ pub enum BenchmarkName {
     },
     /// Represents the ontology exploration benchmark on the Gene Ontology.
     OntologyExploration,
+    /// Represents the benchmark with skewed and correlated data.
+    Skewed,
 }
 
 impl BenchmarkName {
@@ -35,6 +37,7 @@ impl BenchmarkName {
                 format!("bsbm-{num_products}")
             }
             BenchmarkName::OntologyExploration => "go".to_owned(),
+            BenchmarkName::Skewed => "skewed".to_owned(),
         }
     }
 
@@ -60,6 +63,7 @@ impl BenchmarkName {
                 None => format!("bsbm-bi-{dataset_size}"),
             },
             BenchmarkName::OntologyExploration => "ontology-exploration".to_owned(),
+            BenchmarkName::Skewed => "skewed".to_owned(),
         }
     }
 }
@@ -92,6 +96,7 @@ impl Display for BenchmarkName {
             BenchmarkName::OntologyExploration => {
                 write!(f, "Ontology Exploration: Gene Ontology")
             }
+            BenchmarkName::Skewed => write!(f, "Skewed"),
         }
     }
 }

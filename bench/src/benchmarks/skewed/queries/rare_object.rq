@@ -1,0 +1,10 @@
+# The same shape as the query for frequent objects, but the constants are rare.
+PREFIX : <http://example.com/skewed/>
+
+SELECT ?post ?name WHERE {
+    ?post :language "la" .
+    ?post :hasTag ?tag .
+    ?post :creator ?creator .
+    ?creator :livesIn ?city .
+    ?creator :label ?name .
+}

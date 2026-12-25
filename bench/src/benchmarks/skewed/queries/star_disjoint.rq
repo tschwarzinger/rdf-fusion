@@ -1,0 +1,10 @@
+# Persons have no creator. Hence, the result is empty.
+PREFIX : <http://example.com/skewed/>
+
+SELECT ?s ?title WHERE {
+    ?s a :Person .
+    ?s :age ?age .
+    ?s :label ?label .
+    ?s :creator ?creator .
+    ?s :title ?title .
+}

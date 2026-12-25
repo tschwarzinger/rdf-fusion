@@ -1,0 +1,9 @@
+# A cycle over skewed predicates.
+PREFIX : <http://example.com/skewed/>
+
+SELECT (COUNT(*) AS ?count) WHERE {
+    ?a :follows ?b .
+    ?b :follows ?c .
+    ?c :follows ?a .
+    ?a a :Moderator .
+}

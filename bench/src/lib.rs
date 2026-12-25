@@ -4,6 +4,7 @@ use crate::benchmarks::bsbm::{
     BsbmBenchmark, BusinessIntelligenceUseCase, ExploreUseCase,
 };
 use crate::benchmarks::ontology::OntologyExplorationBenchmark;
+use crate::benchmarks::skewed::SkewedBenchmark;
 use crate::benchmarks::{Benchmark, BenchmarkName};
 use crate::environment::{BenchmarkContext, RdfFusionBenchContext};
 use clap::ValueEnum;
@@ -123,6 +124,7 @@ fn create_benchmark_instance(
         BenchmarkName::OntologyExploration => {
             Box::new(OntologyExplorationBenchmark::new(context))
         }
+        BenchmarkName::Skewed => Box::new(SkewedBenchmark::new(context)),
     };
     Ok(benchmark)
 }

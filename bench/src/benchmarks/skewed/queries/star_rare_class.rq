@@ -1,0 +1,10 @@
+# The class is tiny, but the scans of the class and the other predicates are large.
+PREFIX : <http://example.com/skewed/>
+
+SELECT ?person ?age ?city WHERE {
+    ?person :age ?age .
+    ?person :livesIn ?city .
+    ?person :label ?label .
+    ?person a :Moderator .
+    ?person :follows ?followed .
+}

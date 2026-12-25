@@ -1,0 +1,18 @@
+# Contains more patterns than are optimized exhaustively.
+PREFIX : <http://example.com/skewed/>
+
+SELECT ?title ?follower WHERE {
+    ?post a :Post .
+    ?post :title ?title .
+    ?post :views ?views .
+    ?post :language ?language .
+    ?post :creator ?creator .
+    ?post :reportedBy ?reporter .
+    ?creator :livesIn ?city .
+    ?creator :age ?age .
+    ?creator :label ?name .
+    ?city :country ?country .
+    ?reporter :livesIn ?reporterCity .
+    ?reporterCity :label ?reporterCityLabel .
+    ?follower :follows ?reporter .
+}

@@ -1,0 +1,10 @@
+# Following the chain from the verified persons (the hubs) creates many intermediate results.
+PREFIX : <http://example.com/skewed/>
+
+SELECT ?follower ?tag WHERE {
+    ?hub :badge "gold" .
+    ?follower :follows ?hub .
+    ?follower :interestedIn ?tag .
+    ?tag :broader :topic19 .
+    ?follower a :Moderator .
+}

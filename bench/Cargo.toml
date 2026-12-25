@@ -90,3 +90,7 @@ harness = false
 [[bench]]
 name = "ontology_exploration"
 harness = false
+
+[[bench]]
+name = "skewed"
+harness = false

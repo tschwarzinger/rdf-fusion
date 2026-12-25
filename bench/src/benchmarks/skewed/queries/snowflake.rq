@@ -1,0 +1,13 @@
+# Multiple connected stars with one selective class.
+PREFIX : <http://example.com/skewed/>
+
+SELECT ?title ?cityLabel ?tagLabel WHERE {
+    ?post :title ?title .
+    ?post :creator ?creator .
+    ?post :hasTag ?tag .
+    ?creator a :Moderator .
+    ?creator :livesIn ?city .
+    ?city :label ?cityLabel .
+    ?city :country :country3 .
+    ?tag :label ?tagLabel .
+}
