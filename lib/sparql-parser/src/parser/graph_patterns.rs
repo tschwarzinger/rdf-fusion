@@ -678,6 +678,15 @@ mod tests {
     }
 
     #[test]
+    fn repeated_semicolons() {
+        assert_eq!(
+            render_group("{ ?s ?p ?o ;; ; ?q ?r ; ; }"),
+            "{ ?s ?p ?o ; ?q ?r }"
+        );
+        assert_eq!(render_group("{ ?s ?p [ ?q ?r ;; ] }"), "{ ?s ?p [?q ?r] }");
+    }
+
+    #[test]
     fn error_unclosed_group() {
         insta::assert_snapshot!(render_err("{ ?s ?p ?o"), @"
         error: expected }, found `end of input`

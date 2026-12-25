@@ -107,7 +107,7 @@ impl<'a> SparqlParser<'a> {
             let verb = self.parse_verb()?;
             let objects = self.parse_object_list()?;
             list.push(verb, objects);
-            if !self.consume_operator(";") {
+            if !self.consume_semicolons() {
                 break;
             }
             if self.is_group_end() || !self.peek_verb_start_simple() {
@@ -327,6 +327,15 @@ mod tests {
             }
             Ok(())
         }
+    }
+
+    #[test]
+    fn repeated_semicolons() {
+        let triples = parse_triples("?s ?p ?o ;; ; ?q ?r ; ; . [ ?p ?o ;; ] ?p ?o");
+        assert_eq!(
+            Block(triples.value).to_string(),
+            "?s ?p ?o ?q ?r . [?p ?o] ?p ?o . "
+        );
     }
 
     #[test]

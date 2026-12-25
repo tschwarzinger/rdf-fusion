@@ -21,7 +21,7 @@ impl<'a> SparqlParser<'a> {
             let verb = self.parse_var_or_path()?;
             let objects = self.parse_object_list_path()?;
             list.push(verb, objects);
-            if !self.consume_operator(";") {
+            if !self.consume_semicolons() {
                 break;
             }
             if self.is_group_end() || !self.peek_verb_start() {

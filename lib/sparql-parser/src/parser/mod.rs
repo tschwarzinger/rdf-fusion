@@ -159,6 +159,16 @@ impl<'a> SparqlParser<'a> {
         }
     }
 
+    /// Consumes one or more `;` in a property list. The grammar allows a `;` without a following
+    /// verb. Returns whether at least one `;` was consumed.
+    pub(crate) fn consume_semicolons(&mut self) -> bool {
+        let mut consumed = false;
+        while self.consume_operator(";") {
+            consumed = true;
+        }
+        consumed
+    }
+
     /// Consumes the operator `op`, erroring if it is not the current token.
     pub fn expect_operator(&mut self, op: &str) -> Result<(), SparqlSyntaxError> {
         if self.consume_operator(op) {
