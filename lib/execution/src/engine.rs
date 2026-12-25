@@ -1,4 +1,4 @@
-use crate::planner::RdfFusionPlanner;
+use crate::planner::{ExtensionPlannerRef, RdfFusionPlanner};
 use crate::results::QueryResults;
 use crate::sparql::QueryEvaluationError;
 use crate::sparql::{
@@ -26,6 +26,7 @@ use rdf_fusion_extensions::functions::{
 };
 use rdf_fusion_extensions::storage::QuadStorage;
 use rdf_fusion_functions::registry::DefaultRdfFusionFunctionRegistry;
+use rdf_fusion_logical::bgp::BgpExtraction;
 use rdf_fusion_logical::{
     ActiveGraph, RdfFusionLogicalPlanBuilder, RdfFusionLogicalPlanBuilderContext,
 };
@@ -48,6 +49,8 @@ pub struct RdfFusionContext {
     encodings: RdfFusionEncodings,
     /// The storage that backs this instance.
     storage: Arc<dyn QuadStorage>,
+    /// The planners for the logical nodes of extensions.
+    extension_planners: Vec<ExtensionPlannerRef>,
 }
 
 impl RdfFusionContext {
@@ -57,6 +60,25 @@ impl RdfFusionContext {
         runtime_env: Arc<RuntimeEnv>,
         storage: Arc<dyn QuadStorage>,
         typed_family_encoding: TypedFamilyEncodingRef,
+    ) -> Self {
+        Self::new_with_extensions(
+            config,
+            runtime_env,
+            storage,
+            typed_family_encoding,
+            Vec::new(),
+            Vec::new(),
+        )
+    }
+
+    /// Creates a new [RdfFusionContext] with extensions of the query planning.
+    pub(crate) fn new_with_extensions(
+        config: SessionConfig,
+        runtime_env: Arc<RuntimeEnv>,
+        storage: Arc<dyn QuadStorage>,
+        typed_family_encoding: TypedFamilyEncodingRef,
+        bgp_extractions: Vec<Arc<dyn BgpExtraction>>,
+        extension_planners: Vec<ExtensionPlannerRef>,
     ) -> Self {
         let object_id_encoding = storage.encoding().object_id_encoding().cloned();
         let encodings = RdfFusionEncodings::new(
@@ -79,16 +101,19 @@ impl RdfFusionContext {
             .rdf_fusion_options()
             .map(|options| options.execution.optimization_level)
             .unwrap_or_default();
-        let optimizer_rules =
-            create_optimizer_rules(context_view.clone(), optimization_level);
+        let optimizer_rules = create_optimizer_rules(
+            context_view.clone(),
+            optimization_level,
+            bgp_extractions,
+        );
         let physical_optimizer_rules =
             create_pyhsical_optimizer_rules(optimization_level);
 
         let state = SessionStateBuilder::new()
-            .with_query_planner(Arc::new(RdfFusionPlanner::new(
-                context_view,
-                Arc::clone(&storage),
-            )))
+            .with_query_planner(Arc::new(
+                RdfFusionPlanner::new(context_view, Arc::clone(&storage))
+                    .with_extension_planners(extension_planners.clone()),
+            ))
             .with_aggregate_functions(vec![AggregateUDF::from(FirstValue::new()).into()])
             .with_optimizer_rules(optimizer_rules)
             .with_physical_optimizer_rules(physical_optimizer_rules)
@@ -103,6 +128,7 @@ impl RdfFusionContext {
             functions: registry,
             encodings,
             storage,
+            extension_planners,
         }
     }
 
@@ -115,6 +141,11 @@ impl RdfFusionContext {
             self.encodings.clone(),
             self.storage.encoding(),
         )
+    }
+
+    /// Returns the planners for the logical nodes of extensions.
+    pub(crate) fn extension_planners(&self) -> &[ExtensionPlannerRef] {
+        &self.extension_planners
     }
 
     /// Provides a reference to the [SessionContext].

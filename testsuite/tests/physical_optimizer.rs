@@ -218,7 +218,8 @@ impl FastPathAgreementTest {
             config.options_mut().execution.target_partitions = target_partitions;
             config.options_mut().optimizer.join_reordering = false;
 
-            let optimizer_rules = create_optimizer_rules(context_view.clone(), level);
+            let optimizer_rules =
+                create_optimizer_rules(context_view.clone(), level, Vec::new());
             let physical_optimizer_rules = wrap_with_verification(
                 level,
                 create_pyhsical_optimizer_rules(level),

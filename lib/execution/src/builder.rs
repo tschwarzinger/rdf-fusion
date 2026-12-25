@@ -1,4 +1,6 @@
 use crate::engine::RdfFusionContext;
+use crate::planner::ExtensionPlannerRef;
+use datafusion::common::config::ConfigExtension;
 use datafusion::execution::cache::cache_manager::CacheManagerConfig;
 use datafusion::execution::runtime_env::{RuntimeEnv, RuntimeEnvBuilder};
 use datafusion::prelude::SessionConfig;
@@ -8,6 +10,7 @@ use rdf_fusion_common::memory::{MemoryFraction, saturating_bytes};
 use rdf_fusion_encoding::typed_family::{TypedFamilyEncoding, TypedFamilyRef};
 use rdf_fusion_extensions::storage::QuadStorage;
 use rdf_fusion_extensions::{FnAggregateUDF, FnScalarUDF};
+use rdf_fusion_logical::bgp::BgpExtraction;
 use rdf_fusion_storage::memory::MemoryQuadStorage;
 use std::iter::once;
 use std::sync::Arc;
@@ -22,7 +25,13 @@ pub struct RdfFusionContextBuilder {
     scalar_functions: Vec<FnScalarUDF>,
     aggregate_functions: Vec<FnAggregateUDF>,
     typed_families: Vec<TypedFamilyRef>,
+    bgp_extractions: Vec<Arc<dyn BgpExtraction>>,
+    extension_planners: Vec<ExtensionPlannerRef>,
+    config_extensions: Vec<ConfigureSession>,
 }
+
+/// Changes a [`SessionConfig`].
+type ConfigureSession = Box<dyn FnOnce(&mut SessionConfig) + Send + Sync>;
 
 impl Default for RdfFusionContextBuilder {
     fn default() -> Self {
@@ -41,6 +50,9 @@ impl RdfFusionContextBuilder {
             scalar_functions: Vec::new(),
             aggregate_functions: Vec::new(),
             typed_families: Vec::new(),
+            bgp_extractions: Vec::new(),
+            extension_planners: Vec::new(),
+            config_extensions: Vec::new(),
         }
     }
 
@@ -144,12 +156,48 @@ impl RdfFusionContextBuilder {
         self
     }
 
+    /// Adds extractions that can take over the evaluation of a part of a basic graph pattern.
+    ///
+    /// Extractions are tried in the order of their registration. See [`BgpExtraction`] for details.
+    /// If the extractions use custom logical nodes, their planners must be registered with
+    /// [`Self::with_extension_planners`].
+    pub fn with_bgp_extractions(
+        mut self,
+        extractions: Vec<Arc<dyn BgpExtraction>>,
+    ) -> Self {
+        self.bgp_extractions.extend(extractions);
+        self
+    }
+
+    /// Adds planners that translate the custom logical nodes of extensions to physical plans.
+    pub fn with_extension_planners(mut self, planners: Vec<ExtensionPlannerRef>) -> Self {
+        self.extension_planners.extend(planners);
+        self
+    }
+
+    /// Adds the options of an extension to the [`SessionConfig`].
+    ///
+    /// The options are ignored if the [`SessionConfig`] already contains options of this type.
+    pub fn with_config_extension<T: ConfigExtension>(mut self, options: T) -> Self {
+        self.config_extensions.push(Box::new(move |config| {
+            let extensions = &mut config.options_mut().extensions;
+            if extensions.get::<T>().is_none() {
+                extensions.insert(options);
+            }
+        }));
+        self
+    }
+
     /// Consumes the builder to create the [`RdfFusionContext`].
     pub fn build(self) -> DFResult<RdfFusionContext> {
         let mut session_config = match self.session_config {
             None => session_config_from_env_for_rdf_fusion()?,
             Some(session_config) => session_config,
         };
+
+        for configure in self.config_extensions {
+            configure(&mut session_config);
+        }
 
         // Ensure RdfFusionConfig is registered
         if session_config
@@ -204,7 +252,14 @@ impl RdfFusionContextBuilder {
             .storage
             .unwrap_or_else(|| Arc::new(MemoryQuadStorage::new()));
 
-        let ctx = RdfFusionContext::new(session_config, query_runtime, storage, encoding);
+        let ctx = RdfFusionContext::new_with_extensions(
+            session_config,
+            query_runtime,
+            storage,
+            encoding,
+            self.bgp_extractions,
+            self.extension_planners,
+        );
 
         // Register custom functions.
         let registry = ctx.functions();

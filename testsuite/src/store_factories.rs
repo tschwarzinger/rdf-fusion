@@ -5,12 +5,14 @@ use ::rdf_fusion::encoding::QuadStorageEncodingName;
 use ::rdf_fusion::execution::RdfFusionContextBuilder;
 use ::rdf_fusion::storage::delta::DeltaQuadsStorageBuilder;
 use ::rdf_fusion::storage::parquet::{ParquetQuadStorage, RdfParquetLoader};
+use ::rdf_fusion::storage::rdf_files::RdfFileScanOptions;
 use ::rdf_fusion::store::Store;
 use datafusion::execution::runtime_env::RuntimeEnv;
 use deltalake::logstore::{IORuntime, LogStoreRef, StorageConfig, logstore_with};
-use object_store::ObjectStore;
 use object_store::memory::InMemory;
-use rdf_fusion_common::RdfInput;
+use object_store::{ObjectStore, ObjectStoreExt};
+use rdf_fusion_common::{GraphName, RdfFormat, RdfInput};
+use std::io::Cursor;
 use std::mem::take;
 use std::sync::Arc;
 use tokio::runtime::Handle;
@@ -139,4 +141,92 @@ pub fn parquet_store_factory(encoding: QuadStorageEncodingName) -> StoreFactory 
             Ok(Store::new(context))
         })
     })
+}
+
+/// A function that registers extensions in a [`RdfFusionContextBuilder`].
+pub type ConfigureBuilder = dyn Fn(RdfFusionContextBuilder) -> RdfFusionContextBuilder;
+
+/// Creates stores with all storages and encodings that contain the given TriG `data`.
+///
+/// `configure` is applied to the [`RdfFusionContextBuilder`] of each store. In contrast to the
+/// [`StoreFactory`]s, this includes the final store of the Parquet storage. The result contains a
+/// name for each store.
+pub async fn create_all_stores(
+    data: &str,
+    configure: &ConfigureBuilder,
+) -> anyhow::Result<Vec<(String, Store)>> {
+    let load = async |store: &Store| {
+        let options = RdfFileScanOptions::with_format(RdfFormat::TriG);
+        store
+            .load_from_reader(Cursor::new(data.to_owned()), options)
+            .await
+    };
+
+    let store: Store = configure(RdfFusionContextBuilder::default())
+        .in_memory()
+        .try_into()?;
+    load(&store).await?;
+    let mut stores = vec![("memory".to_owned(), store)];
+
+    for encoding in [
+        QuadStorageEncodingName::PlainTerm,
+        QuadStorageEncodingName::String,
+        QuadStorageEncodingName::ObjectId,
+    ] {
+        let runtime_env = Arc::new(RuntimeEnv::default());
+        let storage = DeltaQuadsStorageBuilder::new()
+            .with_encoding(encoding)
+            .with_log_store(in_memory_delta_log_store(&runtime_env)?)
+            .build()
+            .await?;
+        let store: Store = configure(RdfFusionContextBuilder::default())
+            .with_storage(Arc::new(storage))
+            .with_runtime_env(Some(runtime_env))
+            .try_into()?;
+        load(&store).await?;
+        stores.push((format!("delta-{encoding}"), store));
+    }
+
+    // The Parquet storage does not support object ids.
+    for encoding in [
+        QuadStorageEncodingName::PlainTerm,
+        QuadStorageEncodingName::String,
+    ] {
+        let runtime_env = Arc::new(RuntimeEnv::default());
+        let object_store = Arc::new(InMemory::new());
+        object_store
+            .put(&"data.trig".into(), data.to_owned().into())
+            .await?;
+        runtime_env
+            .object_store_registry
+            .register_store(&url::Url::parse("memory:///")?, object_store);
+
+        let context = RdfFusionContextBuilder::default()
+            .with_runtime_env(Some(Arc::clone(&runtime_env)))
+            .build()?;
+        let output_url = url::Url::parse("memory:///dataset.parquet")?;
+        let input = RdfInput::try_new(
+            url::Url::parse("memory:///data.trig")?,
+            GraphName::DefaultGraph,
+        )?;
+        RdfParquetLoader::try_new(
+            context.session_context().clone(),
+            context.create_view(),
+            encoding,
+            Vec::new(),
+        )?
+        .load_many(vec![input], output_url.clone())
+        .await?;
+        let storage = ParquetQuadStorage::builder(output_url)
+            .with_encoding(encoding)
+            .build(&context.session_context().state())
+            .await?;
+        let store: Store = configure(RdfFusionContextBuilder::default())
+            .with_storage(Arc::new(storage))
+            .with_runtime_env(Some(runtime_env))
+            .try_into()?;
+        stores.push((format!("parquet-{encoding}"), store));
+    }
+
+    Ok(stores)
 }

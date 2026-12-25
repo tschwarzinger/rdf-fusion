@@ -19,12 +19,17 @@ use rdf_fusion_storage::rdf_files::RdfFilePlanner;
 use std::fmt::Debug;
 use std::sync::Arc;
 
+/// A planner for custom logical nodes.
+pub type ExtensionPlannerRef = Arc<dyn ExtensionPlanner + Send + Sync>;
+
 /// A planner that uses the quad storage for planning quad scans.
 pub struct RdfFusionPlanner {
     /// The RdfFusion context.
     context: RdfFusionContextView,
     /// The storage that is used to execute the query.
     snapshot: UsedSnapshot,
+    /// The planners for the logical nodes of extensions.
+    extension_planners: Vec<ExtensionPlannerRef>,
 }
 
 impl RdfFusionPlanner {
@@ -34,6 +39,7 @@ impl RdfFusionPlanner {
         Self {
             context,
             snapshot: UsedSnapshot::Dynamic(storage),
+            extension_planners: Vec::new(),
         }
     }
 
@@ -45,7 +51,17 @@ impl RdfFusionPlanner {
         Self {
             context,
             snapshot: UsedSnapshot::Static(snapshot),
+            extension_planners: Vec::new(),
         }
+    }
+
+    /// Sets additional planners for the logical nodes of extensions.
+    pub fn with_extension_planners(
+        mut self,
+        extension_planners: Vec<ExtensionPlannerRef>,
+    ) -> Self {
+        self.extension_planners = extension_planners;
+        self
     }
 }
 
@@ -75,7 +91,9 @@ impl QueryPlanner for RdfFusionPlanner {
             .ok();
 
         let sn = Arc::clone(&snapshot);
-        let planners = build_extension_planners(decoding_udf, &sn, &self.context).await;
+        let mut planners =
+            build_extension_planners(decoding_udf, &sn, &self.context).await;
+        planners.extend(self.extension_planners.iter().cloned());
 
         let planner = DefaultPhysicalPlanner::with_extension_planners(planners);
         planner
@@ -92,13 +110,13 @@ async fn build_extension_planners(
     decoding_udf: Option<Arc<ScalarUDF>>,
     snapshot: &Arc<dyn QuadStorageSnapshot>,
     context: &RdfFusionContextView,
-) -> Vec<Arc<dyn ExtensionPlanner + Send + Sync>> {
+) -> Vec<ExtensionPlannerRef> {
     let mut quad_pattern_planners = snapshot.planners(context).await;
     quad_pattern_planners.push(Arc::new(QuadPatternPlanner::new(Arc::clone(snapshot))));
 
     let bgp_planner = BgpPlanner::new(decoding_udf.clone())
         .with_quad_pattern_planners(quad_pattern_planners.clone());
-    let mut planners: Vec<Arc<dyn ExtensionPlanner + Send + Sync>> = vec![
+    let mut planners: Vec<ExtensionPlannerRef> = vec![
         Arc::new(bgp_planner),
         Arc::new(KleenePlusPathPlanner),
         Arc::new(RdfFilePlanner),

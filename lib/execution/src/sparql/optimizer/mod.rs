@@ -45,7 +45,7 @@ use datafusion::physical_optimizer::sanity_checker::SanityCheckPlan;
 use datafusion::physical_plan::ExecutionPlan;
 use rdf_fusion_common::DFResult;
 use rdf_fusion_extensions::RdfFusionContextView;
-use rdf_fusion_logical::bgp::BgpPushdownRule;
+use rdf_fusion_logical::bgp::{BgpExtraction, BgpExtractionRule, BgpPushdownRule};
 use rdf_fusion_logical::expr::SimplifySparqlExpressionsRule;
 use rdf_fusion_logical::lowering::RdfFusionLoweringRule;
 use std::sync::Arc;
@@ -62,9 +62,13 @@ type PhysicalOptimizerRuleRef = Arc<dyn PhysicalOptimizerRule + Send + Sync>;
 /// - [`OptimizationLevel::Default`] runs the subset of DataFusion's rules that changes plans
 ///   created for SPARQL queries.
 /// - [`OptimizationLevel::Full`] runs all of DataFusion's rules ([`Optimizer::new`]).
+///
+/// The `bgp_extractions` are applied at all levels. If there are none, the corresponding rule is not
+/// part of the result.
 pub fn create_optimizer_rules(
     context: RdfFusionContextView,
     optimization_level: OptimizationLevel,
+    bgp_extractions: Vec<Arc<dyn BgpExtraction>>,
 ) -> Vec<OptimizerRuleRef> {
     let simplify_sparql_expressions = || -> OptimizerRuleRef {
         Arc::new(SimplifySparqlExpressionsRule::new(
@@ -77,6 +81,12 @@ pub fn create_optimizer_rules(
         Arc::new(RdfFusionLoweringRule::new(context.clone())),
         Arc::new(BgpPushdownRule),
     ];
+    if !bgp_extractions.is_empty() {
+        rules.push(Arc::new(BgpExtractionRule::new(
+            context.clone(),
+            bgp_extractions,
+        )));
+    }
 
     match optimization_level {
         OptimizationLevel::None => {

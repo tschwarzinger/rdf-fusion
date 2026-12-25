@@ -22,6 +22,9 @@ the joins based on statistics, as for any other input. The rule runs at all opti
 necessary to evaluate a query (e.g., patterns that are only answered by an index). If no extraction is registered, the rule is
 not added to the optimizer. Hence, plans and planning times do not change.
 
+A BGP with a single pattern is represented by a `QuadPatternNode` without a `BgpNode`. The rule offers it as a `BgpNode`,
+including the filters, projections, and decodings above it. If no extraction matches, the plan does not change.
+
 Extensions register their extractions with `RdfFusionContextBuilder::with_bgp_extractions`. If a replacement contains custom
 logical nodes, their planners are registered with `with_extension_planners` and their options with `with_config_extension`.
 
@@ -61,9 +64,15 @@ extraction must be able to deal with inputs that are not quad patterns. If the c
 no longer finds the claimed parts.
 
 **Termination.** The number of replacements is limited by the number of patterns and filters in the original plan. This is
-sufficient for extractions that claim a filter or a quad pattern and do not add it to a new BGP again. If the limit is
-exceeded, planning fails with an error that names the extraction. The optimizer runs the rule repeatedly. Thus, an extraction
-that does not claim anything must detect that its input has already been added.
+sufficient for extractions that claim a filter or a quad pattern, unless the replacement contains it in a form that matches
+again (e.g., the claimed filter above the claimed quad pattern). If the limit is exceeded, planning fails with an error that
+names the extraction. The optimizer runs the rule repeatedly. Thus, an extraction that does not claim anything must detect that
+its input has already been added.
+
+**Pushdown.** `BgpPushdownRule` does not consider the inputs of a BGP. Hence, if the replacement contains a new `BgpNode`, the
+extraction should set the filters, the projection, and the columns to decode itself. All other optimizer rules treat the
+replacement like any other plan. For example, DataFusion pushes a `Filter` in the replacement toward the quad patterns, where the
+extraction would match again. Hence, claimed filters should be evaluated by a join or a custom node.
 
 **No match.** If no extraction returns a replacement, the BGP does not change.
 

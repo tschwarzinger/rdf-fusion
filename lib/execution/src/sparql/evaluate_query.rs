@@ -43,7 +43,8 @@ pub async fn evaluate_query_with_snapshot(
 ) -> Result<(QueryResults, QueryExplanation), QueryEvaluationError> {
     let session_state = QueryPlanningState {
         state: ctx.session_context().state(),
-        planner: RdfFusionPlanner::new_with_snapshot(ctx.create_view(), snapshot),
+        planner: RdfFusionPlanner::new_with_snapshot(ctx.create_view(), snapshot)
+            .with_extension_planners(ctx.extension_planners().to_vec()),
         object_id_encoding: ctx.encodings().object_id().cloned(),
     };
 
