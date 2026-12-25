@@ -37,6 +37,7 @@
         :equal_different_kinds
         :str_blank_node
         :hash_language_tag
+        :cast_time_to_date_time
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -234,3 +235,10 @@
          [ qt:query  <hash_language_tag.rq> ;
            qt:data   <hash_language_tag.ttl> ] ;
     mf:result  <hash_language_tag.srx> .
+
+:cast_time_to_date_time rdf:type mf:QueryEvaluationTest ;
+    mf:name "Casting xsd:time to xsd:dateTime is an error" ;
+    mf:action
+         [ qt:query  <cast_time_to_date_time.rq> ;
+           qt:data   <cast_time_to_date_time.ttl> ] ;
+    mf:result  <cast_time_to_date_time.srx> .

@@ -2,8 +2,9 @@ use crate::scalar::args::ScalarSparqlFunctionArgs;
 use crate::scalar::error::SparqlUDFCreationError;
 use crate::scalar::signature::SparqlUDFTypeSignatureBuilder;
 use datafusion::arrow::array::{
-    Array, ArrayRef, Decimal128Builder, Int16Builder, UInt8Builder,
+    Array, ArrayRef, BooleanArray, Decimal128Builder, Int16Builder, UInt8Builder,
 };
+use datafusion::arrow::compute::nullif;
 use datafusion::arrow::datatypes::DataType;
 use datafusion::arrow::error::ArrowError;
 use datafusion::common::exec_err;
@@ -79,7 +80,15 @@ impl CastDateTimeSparqlUDF {
         let encoding = self.encodings.typed_family();
         tf_array.map_unary_tf(|child| match child.as_downcast_array() {
             DowncastTypedFamilyArray::DateTime(array) => {
-                encoding.create_array_from_family(array)
+                // Only xsd:dateTime is supported and not xsd:date, xsd:time, etc.
+                let is_other_type = array
+                    .date_time_type()
+                    .iter()
+                    .map(|t| Some(t != Some(DateTimeFamily::DATE_TIME_TYPE_ID)))
+                    .collect::<BooleanArray>();
+                let result = nullif(child.to_array().as_ref(), &is_other_type)?;
+                encoding
+                    .create_array_with_single_family(DateTimeFamily::FAMILY_ID, result)
             }
             DowncastTypedFamilyArray::String(array) => {
                 let values = cast_string_to_datetime(&array)?;
