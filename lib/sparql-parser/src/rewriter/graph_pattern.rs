@@ -310,6 +310,7 @@ impl GraphPatternRewriter {
             .collect::<Vec<_>>();
         let plan = plan.decode_for_exprs(&filter_columns)?;
 
+        let blank_node_state = self.blank_node_state.borrow().clone();
         let Some(filter) = self.rewrite_filters(&plan, filters)? else {
             return Ok(plan);
         };
@@ -319,6 +320,8 @@ impl GraphPatternRewriter {
             return Ok(plan.filter(filter)?);
         }
         let plan = plan.decode_for_exprs(&conflicts)?;
+        // The filters are rewritten again. Hence, their blank node labels are not reused.
+        self.blank_node_state.replace(blank_node_state);
         match self.rewrite_filters(&plan, filters)? {
             Some(filter) => Ok(plan.filter(filter)?),
             None => Ok(plan),
@@ -2072,7 +2075,7 @@ impl GraphContext {
 
 /// Query-wide blank node bookkeeping shared across a [`GraphPatternRewriter`] and any nested
 /// sub-rewriters (e.g., for `SubSelect`), never rolled back when exiting `GRAPH` blocks.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct BlankNodeState {
     /// Counter for naming anonymous blank nodes (`_:-b0`, `_:-b1`, ...).
     anonymous_count: usize,

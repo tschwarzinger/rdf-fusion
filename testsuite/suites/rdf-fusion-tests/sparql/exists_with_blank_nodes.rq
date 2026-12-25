@@ -1,0 +1,2 @@
+PREFIX : <http://example.org/>
+SELECT ?s { ?s ?p ?o FILTER EXISTS { _:a ?p :c FILTER(STR(?p) != "a") } FILTER EXISTS { _:b ?p :d } }

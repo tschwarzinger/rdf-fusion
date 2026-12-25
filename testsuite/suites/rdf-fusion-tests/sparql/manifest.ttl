@@ -75,6 +75,7 @@
         :round_negative_numbers
         :count_random_sample
         :order_by_without_variables
+        :exists_with_blank_nodes
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -545,3 +546,10 @@
          [ qt:query  <order_by_without_variables.rq> ;
            qt:data   <order_by_without_variables.ttl> ] ;
     mf:result  <order_by_without_variables.srx> .
+
+:exists_with_blank_nodes rdf:type mf:QueryEvaluationTest ;
+    mf:name "Several EXISTS with blank nodes and different encodings" ;
+    mf:action
+         [ qt:query  <exists_with_blank_nodes.rq> ;
+           qt:data   <exists_with_blank_nodes.ttl> ] ;
+    mf:result  <exists_with_blank_nodes.srx> .
