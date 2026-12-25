@@ -1,0 +1,22 @@
+# An extension that is neither part of the workspace of RDF Fusion nor of the prototypes. It has its
+# own lockfile and target directory and can be built with another compiler:
+#   cargo +1.94.0 build
+[workspace]
+
+[package]
+name = "ext-outside"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+rdf-fusion-ext-sdk = { path = "../../sdk" }
+rdf-fusion-ext-usecases = { path = "../../usecases" }
+
+[profile.dev]
+debug = false
+overflow-checks = false
