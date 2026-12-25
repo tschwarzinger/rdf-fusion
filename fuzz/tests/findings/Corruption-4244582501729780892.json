@@ -1,0 +1,46 @@
+{
+  "target": "Corruption",
+  "seed": 4244582501729780892,
+  "failure": {
+    "kind": "Panic",
+    "check": "panic",
+    "message": "index out of bounds: the len is 4 but the index is 7 (at /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/parquet-59.3.3/src/file/metadata/mod.rs:602:29)"
+  },
+  "case": {
+    "Corruption": {
+      "data": [
+        "<http://example.org/a> <http://example.org/p> <http://example.org/c> .",
+        "<http://example.org/2> <http://example.org/q> _:y .",
+        "<http://example.org/c> <http://example.org/4> <http://example.org/2> .",
+        "_:z <http://example.org/q> \"abc\"^^<http://www.w3.org/2001/XMLSchema#integer> .",
+        "_:z <http://example.org/r> <http://example.org/a> .",
+        "<http://example.org/b> <http://example.org/q> <http://example.org/1> .",
+        "<http://example.org/b> <http://example.org/4> \"2020-01-01T02:00:00+02:00\"^^<http://www.w3.org/2001/XMLSchema#dateTime> .",
+        "<http://example.org/3> <http://example.org/q> \"-P1Y1M\"^^<http://www.w3.org/2001/XMLSchema#yearMonthDuration> .",
+        "_:z <http://example.org/4> <http://example.org/1> .",
+        "<http://example.org/c> <http://example.org/q> \"1.0E300\"^^<http://www.w3.org/2001/XMLSchema#double> ."
+      ],
+      "engine": {
+        "storage": "DeltaString",
+        "optimization_level": "default",
+        "compaction": "Full",
+        "partitions": 1,
+        "batch_size": 4096,
+        "eager_scans": false,
+        "sort_orders": 0
+      },
+      "damages": [
+        [
+          110,
+          {
+            "FlipBit": [
+              743,
+              3
+            ]
+          }
+        ]
+      ]
+    }
+  },
+  "known_issue": null
+}

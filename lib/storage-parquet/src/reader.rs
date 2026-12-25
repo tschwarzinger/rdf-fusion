@@ -130,6 +130,12 @@ fn validate_footer(object_meta: &ObjectMeta, footer: &ParquetMetaData) -> DFResu
             file_metadata.schema_descr(),
             file_metadata.key_value_metadata(),
         )?;
+        let num_columns = file_metadata.schema_descr().num_columns();
+        if let Some(column_orders) = file_metadata.column_orders()
+            && column_orders.len() != num_columns
+        {
+            return Err(corrupt_file_error(object_meta));
+        }
         for column in footer.row_groups().iter().flat_map(|group| group.columns()) {
             let (start, length) = column.byte_range();
             if start.saturating_add(length) > object_meta.size {

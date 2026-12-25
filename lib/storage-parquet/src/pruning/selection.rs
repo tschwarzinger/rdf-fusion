@@ -429,8 +429,10 @@ enum ValueKind {
 impl ValueKind {
     /// Returns how the statistics of the column are ordered, if they are supported.
     fn try_new(meta: &ParquetMetaData, parquet_idx: usize) -> Option<Self> {
-        let ColumnOrder::TYPE_DEFINED_ORDER(order) =
-            meta.file_metadata().column_order(parquet_idx)
+        // `column_order` panics if a corrupt file does not have an order for every column.
+        let column_orders = meta.file_metadata().column_orders();
+        let Some(ColumnOrder::TYPE_DEFINED_ORDER(order)) =
+            column_orders.and_then(|orders| orders.get(parquet_idx).copied())
         else {
             return None;
         };
