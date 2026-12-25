@@ -1,0 +1,10 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+Projection: g AS g, ENC_PT(min) AS min, ENC_PT(max) AS max
+  Projection: g, min, max
+    Extend: variable=?max, expression=STR(<guid>)
+      Aggregate: groupBy=[[g]], aggr=[[MIN(ENC_TF(x)) AS min, MAX(ENC_TF(x)) AS <guid>]]
+        Values: (Struct({term_type:2,value:first,data_type:http://www.w3.org/2001/XMLSchema#string,language_tag:}), Struct({term_type:2,value:NaN,data_type:http://www.w3.org/2001/XMLSchema#double,language_tag:})), (Struct({term_type:2,value:first,data_type:http://www.w3.org/2001/XMLSchema#string,language_tag:}), Struct({term_type:2,value:5,data_type:http://www.w3.org/2001/XMLSchema#integer,language_tag:})), (Struct({term_type:2,value:second,data_type:http://www.w3.org/2001/XMLSchema#string,language_tag:}), Struct({term_type:2,value:5,data_type:http://www.w3.org/2001/XMLSchema#integer,language_tag:})), (Struct({term_type:2,value:second,data_type:http://www.w3.org/2001/XMLSchema#string,language_tag:}), Struct({term_type:2,value:NaN,data_type:http://www.w3.org/2001/XMLSchema#double,language_tag:}))

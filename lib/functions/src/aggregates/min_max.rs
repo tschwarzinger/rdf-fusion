@@ -135,7 +135,9 @@ impl MinMaxOperator {
 /// Compares the terms of two typed family union arrays in SPARQL order.
 ///
 /// Terms of different families are ordered by their type id. Terms within a family are compared
-/// with the family's comparator, which is created lazily and cached for the array pair.
+/// with the family's comparator, which is created lazily and cached for the array pair. Incomparable
+/// terms (e.g., `NaN`) have the same order as in `ORDER BY`. Otherwise, the result would depend on the
+/// order of the solutions.
 struct TermComparator<'a> {
     families: &'a [TypedFamilyRef],
     lhs: &'a UnionArray,
@@ -161,13 +163,12 @@ impl<'a> TermComparator<'a> {
         }
     }
 
-    /// Compares the term at `lhs_idx` with the term at `rhs_idx`. Returns `None` if the terms are
-    /// incomparable.
-    fn compare(&mut self, lhs_idx: usize, rhs_idx: usize) -> Option<Ordering> {
+    /// Compares the term at `lhs_idx` with the term at `rhs_idx`.
+    fn compare(&mut self, lhs_idx: usize, rhs_idx: usize) -> DFResult<Ordering> {
         let lhs_tid = self.lhs_type_ids[lhs_idx];
         let rhs_tid = self.rhs_type_ids[rhs_idx];
         if lhs_tid != rhs_tid {
-            return Some(lhs_tid.cmp(&rhs_tid));
+            return Ok(lhs_tid.cmp(&rhs_tid));
         }
 
         let (families, lhs, rhs) = (self.families, self.lhs, self.rhs);
@@ -177,9 +178,20 @@ impl<'a> TermComparator<'a> {
                 Arc::clone(rhs.child(lhs_tid)),
             )
         });
-        comparator
-            .as_ref()
-            .and_then(|c| c(lhs.value_offset(lhs_idx), rhs.value_offset(rhs_idx)))
+        let lhs_offset = lhs.value_offset(lhs_idx);
+        let rhs_offset = rhs.value_offset(rhs_idx);
+        if let Some(ordering) =
+            comparator.as_ref().and_then(|c| c(lhs_offset, rhs_offset))
+        {
+            return Ok(ordering);
+        }
+
+        let family = &families[lhs_tid as usize];
+        let lhs =
+            family.cast_to_sortable_array(lhs.child(lhs_tid).slice(lhs_offset, 1))?;
+        let rhs =
+            family.cast_to_sortable_array(rhs.child(lhs_tid).slice(rhs_offset, 1))?;
+        Ok(lhs.value(0).cmp(rhs.value(0)))
     }
 }
 
@@ -277,9 +289,9 @@ impl SparqlMinMaxGroupsAccumulator {
             if best == NO_ROW {
                 self.batch_best[group] = row as u32;
                 self.batch_groups.push(group);
-            } else if comparator
-                .compare(row, best as usize)
-                .is_some_and(|cmp| self.operator.is_better(cmp))
+            } else if self
+                .operator
+                .is_better(comparator.compare(row, best as usize)?)
             {
                 self.batch_best[group] = row as u32;
             }
@@ -297,14 +309,15 @@ impl SparqlMinMaxGroupsAccumulator {
                 GroupState::Value {
                     chunk,
                     row: chunk_row,
-                } => chunk_comparators
-                    .entry(chunk)
-                    .or_insert_with(|| {
-                        let chunk = self.chunks[chunk as usize].as_union();
-                        TermComparator::new(families, batch, chunk)
-                    })
-                    .compare(row as usize, chunk_row as usize)
-                    .is_some_and(|cmp| self.operator.is_better(cmp)),
+                } => {
+                    let comparator =
+                        chunk_comparators.entry(chunk).or_insert_with(|| {
+                            let chunk = self.chunks[chunk as usize].as_union();
+                            TermComparator::new(families, batch, chunk)
+                        });
+                    self.operator
+                        .is_better(comparator.compare(row as usize, chunk_row as usize)?)
+                }
             };
             if is_better {
                 winner_groups.push(group);

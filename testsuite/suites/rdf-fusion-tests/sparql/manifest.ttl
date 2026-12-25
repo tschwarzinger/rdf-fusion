@@ -78,6 +78,7 @@
         :exists_with_blank_nodes
         :cast_large_numbers_to_decimal
         :same_term_with_error_and_function
+        :min_max_with_nan
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -569,3 +570,10 @@
          [ qt:query  <same_term_with_error_and_function.rq> ;
            qt:data   <same_term_with_error_and_function.ttl> ] ;
     mf:result  <same_term_with_error_and_function.srx> .
+
+:min_max_with_nan rdf:type mf:QueryEvaluationTest ;
+    mf:name "MIN and MAX do not depend on the position of NaN" ;
+    mf:action
+         [ qt:query  <min_max_with_nan.rq> ;
+           qt:data   <min_max_with_nan.ttl> ] ;
+    mf:result  <min_max_with_nan.srx> .

@@ -1,0 +1,1 @@
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> SELECT ?g (MIN(?x) AS ?min) (STR(MAX(?x)) AS ?max) { VALUES (?g ?x) { ("first" "NaN"^^xsd:double) ("first" 5) ("second" 5) ("second" "NaN"^^xsd:double) } } GROUP BY ?g
