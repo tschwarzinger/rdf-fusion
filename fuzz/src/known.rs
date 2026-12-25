@@ -172,6 +172,26 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         not_in_case: &[],
     },
     KnownIssue {
+        id: "exists-assigns-variable-of-solution",
+        owner: Owner::Disputed,
+        description: "See exists-assigns-outer-variable. RDF Fusion requires that the assigned value is \
+                      compatible with the solution. Oxigraph ignores the value of the solution",
+        kinds: &[FailureKind::WrongResult],
+        message: r"^(oxigraph|query|server|quads|update)\n",
+        case: &[r"(?i)\bEXISTS\s*\{.*\b(BIND|SELECT)\s*\(.*\bAS\s"],
+        not_in_case: &[],
+    },
+    KnownIssue {
+        id: "oxigraph-order-of-nan",
+        owner: Owner::Oxigraph,
+        description: "Oxigraph returns true for NaN <= NaN and NaN >= NaN. All comparisons with NaN \
+                      are false",
+        kinds: &[FailureKind::WrongResult],
+        message: r"^(oxigraph|query|server|quads|update)\n",
+        case: &["NaN", r"[<>]=\s"],
+        not_in_case: &[],
+    },
+    KnownIssue {
         id: "oxigraph-count-error",
         owner: Owner::Oxigraph,
         description: "Oxigraph does not bind the result of a COUNT if the expression raises an \
