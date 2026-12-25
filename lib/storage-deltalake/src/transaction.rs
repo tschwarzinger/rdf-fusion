@@ -473,7 +473,6 @@ impl QuadStorageTransaction for DeltaQuadsStorageTransaction {
             return Ok(Arc::clone(&self.base_snapshot) as Arc<dyn QuadStorageSnapshot>);
         }
 
-        let context = SessionContext::new_with_state(self.state.clone());
         let mut fields = Vec::with_capacity(7);
         fields.push(Arc::new(Field::new(
             COL_COMMIT_VERSION,
@@ -498,11 +497,6 @@ impl QuadStorageTransaction for DeltaQuadsStorageTransaction {
             })
             .collect::<Result<Vec<_>, _>>()?;
 
-        let new_ops_plan = context
-            .read_batches(new_ops)?
-            .create_physical_plan()
-            .await?;
-
         // 2. Compute the initial net changeset from the base snapshot
         let range =
             DeltaStorageLogVersionRange::new_unchecked(0, self.base_snapshot.version());
@@ -521,7 +515,7 @@ impl QuadStorageTransaction for DeltaQuadsStorageTransaction {
             self.base_snapshot.version() + 1,
         );
         let extended_changeset = eager_changeset
-            .extend(&self.state, new_range, new_ops_plan)
+            .extend(&self.state, new_range, new_ops)
             .await
             .map_err(|e| StorageError::Other(Box::new(e)))?;
 

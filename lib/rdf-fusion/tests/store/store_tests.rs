@@ -500,3 +500,22 @@ async fn test_clear_named_graphs_without_named_graphs() -> Result<(), Box<dyn Er
     }
     Ok(())
 }
+
+/// The quads must be inserted after the target graph has been cleared.
+#[tokio::test]
+async fn test_copy_keeps_the_order_of_the_operations() -> Result<(), Box<dyn Error>> {
+    const G1: &str = "http://example.com/g1";
+    let store = delta_store(QuadStorageEncodingName::PlainTerm).await?;
+    for i in 0..20 {
+        store
+            .update(&format!(
+                "INSERT DATA {{ GRAPH <{G1}> {{ <{G1}> <{G1}> {i} }} }}"
+            ))
+            .await?;
+    }
+    for _ in 0..5 {
+        store.update(&format!("COPY <{G1}> TO DEFAULT")).await?;
+        assert_eq!(store.len().await?, 40);
+    }
+    Ok(())
+}

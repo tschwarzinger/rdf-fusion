@@ -11,11 +11,9 @@ use datafusion::arrow::array::{
 };
 use datafusion::arrow::compute::BatchCoalescer;
 use datafusion::arrow::datatypes::{DataType, Field, Schema, SchemaRef};
+use datafusion::datasource::memory::MemorySourceConfig;
 use datafusion::execution::SessionState;
-use datafusion::physical_plan::coalesce_partitions::CoalescePartitionsExec;
-use datafusion::physical_plan::{
-    ExecutionPlan, ExecutionPlanProperties, collect, execute_stream,
-};
+use datafusion::physical_plan::{ExecutionPlan, execute_stream};
 use datafusion::prelude::SessionContext;
 use deltalake::arrow::compute::take_record_batch;
 use deltalake::arrow::datatypes::Int8Type;
@@ -49,17 +47,17 @@ impl EagerChangeset {
         partition_changeset_operations(state, version_range, operations).await
     }
 
-    /// Extends the changeset with new operations.
+    /// Extends the changeset with new operations. The operations must be in the order of their
+    /// execution.
     pub async fn extend(
         &self,
         state: &SessionState,
         new_version_range: DeltaStorageLogVersionRange,
-        new_operations_plan: Arc<dyn ExecutionPlan>,
+        new_operations: Vec<RecordBatch>,
     ) -> Result<Self, DeltaQuadsStorageError> {
         // 1. Collect existing and new operations in-memory
         let mut all_ops = self.to_operations()?;
-        let new_ops = collect(new_operations_plan, state.task_ctx()).await?;
-        all_ops.extend(new_ops);
+        all_ops.extend(new_operations);
 
         if all_ops.is_empty() {
             return Ok(EagerChangeset {
@@ -77,23 +75,12 @@ impl EagerChangeset {
             });
         }
 
-        // 2. Create a physical plan from the combined batches
-        let combined_plan = self
-            .session_context
-            .read_batches(all_ops)?
-            .create_physical_plan()
-            .await?;
-
-        // 3. Ensure single partition for ComputeLogChangesetExec
-        let combined_plan = if combined_plan.output_partitioning().partition_count() > 1 {
-            Arc::new(CoalescePartitionsExec::new(combined_plan)) as Arc<dyn ExecutionPlan>
-        } else {
-            combined_plan
-        };
-
-        // 4. Feed into change computation
-        // Note: No SortExec needed here because we've appended new operations (which are chronologically
-        // ordered) to the existing ones (which have version 0).
+        // 2. Feed the operations into the change computation. The order of the operations is
+        // important: the new operations must follow the existing ones. Hence, this must not use a
+        // plan that was created by the optimizer, which can distribute the batches across multiple
+        // partitions.
+        let schema = all_ops[0].schema();
+        let combined_plan = MemorySourceConfig::try_new_exec(&[all_ops], schema, None)?;
         let compute_plan = ComputeLogChangesetExec::try_new(combined_plan)?;
         let raw_stream = execute_stream(Arc::new(compute_plan), state.task_ctx())?;
         let stream = OperationsChangesetStream::try_new(raw_stream)?;
@@ -569,18 +556,11 @@ mod tests {
                 ),
             ],
         );
-        let plan2 = session
-            .read_batch(batch2)
-            .unwrap()
-            .create_physical_plan()
-            .await
-            .unwrap();
-
         let extended = changeset
             .extend(
                 &state,
                 DeltaStorageLogVersionRange::new_unchecked(0, 3),
-                plan2,
+                vec![batch2],
             )
             .await
             .unwrap();
@@ -674,18 +654,11 @@ mod tests {
             )],
         );
 
-        let plan2 = session
-            .read_batches(vec![batch2, batch3])
-            .unwrap()
-            .create_physical_plan()
-            .await
-            .unwrap();
-
         let extended = changeset
             .extend(
                 &state,
                 DeltaStorageLogVersionRange::new_unchecked(0, 3),
-                plan2,
+                vec![batch2, batch3],
             )
             .await
             .unwrap();
