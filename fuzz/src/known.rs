@@ -90,12 +90,12 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         not_in_case: &[r"(?i)\bSELECT\b"],
     },
     KnownIssue {
-        id: "oxigraph-empty-arguments-with-space",
+        id: "oxigraph-arguments-with-space",
         owner: Owner::Oxigraph,
-        description: "Oxigraph rejects white space before the empty argument list of COALESCE and CONCAT",
+        description: "Oxigraph rejects white space before the argument list of COALESCE and CONCAT",
         kinds: &[FailureKind::Acceptance],
-        message: r"expected (ENCODE_FOR_URI|<unreported>)",
-        case: &[r"(?i)(COALESCE|CONCAT)\s+\(\s*\)"],
+        message: r"^invalid\n",
+        case: &[r"(?i)\b(COALESCE|CONCAT)\s+\("],
         not_in_case: &[],
     },
     KnownIssue {
@@ -222,7 +222,7 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         description: "A BIND to the variable of the enclosing GRAPH is rejected",
         kinds: &[FailureKind::Acceptance],
         message: r"already exists in schema",
-        case: &[r"(?i)\bGRAPH\s*[?$]"],
+        case: &[r"(?i)GRAPH\s*[?$]"],
         not_in_case: &[],
     },
     KnownIssue {
@@ -280,7 +280,7 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         description: "Oxigraph does not use the longest match for tokens (e.g., it accepts GROUPBY, \
                       PREFIX:<p:>, GRAPH:{}, ?x<?a&&?b>?y, and - 1 as a literal)",
         kinds: &[FailureKind::Acceptance],
-        message: r"^valid\n.*found `(<[^>]*>|[A-Za-z]{8,}|[A-Za-z]+:|-|\{|end of input)`",
+        message: r"^valid\n.*found `(<[^>]*>|[A-Za-z0-9]{8,}|[A-Za-z]+:|-|\{|end of input)`",
         case: &[],
         not_in_case: &[],
     },
@@ -344,12 +344,22 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         not_in_case: &[],
     },
     KnownIssue {
+        id: "invalid-language-tag",
+        owner: Owner::Disputed,
+        description: "RDF Fusion accepts language tags that match the grammar of SPARQL but are not \
+                      valid according to BCP 47 (e.g., @n)",
+        kinds: &[FailureKind::Acceptance],
+        message: r"^invalid\n",
+        case: &[r#"["']@([A-Za-z]\b|[A-Za-z0-9-]*[A-Za-z0-9]{9,})"#],
+        not_in_case: &[],
+    },
+    KnownIssue {
         id: "relative-prefix-without-base",
         owner: Owner::Disputed,
         description: "RDF Fusion accepts unused relative IRIs in PREFIX and BASE without a base IRI",
         kinds: &[FailureKind::Acceptance],
-        message: r"^invalid\n.*IRI parsing failed",
-        case: &[r"(?i)PREFIX|BASE"],
+        message: r"^invalid\n",
+        case: &[r"(?i)(PREFIX|BASE)[^<]*<[^:>]*>"],
         not_in_case: &[],
     },
 ];
