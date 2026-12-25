@@ -254,9 +254,15 @@ fn compare_literals(left: &Literal, right: &Literal) -> Option<Ordering> {
         return Some(left.value().cmp(right.value()));
     }
     let number = |literal: &Literal| {
-        // Only consider numbers for which the comparison as doubles is exact.
-        [xsd::INTEGER, xsd::INT, xsd::DECIMAL, xsd::DOUBLE]
-            .contains(&literal.datatype())
+        // Only consider valid numbers for which the comparison as doubles is exact.
+        let datatype = literal.datatype();
+        let is_valid = if datatype == xsd::INTEGER || datatype == xsd::INT {
+            literal.value().parse::<i32>().is_ok()
+        } else {
+            datatype == xsd::DOUBLE
+                || datatype == xsd::DECIMAL && !literal.value().contains(['e', 'E'])
+        };
+        is_valid
             .then(|| literal.value().parse::<f64>().ok())
             .flatten()
             .filter(|number| number.abs() < 1e15)

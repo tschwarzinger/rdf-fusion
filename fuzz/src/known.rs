@@ -40,10 +40,11 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
     KnownIssue {
         id: "graph-empty-group",
         owner: Owner::RdfFusion,
-        description: "GRAPH with an empty group returns a solution if no graph matches",
+        description: "GRAPH with a group that starts with the empty group (e.g., BIND or OPTIONAL) \
+                      returns a solution if no graph matches, and does not bind the graph",
         kinds: &[FailureKind::WrongResult],
         message: r"^(oxigraph|query|server|quads|update)\n",
-        case: &[r"(?i)\bGRAPH\s+\S+\s*\{\s*\}"],
+        case: &[r"(?i)\bGRAPH\s+\S+\s*\{[\s{]*(\}|FILTER\b|BIND\b|OPTIONAL\b|MINUS\b)"],
         not_in_case: &[],
     },
     KnownIssue {
@@ -214,6 +215,27 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         kinds: &[FailureKind::Acceptance],
         message: r"Blank node label",
         case: &[r"(?i)VALUES"],
+        not_in_case: &[],
+    },
+    KnownIssue {
+        id: "oxigraph-blank-node-around-exists",
+        owner: Owner::Oxigraph,
+        description: "Oxigraph rejects blank node labels that are used before and after a FILTER with \
+                      EXISTS. A filter does not end a basic graph pattern",
+        kinds: &[FailureKind::Acceptance],
+        message: r"^invalid\n.*<unreported>",
+        case: &[r"(?i)\bEXISTS\b", r"_:"],
+        not_in_case: &[],
+    },
+    KnownIssue {
+        id: "oxigraph-minus-in-exists",
+        owner: Owner::Oxigraph,
+        description: "Oxigraph evaluates MINUS in EXISTS with the outer variables. According to the \
+                      specification, these variables are substituted. Hence, they are not shared \
+                      variables of the operands",
+        kinds: &[FailureKind::WrongResult],
+        message: r"^(oxigraph|query|server|quads|update)\n",
+        case: &[r"(?i)\bEXISTS\s*\{.*\bMINUS\b"],
         not_in_case: &[],
     },
     KnownIssue {
