@@ -119,6 +119,8 @@ impl<'a> SparqlParser<'a> {
         mut lhs: Spanned<Expression<'a>>,
         min_bp: u8,
     ) -> Result<Spanned<Expression<'a>>, SparqlSyntaxError> {
+        // Whether `lhs` is a relational expression without parentheses.
+        let mut lhs_is_relational = false;
         loop {
             if let Some((op, l_bp, r_bp)) = self.peek_binary_infix() {
                 if l_bp < min_bp {
@@ -126,16 +128,10 @@ impl<'a> SparqlParser<'a> {
                 }
                 // Relational operators are non-associative in SPARQL; reject
                 // chaining such as `?a = ?b = ?c` (and mixed `?a < ?b > ?c`).
-                if op.is_relational() && Self::is_relational_expr(&lhs.value) {
-                    let span = self
-                        .peek()
-                        .map(|token| token.span)
-                        .expect("peeked a binary infix operator");
-                    return Err(SparqlSyntaxError::single(Diagnostic::error(
-                        span,
-                        "Relational operators are non-associative and cannot be chained",
-                    )));
+                if op.is_relational() && lhs_is_relational {
+                    return Err(self.chained_relational_operator());
                 }
+                lhs_is_relational = op.is_relational();
                 self.bump();
                 let rhs = self.parse_bp(r_bp)?;
                 let span = Span::new(lhs.span.start, rhs.span.end);
@@ -149,6 +145,7 @@ impl<'a> SparqlParser<'a> {
                 if l_bp < min_bp {
                     break;
                 }
+                lhs_is_relational = false;
                 self.bump();
                 let span = literal.span();
                 let primary = Spanned {
@@ -165,6 +162,10 @@ impl<'a> SparqlParser<'a> {
                 if REL_BP < min_bp {
                     break;
                 }
+                if lhs_is_relational {
+                    return Err(self.chained_relational_operator());
+                }
+                lhs_is_relational = true;
                 self.consume_in(negated)?;
                 let list = self.parse_expression_list()?;
                 let start = lhs.span.start;
@@ -185,17 +186,11 @@ impl<'a> SparqlParser<'a> {
         Ok(lhs)
     }
 
-    /// Returns `true` if `expr` is the result of a relational comparison.
-    fn is_relational_expr(expr: &Expression<'a>) -> bool {
-        matches!(
-            expr,
-            Expression::Equal(..)
-                | Expression::NotEqual(..)
-                | Expression::Less(..)
-                | Expression::LessOrEqual(..)
-                | Expression::Greater(..)
-                | Expression::GreaterOrEqual(..)
-        )
+    fn chained_relational_operator(&self) -> SparqlSyntaxError {
+        SparqlSyntaxError::single(Diagnostic::error(
+            self.current_span(),
+            "Relational operators are non-associative and cannot be chained",
+        ))
     }
 
     /// Parses a prefix (unary) expression or a primary expression.
@@ -786,7 +781,13 @@ mod tests {
         assert!(is_invalid_expr("?a < ?b < ?c"));
         assert!(is_invalid_expr("?a = ?b > ?c"));
         assert!(is_invalid_expr("?a != ?b != ?c"));
-        assert!(is_invalid_expr("(1 = 2) = 3"));
+        assert!(is_invalid_expr("?a = ?b IN (?c)"));
+        assert!(is_invalid_expr("?a IN (?b) = ?c"));
+        assert!(is_invalid_expr("?a IN (?b) NOT IN (?c)"));
+
+        // A parenthesized expression is a primary expression.
+        assert_eq!(render_e("(1 = 2) = 3"), "((1 = 2) = 3)");
+        assert_eq!(render_e("(?a < ?b) IN (true)"), "((?a < ?b) IN (true))");
 
         assert_eq!(render_e("?a = ?b"), "(?a = ?b)");
         assert_eq!(render_e("?a < ?b"), "(?a < ?b)");
