@@ -16,22 +16,38 @@ use std::f64::consts::TAU;
 use tokio::runtime::{Builder, Runtime};
 
 const WITHIN: &str = "geof:sfWithin(?a, ?b)";
+/// Requires an exact check of each candidate after the spatial join.
+const INSIDE: &str = "geof:ehInside(?a, ?b)";
 const DISTANCE: &str = "geof:distance(?a, ?b, uom:metre) < 1000";
 
 fn points_in_polygons(c: &mut Criterion) {
     let runtime = Builder::new_current_thread().enable_all().build().unwrap();
-    for (name, filter) in [("within", WITHIN), ("distance", DISTANCE)] {
+    for (name, filter, is_projected) in [
+        ("within", WITHIN, false),
+        ("within_projected", WITHIN, true),
+        ("inside", INSIDE, false),
+        ("distance", DISTANCE, false),
+    ] {
         let mut group = c.benchmark_group(format!("points_in_polygons/{name}"));
         group.sample_size(10);
         for (num_points, num_polygons) in [(1_000, 100), (10_000, 100), (50_000, 1_000)] {
             for with_spatial_join in [true, false] {
                 let num_pairs = num_points * num_polygons;
-                let max_pairs = if filter == WITHIN { 1_000_000 } else { 100_000 };
+                let max_pairs = if filter == WITHIN && !is_projected {
+                    1_000_000
+                } else {
+                    100_000
+                };
                 if !with_spatial_join && num_pairs > max_pairs {
                     continue; // This would take too long.
                 }
-                let store =
-                    create_store(&runtime, num_points, num_polygons, with_spatial_join);
+                let store = create_store(
+                    &runtime,
+                    num_points,
+                    num_polygons,
+                    with_spatial_join,
+                    is_projected,
+                );
                 let id = BenchmarkId::new(
                     if with_spatial_join {
                         "spatial_join"
@@ -71,12 +87,23 @@ async fn count(store: &Store, filter: &str) -> usize {
     count
 }
 
-/// Creates random points and polygons with 32 vertices, which cover about half of the area.
+/// Projects longitude and latitude to EPSG:3857.
+fn web_mercator(lon: f64, lat: f64) -> (f64, f64) {
+    const RADIUS: f64 = 6_378_137.0;
+    let y = (std::f64::consts::FRAC_PI_4 + lat.to_radians() / 2.0)
+        .tan()
+        .ln();
+    (RADIUS * lon.to_radians(), RADIUS * y)
+}
+
+/// Creates random points and polygons with 32 vertices, which cover about half of the area. The points
+/// can be in another CRS than the polygons.
 fn create_store(
     runtime: &Runtime,
     num_points: usize,
     num_polygons: usize,
     with_spatial_join: bool,
+    is_projected: bool,
 ) -> Store {
     let mut rng = StdRng::seed_from_u64(0);
     let quad = |name: &str, i: usize, wkt: String| {
@@ -95,7 +122,13 @@ fn create_store(
     let mut quads = Vec::with_capacity(num_points + num_polygons);
     for i in 0..num_points {
         let (x, y) = (rng.random_range(5.0..15.0), rng.random_range(45.0..55.0));
-        quads.push(quad("point", i, format!("POINT({x} {y})")));
+        let point = if is_projected {
+            let (x, y) = web_mercator(x, y);
+            format!("<http://www.opengis.net/def/crs/EPSG/0/3857> POINT({x} {y})")
+        } else {
+            format!("POINT({x} {y})")
+        };
+        quads.push(quad("point", i, point));
     }
     let radius = (50.0 / num_polygons as f64 / std::f64::consts::PI).sqrt();
     for i in 0..num_polygons {

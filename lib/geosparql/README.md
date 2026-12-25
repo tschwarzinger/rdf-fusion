@@ -142,14 +142,23 @@ we create a regular join and call SedonaDB's optimizer rule that creates this no
 following estimates (Criterion) have been measured in a virtual machine with 4 cores and the profile `release-nonlto`. Combinations marked
 with - would take too long and are skipped.
 
-| Filter                          | Points x polygons | Spatial join | Nested loops |
-| ------------------------------- | ----------------- | -----------: | -----------: |
-| `sfWithin`                      | 1,000 x 100       |       2.8 ms |       215 ms |
-| `sfWithin`                      | 10,000 x 100      |        11 ms |     2,227 ms |
-| `sfWithin`                      | 50,000 x 1,000    |        73 ms |            - |
-| `distance(..., uom:metre) < 1000` | 1,000 x 100     |        12 ms |     1,786 ms |
-| `distance(..., uom:metre) < 1000` | 10,000 x 100    |        71 ms |            - |
-| `distance(..., uom:metre) < 1000` | 50,000 x 1,000  |       464 ms |            - |
+| Filter                            | Points x polygons | Spatial join | Nested loops |
+| --------------------------------- | ----------------- | -----------: | -----------: |
+| `sfWithin`                        | 1,000 x 100       |       3.2 ms |       304 ms |
+| `sfWithin`                        | 10,000 x 100      |        16 ms |     2,932 ms |
+| `sfWithin`                        | 50,000 x 1,000    |        90 ms |            - |
+| `sfWithin` (points in EPSG:3857)  | 1,000 x 100       |       4.0 ms |       356 ms |
+| `sfWithin` (points in EPSG:3857)  | 10,000 x 100      |        23 ms |            - |
+| `sfWithin` (points in EPSG:3857)  | 50,000 x 1,000    |       122 ms |            - |
+| `ehInside`                        | 1,000 x 100       |       7.8 ms |       433 ms |
+| `ehInside`                        | 10,000 x 100      |        57 ms |            - |
+| `ehInside`                        | 50,000 x 1,000    |       273 ms |            - |
+| `distance(..., uom:metre) < 1000` | 1,000 x 100       |        12 ms |     2,253 ms |
+| `distance(..., uom:metre) < 1000` | 10,000 x 100      |        90 ms |            - |
+| `distance(..., uom:metre) < 1000` | 50,000 x 1,000    |       568 ms |            - |
+
+`ehInside` shows the costs of an exact check for each candidate of the spatial join (7 to 8 µs per candidate). Transforming a
+point from EPSG:3857 takes about 0.6 µs.
 
 ## Verification
 
