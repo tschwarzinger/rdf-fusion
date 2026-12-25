@@ -1,0 +1,9 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+Projection: ENC_PT(count) AS count
+  Aggregate: groupBy=[[]], aggr=[[COUNT(DISTINCT x) AS count]]
+    Extend: variable=?x, expression=Struct({term_type:2,value:1,data_type:http://www.w3.org/2001/XMLSchema#integer,language_tag:})
+      QuadPattern: triple_pattern=[?s <http://example.org/q> ?o]

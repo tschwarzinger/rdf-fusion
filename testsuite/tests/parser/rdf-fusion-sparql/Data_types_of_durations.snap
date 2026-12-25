@@ -1,0 +1,8 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+Projection: x AS x, ENC_PT(y) AS y, z AS z
+  Aggregate: groupBy=[[x]], aggr=[[first_value(IF(Union 4:true, ENC_TF(x), Union 5:4:1)) AS y, first_value(STR(x)) AS z]]
+    QuadPattern: triple_pattern=[?s <http://example.org/p> ?x]

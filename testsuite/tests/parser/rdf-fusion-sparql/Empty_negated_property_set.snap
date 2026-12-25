@@ -1,0 +1,10 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+Union
+  Projection: x, Struct({term_type:,value:,data_type:,language_tag:}) AS y
+    PropertyPath: <http://example.org/a> !() ?x
+  Projection: Struct({term_type:,value:,data_type:,language_tag:}) AS x, y
+    PropertyPath: ?y ^(!()) <http://example.org/a>

@@ -1,0 +1,9 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+Projection: ENC_PT(count) AS count
+  Projection: count
+    Aggregate: groupBy=[[s, Struct({term_type:,value:,data_type:,language_tag:}) AS unbound]], aggr=[[COUNT(Struct({term_type:2,value:1,data_type:http://www.w3.org/2001/XMLSchema#integer,language_tag:})) AS count]]
+      QuadPattern: triple_pattern=[?s <http://example.org/p> ?o]

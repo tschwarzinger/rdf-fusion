@@ -1,0 +1,11 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+Projection: x, y, z
+  Filter: EBV(STRSTARTS(ENC_TF(y), ENC_TF(x))) AND EBV(STRSTARTS(ENC_TF(z), ENC_TF(x)))
+    BasicGraphPattern: 
+      QuadPattern: triple_pattern=[?a <http://example.org/p> ?x]
+      QuadPattern: triple_pattern=[?b <http://example.org/q> ?y]
+      QuadPattern: triple_pattern=[?c <http://example.org/r> ?z]

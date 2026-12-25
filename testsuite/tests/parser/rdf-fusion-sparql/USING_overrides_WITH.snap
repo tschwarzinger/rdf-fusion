@@ -1,0 +1,20 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+DELETE INSERT
+    INSERT:
+        GRAPH <http://example.org/g1> { ?s <http://example.org/using> ?o }
+
+QuadPattern: triple_pattern=[?s ?p ?o], active_graph: <http://example.org/g2> 
+
+DELETE INSERT
+    INSERT:
+        GRAPH <http://example.org/g1> { ?s <http://example.org/default> ?o }
+        GRAPH <http://example.org/g1> { ?a <http://example.org/named> ?b }
+
+Union
+  Projection: s, p, o, Struct({term_type:,value:,data_type:,language_tag:}) AS a, Struct({term_type:,value:,data_type:,language_tag:}) AS b
+    QuadPattern: triple_pattern=[?s ?p ?o], active_graph: Union of [] 
+  Projection: Struct({term_type:,value:,data_type:,language_tag:}) AS s, p, Struct({term_type:,value:,data_type:,language_tag:}) AS o, a, b
+    QuadPattern: triple_pattern=[?a ?p ?b], active_graph: <http://example.org/g2>

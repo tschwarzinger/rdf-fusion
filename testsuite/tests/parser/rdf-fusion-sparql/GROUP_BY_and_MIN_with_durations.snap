@@ -1,0 +1,11 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+Projection: tz AS tz, ENC_PT(min) AS min
+  Aggregate: groupBy=[[ENC_PT(tz) AS tz]], aggr=[[MIN(ENC_TF(x)) AS min]]
+    Extend: variable=?tz, expression=TIMEZONE(ENC_TF(d))
+      BasicGraphPattern: 
+        QuadPattern: triple_pattern=[?s <http://example.org/p> ?x]
+        QuadPattern: triple_pattern=[?s <http://example.org/q> ?d]

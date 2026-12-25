@@ -1,0 +1,17 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+Projection: s
+  Filter: EXISTS (<subquery>) AND EXISTS (<subquery>)
+    Subquery:
+      Filter: outer_ref(p) = __inner__p
+        Projection: x AS __inner__x, p AS __inner__p
+          Filter: NOT EBV(EQ(ENC_TF(STR(p)), Union 3:{value:a,language:}))
+            QuadPattern: triple_pattern=[?x ?p <http://example.org/c>]
+    Subquery:
+      Filter: outer_ref(p) = __inner__p
+        Projection: y AS __inner__y, p AS __inner__p
+          QuadPattern: triple_pattern=[?y ?p <http://example.org/d>]
+    QuadPattern: triple_pattern=[?s ?p ?o]

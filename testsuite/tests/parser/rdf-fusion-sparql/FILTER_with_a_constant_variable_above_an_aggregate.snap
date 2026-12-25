@@ -1,0 +1,11 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+Projection: ENC_PT(count) AS count, condition AS condition
+  Filter: EBV(ENC_TF(condition))
+    Extend: variable=?condition, expression=Struct({term_type:2,value:false,data_type:http://www.w3.org/2001/XMLSchema#boolean,language_tag:})
+      Limit: skip=0, fetch=1
+        Aggregate: groupBy=[[]], aggr=[[COUNT(o) AS count]]
+          QuadPattern: triple_pattern=[?s <http://example.org/p> ?o]

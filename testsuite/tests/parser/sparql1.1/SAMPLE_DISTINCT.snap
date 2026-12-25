@@ -4,5 +4,6 @@ expression: snapshot
 ---
 Variant: Ask
 Filter: EBV(EQ(ENC_TF(sample), Union 5:2:1.000000000000000000)) OR EBV(EQ(ENC_TF(sample), Union 5:2:2.200000000000000000)) OR EBV(EQ(ENC_TF(sample), Union 5:2:3.500000000000000000))
-  Aggregate: groupBy=[[]], aggr=[[first_value(o) AS sample]]
-    QuadPattern: triple_pattern=[?s <http://www.example.org/dec> ?o]
+  Limit: skip=0, fetch=1
+    Aggregate: groupBy=[[]], aggr=[[first_value(o) AS sample]]
+      QuadPattern: triple_pattern=[?s <http://www.example.org/dec> ?o]

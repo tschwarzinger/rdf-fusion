@@ -1,0 +1,14 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+Projection: x
+  Sort: AS_SORTABLE_BYTES(ENC_TF(y)) ASC NULLS FIRST
+    Union
+      Projection: x, Struct({term_type:,value:,data_type:,language_tag:}) AS s, Struct({term_type:,value:,data_type:,language_tag:}) AS y
+        Extend: variable=?x, expression=Struct({term_type:2,value:1,data_type:http://www.w3.org/2001/XMLSchema#integer,language_tag:})
+          EmptyRelation: rows=1
+      Projection: x, s, y
+        Extend: variable=?x, expression=y
+          QuadPattern: triple_pattern=[?s <http://example.org/p> ?y]

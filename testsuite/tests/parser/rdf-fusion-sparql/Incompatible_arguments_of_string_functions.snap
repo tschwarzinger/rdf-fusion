@@ -1,0 +1,11 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+Projection: contains, starts, ends, before
+  Extend: variable=?before, expression=COALESCE(ENC_PT(STRBEFORE(Union 3:{value:a,language:}, ENC_TF(x))), Struct({term_type:2,value:error,data_type:http://www.w3.org/2001/XMLSchema#string,language_tag:}))
+    Extend: variable=?ends, expression=COALESCE(ENC_PT(STRENDS(Union 3:{value:a,language:}, ENC_TF(x))), Struct({term_type:2,value:error,data_type:http://www.w3.org/2001/XMLSchema#string,language_tag:}))
+      Extend: variable=?starts, expression=COALESCE(ENC_PT(STRSTARTS(Union 3:{value:a,language:}, ENC_TF(x))), Struct({term_type:2,value:error,data_type:http://www.w3.org/2001/XMLSchema#string,language_tag:}))
+        Extend: variable=?contains, expression=COALESCE(ENC_PT(CONTAINS(Union 3:{value:a,language:}, ENC_TF(x))), Struct({term_type:2,value:error,data_type:http://www.w3.org/2001/XMLSchema#string,language_tag:}))
+          QuadPattern: triple_pattern=[?s <http://example.org/p> ?x]

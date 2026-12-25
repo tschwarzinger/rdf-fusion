@@ -1,0 +1,9 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+Filter: NOT EBV(ENC_TF(COALESCE(ENC_PT(BOOLEAN_AS_TERM(b = ENC_PT(LEQ(Union 5:4:1, Union 3:{value:a,language:})))), Struct({term_type:2,value:false,data_type:http://www.w3.org/2001/XMLSchema#boolean,language_tag:})))) AND EBV(ENC_TF(COALESCE(ENC_PT(BOOLEAN_AS_TERM(b = Struct({term_type:,value:,data_type:,language_tag:}))), Struct({term_type:2,value:true,data_type:http://www.w3.org/2001/XMLSchema#boolean,language_tag:})))) AND EBV(ENC_TF(COALESCE(ENC_PT(STRSTARTS(BOOLEAN_AS_TERM(NOT EBV(EQ(Union 0:NULL, BOOLEAN_AS_TERM(Struct({term_type:0,value:http://example.org/p,data_type:,language_tag:}) = b)))), Union 5:4:1)), Struct({term_type:2,value:true,data_type:http://www.w3.org/2001/XMLSchema#boolean,language_tag:}))))
+  BasicGraphPattern: 
+    QuadPattern: triple_pattern=[?a <http://example.org/p> ?b]
+    QuadPattern: triple_pattern=[?c <http://example.org/q> ?d]
