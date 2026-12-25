@@ -74,6 +74,7 @@
         :unused_aggregate_in_optional
         :round_negative_numbers
         :count_random_sample
+        :order_by_without_variables
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -537,3 +538,10 @@
          [ qt:query  <count_random_sample.rq> ;
            qt:data   <count_random_sample.ttl> ] ;
     mf:result  <count_random_sample.srx> .
+
+:order_by_without_variables rdf:type mf:QueryEvaluationTest ;
+    mf:name "ORDER BY without variables" ;
+    mf:action
+         [ qt:query  <order_by_without_variables.rq> ;
+           qt:data   <order_by_without_variables.ttl> ] ;
+    mf:result  <order_by_without_variables.srx> .
