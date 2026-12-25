@@ -149,10 +149,33 @@ impl RdfFusionLogicalPlanBuilder {
                 .expr_builder(expression)?
                 .build_effective_boolean_value()?,
         };
+        if expression.column_refs().is_empty()
+            && contains_scalar_subquery(&expression)?
+            && contains_global_aggregate(decoded.plan_builder.plan())?
+        {
+            return decoded.filter_global_aggregate(expression);
+        }
+
         Ok(Self::new_with_builder(
             decoded.context.clone(),
             decoded.plan_builder.filter(expression)?,
         ))
+    }
+
+    /// Applies a filter without references to the columns of the current plan.
+    ///
+    /// DataFusion pushes these filters into the input of an aggregation, even if the aggregation
+    /// does not have groups. This is wrong, as such an aggregation also returns a row for an empty
+    /// input. Therefore, this method evaluates the filter on a separate row.
+    fn filter_global_aggregate(self, expression: Expr) -> DFResult<Self> {
+        const CONDITION: &str = "__condition__";
+        let columns = self.schema().columns();
+        let condition = LogicalPlanBuilder::empty(true)
+            .project([lit(true).alias(CONDITION)])?
+            .filter(expression)?
+            .build()?;
+        Self::new_with_builder(self.context, self.plan_builder.cross_join(condition)?)
+            .select_columns(columns)
     }
 
     /// Extends the current plan with a new variable binding.
@@ -1047,6 +1070,18 @@ fn add_exists_column(
             Ok(match expr {
                 Expr::Column(c) => Transformed::yes(col(c.with_relation(name.into()))),
                 Expr::OuterReferenceColumn(_, c) => Transformed::yes(col(c)),
+/// Returns whether `expr` contains a scalar subquery.
+fn contains_scalar_subquery(expr: &Expr) -> DFResult<bool> {
+    expr.exists(|expr| Ok(matches!(expr, Expr::ScalarSubquery(_))))
+}
+
+/// Returns whether `plan` contains an aggregation without groups.
+fn contains_global_aggregate(plan: &LogicalPlan) -> DFResult<bool> {
+    plan.exists(|plan| {
+        Ok(matches!(plan, LogicalPlan::Aggregate(a) if a.group_expr.is_empty()))
+    })
+}
+
                 expr => Transformed::no(expr),
             })
         })?

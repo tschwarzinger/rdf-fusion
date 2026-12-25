@@ -40,6 +40,7 @@
         :cast_time_to_date_time
         :same_term_error
         :bgp_projection_of_projection
+        :exists_disjoint_aggregate
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -258,3 +259,10 @@
          [ qt:query  <bgp_projection_of_projection.rq> ;
            qt:data   <bgp_projection_of_projection.ttl> ] ;
     mf:result  <bgp_projection_of_projection.srx> .
+
+:exists_disjoint_aggregate rdf:type mf:QueryEvaluationTest ;
+    mf:name "NOT EXISTS without shared variables after an aggregation without groups" ;
+    mf:action
+         [ qt:query  <exists_disjoint_aggregate.rq> ;
+           qt:data   <exists_disjoint_aggregate.ttl> ] ;
+    mf:result  <exists_disjoint_aggregate.srx> .
