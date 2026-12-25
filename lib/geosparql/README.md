@@ -60,23 +60,26 @@ All functions are in the namespace `http://www.opengis.net/def/function/geosparq
 
 ### Coordinate Reference Systems
 
-Geometries with different CRSs are aligned when a function is evaluated:
+As defined by the standard, functions calculate in the CRS of the first geometry:
 
-- Relations, `relate`, `distance`, and `buffer` transform their arguments to longitude and latitude (CRS84). Hence, a spatial
-  join transforms each geometry once and can use its index for geometries with any mixture of CRSs. The result does not depend
-  on the order of the arguments. The standard calculates in the CRS of the first geometry instead.
-- `intersection`, `union`, `difference`, and `symDifference` transform the second geometry to the CRS of the first one. The
-  result has the CRS of the first geometry, as defined by the standard.
-- `convexHull`, `envelope`, and `boundary` do not transform geometries. The result of `buffer` is transformed back.
+- Relations, `relate`, `intersection`, `union`, `difference`, and `symDifference` transform the second geometry to the CRS of
+  the first one. Geometries that are the result of a function have this CRS, too.
+- `distance` and `buffer` with a unit of length are planar if the (first) geometry has a projected CRS. The unit of the CRS
+  (e.g., feet) is taken into account. Otherwise, they are measured on the ellipsoid. **Lengths in EPSG:3857 (Web Mercator) are
+  distorted** by about 1 / cos(latitude), i.e., 1,000 "metres" in Vienna are about 670 m on the ground. Use CRS84 as CRS of
+  the first geometry for correct distances.
+- `distance` and `buffer` with an angular unit always use longitude and latitude.
+
+Therefore, the result can depend on the order of the arguments.
 
 The coordinates of literals have the axis order of the CRS (e.g., northing first for EPSG:31256). CRSs with other axes than
 east and north are not supported.
 
-Only transformations between CRS84 and EPSG:4326 are exact. For all others, keep in mind that
+Calculations with geometries that have the same CRS are exact, and so are transformations between CRS84 and EPSG:4326. For
+all other transformations, keep in mind that
 
-- only the vertices are transformed. Edges are straight lines in longitude and latitude. Thus, relations that depend on points
-  exactly on an edge (e.g., `sfTouches` if a corner is in the middle of an edge) are not reliable in projected CRSs, even if both
-  geometries have the same CRS,
+- only the vertices are transformed. Thus, relations that depend on points exactly on an edge (e.g., `sfTouches` if a corner is
+  in the middle of an edge) are not reliable,
 - the accuracy depends on the grid files that are installed for PROJ. Without them, transformations between datums can be off by
   some metres, and
 - coordinates outside the area of a CRS can lead to expression errors.
@@ -95,11 +98,11 @@ another location with `crs::configure_global_proj_engine`.
   holds for topologically invalid geometries (e.g., a polygon that intersects itself) if the function requires a valid one, and
   for geometry collections as arguments of relations (except `sfIntersects` and `sfDisjoint`).
 - **Edges** are straight lines in the coordinate space and not geodesics. Geometries that cross the antimeridian must be split.
-- **Units**: Metres and kilometres are measured along geodesics on the WGS 84 ellipsoid. Degrees and radians are planar
-  distances in the coordinate space. The supported IRIs are `uom:metre`, `uom:degree`, and `uom:radian` (of
+- **Units**: Metres and kilometres are measured along geodesics on the WGS 84 ellipsoid, unless the first geometry has a
+  [projected CRS](#coordinate-reference-systems). Degrees and radians are planar distances between longitudes and latitudes. The supported IRIs are `uom:metre`, `uom:degree`, and `uom:radian` (of
   `http://www.opengis.net/def/uom/OGC/1.0/`), and `unit:M`, `unit:KiloM`, `unit:DEG`, and `unit:RAD` (of
   `http://qudt.org/vocab/unit/`).
-- **Buffers** in metres are computed in a local projection. The result is an expression error if it contains a pole, crosses the
+- **Buffers** in metres around longitudes and latitudes are computed in a local projection. The result is an expression error if it contains a pole, crosses the
   antimeridian, or is larger than about 1000 km.
 - `sfEquals` compares the sets of points. The pattern in the standard (`TFFFTFFFT`) can never match two points, as they do not
   have a boundary. `ehEquals` and `rcc8eq` use this pattern.
@@ -122,14 +125,16 @@ SELECT ?city ?region {
 ```
 
 This applies to all relations except `sfDisjoint`, `ehDisjoint`, and `rcc8dc`, and to filters that compare `geof:distance` with
-an upper bound (e.g., `geof:distance(?a, ?b, uom:metre) < 1000`). Each literal is parsed once per side of the join. Otherwise,
-the filter is evaluated for each pair. This is the case if
+an upper bound (e.g., `geof:distance(?a, ?b, uom:metre) < 1000`). Each literal is parsed once per side of the join. The index
+contains longitudes and latitudes, so that both sides can have any mixture of CRSs. Otherwise, the filter is evaluated for each
+pair. This is the case if
 
 - both sides share a variable, as this usually leads to a small join,
 - the geometries are not in the same group of patterns (e.g., one of them is in an `OPTIONAL` or a `UNION`), or
 - spatial joins are disabled in the `SedonaOptions` (`spatial_join.enable`) of the session.
 
-`SedonaOptions` also contain settings for the index and the memory usage. Pass your own options with
+`SedonaOptions` also contain settings for the index and the memory usage. The library for the exact predicates cannot be
+changed, as relations between different CRSs require our own implementation. It always uses GEOS, like the functions. Pass your own options with
 `RdfFusionContextBuilder::with_config_extension` before calling `with_geosparql`.
 
 The spatial join uses RDF Fusion's general mechanism for replacing parts of a basic graph pattern, see
@@ -147,9 +152,9 @@ with - would take too long and are skipped.
 | `sfWithin`                        | 1,000 x 100       |       3.2 ms |       304 ms |
 | `sfWithin`                        | 10,000 x 100      |        16 ms |     2,932 ms |
 | `sfWithin`                        | 50,000 x 1,000    |        90 ms |            - |
-| `sfWithin` (points in EPSG:3857)  | 1,000 x 100       |       4.0 ms |       356 ms |
-| `sfWithin` (points in EPSG:3857)  | 10,000 x 100      |        23 ms |            - |
-| `sfWithin` (points in EPSG:3857)  | 50,000 x 1,000    |       122 ms |            - |
+| `sfWithin` (points in EPSG:3857)  | 1,000 x 100       |       5.7 ms |     1,074 ms |
+| `sfWithin` (points in EPSG:3857)  | 10,000 x 100      |        33 ms |            - |
+| `sfWithin` (points in EPSG:3857)  | 50,000 x 1,000    |       176 ms |            - |
 | `ehInside`                        | 1,000 x 100       |       7.8 ms |       433 ms |
 | `ehInside`                        | 10,000 x 100      |        57 ms |            - |
 | `ehInside`                        | 50,000 x 1,000    |       273 ms |            - |
@@ -157,8 +162,8 @@ with - would take too long and are skipped.
 | `distance(..., uom:metre) < 1000` | 10,000 x 100      |        90 ms |            - |
 | `distance(..., uom:metre) < 1000` | 50,000 x 1,000    |       568 ms |            - |
 
-`ehInside` shows the costs of an exact check for each candidate of the spatial join (7 to 8 µs per candidate). Transforming a
-point from EPSG:3857 takes about 0.6 µs.
+`ehInside` shows the costs of an exact check for each candidate of the spatial join (7 to 8 µs per candidate). With points in
+EPSG:3857, the polygons are transformed to this CRS once, and each point is transformed once for the index.
 
 ## Verification
 

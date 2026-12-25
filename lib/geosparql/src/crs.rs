@@ -1,13 +1,17 @@
 //! Coordinate reference systems (CRSs) and transformations between them.
 //!
-//! Relations and distances are calculated with longitude/latitude coordinates (CRS84), independent of
-//! the CRSs of the arguments. Hence, each geometry is transformed at most once, also in spatial
-//! joins, and the result does not depend on the order of the arguments.
+//! Functions with two geometries transform the second one to the CRS of the first one, as defined by
+//! the standard. Distances between longitude/latitude coordinates are measured on the ellipsoid.
+//!
+//! All transformations use CRS84 as intermediate CRS. Hence, the position of a geometry on earth does
+//! not depend on the CRS of the other geometry, which is required for the index of spatial joins.
 //!
 //! Only CRS84 and EPSG:4326, which both use the datum WGS84, are built-in. For all others, the shared
 //! library of [PROJ](https://proj.org) is loaded when the first geometry with such a CRS is used. Use
 //! [`configure_global_proj_engine`] beforehand for a library or database at a custom location.
 
+use crate::geometry::read_geometry;
+use crate::relation::is_empty;
 use crate::vocab::{CRS84, EPSG, EPSG_4326};
 use datafusion::arrow::array::{Array, BinaryArray, StringArray};
 use datafusion::arrow::error::ArrowError;
@@ -20,7 +24,7 @@ pub use sedona_proj::transform::{ProjCrsEngineBuilder, configure_global_proj_eng
 pub enum Crs {
     /// CRS84 or EPSG:4326. The stored geometries have longitude/latitude coordinates for both.
     LonLat,
-    /// Any other CRS of the EPSG dataset. The stored coordinates have the same axis order as in the
+    /// Any other two-dimensional CRS of the EPSG dataset. The stored coordinates have the same axis order as in the
     /// literals, which is defined by the CRS.
     Epsg(u32),
 }
@@ -44,6 +48,16 @@ impl Crs {
                 "The CRS <{iri}> is not supported by the GeoSPARQL functions: {reason}. Supported are <{CRS84}> and, with PROJ, two-dimensional CRSs of the EPSG dataset (<{EPSG}...>)."
             ))
         })
+    }
+
+    /// Returns the number of metres per unit of the coordinates or [None] if they are angles.
+    ///
+    /// Must only be called for CRSs that have been created with [`Self::try_from_iri`].
+    pub fn metres_per_unit(self) -> Option<f64> {
+        match self {
+            Crs::LonLat => None,
+            Crs::Epsg(code) => transformation::metres_per_unit(code),
+        }
     }
 }
 
@@ -85,9 +99,6 @@ pub fn resolve_all(iris: &StringArray) -> AResult<Vec<Crs>> {
 /// Transforms geometries to longitude/latitude coordinates. A geometry is null if one of its
 /// coordinates cannot be transformed.
 pub fn to_lon_lat(geometries: &BinaryArray, crs: &[Crs]) -> AResult<BinaryArray> {
-    if crs.iter().all(|crs| *crs == Crs::LonLat) {
-        return Ok(geometries.clone());
-    }
     let transformed = (0..geometries.len())
         .map(|row| {
             if geometries.is_null(row) {
@@ -103,10 +114,16 @@ pub fn to_lon_lat(geometries: &BinaryArray, crs: &[Crs]) -> AResult<BinaryArray>
 ///
 /// Only the vertices are transformed, i.e., the result has straight lines in the target CRS.
 pub fn transform(wkb: &[u8], from: Crs, to: Crs) -> AResult<Option<Vec<u8>>> {
-    if from == to {
+    if from == to || is_empty(&read_geometry(wkb)?) {
         return Ok(Some(wkb.to_vec()));
     }
-    transformation::transform(wkb, from, to)
+    if from == Crs::LonLat || to == Crs::LonLat {
+        return transformation::transform(wkb, from, to);
+    }
+    match transformation::transform(wkb, from, Crs::LonLat)? {
+        Some(wkb) => transformation::transform(&wkb, Crs::LonLat, to),
+        None => Ok(None),
+    }
 }
 
 /// Transformations with PROJ.
@@ -120,6 +137,7 @@ mod transformation {
         LazyProjEngine, ProjCrsEngineBuilder, configure_global_proj_engine,
         with_global_proj_engine,
     };
+    use serde_json::Value;
     use std::cell::RefCell;
     use std::collections::HashMap;
     use std::sync::OnceLock;
@@ -131,9 +149,17 @@ mod transformation {
         NorthEast,
     }
 
+    /// The coordinate system of a CRS.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct CoordinateSystem {
+        axis_order: AxisOrder,
+        /// [None] if the coordinates are angles.
+        metres_per_unit: Option<f64>,
+    }
+
     thread_local! {
-        /// The axis orders of the used CRSs. An error if a CRS is not supported.
-        static AXIS_ORDERS: RefCell<HashMap<u32, Result<AxisOrder, String>>> =
+        /// The coordinate systems of the used CRSs. An error if a CRS is not supported.
+        static COORDINATE_SYSTEMS: RefCell<HashMap<u32, Result<CoordinateSystem, String>>> =
             RefCell::new(HashMap::new());
     }
 
@@ -176,11 +202,16 @@ mod transformation {
 
     /// Checks whether the CRS with the given code can be transformed.
     pub fn check(code: u32) -> Result<(), String> {
-        axis_order(code).map(|_| ())
+        coordinate_system(code).map(|_| ())
     }
 
-    fn axis_order(code: u32) -> Result<AxisOrder, String> {
-        let known = AXIS_ORDERS.with_borrow(|orders| orders.get(&code).cloned());
+    /// See [`Crs::metres_per_unit`].
+    pub fn metres_per_unit(code: u32) -> Option<f64> {
+        coordinate_system(code).ok()?.metres_per_unit
+    }
+
+    fn coordinate_system(code: u32) -> Result<CoordinateSystem, String> {
+        let known = COORDINATE_SYSTEMS.with_borrow(|known| known.get(&code).cloned());
         if let Some(result) = known {
             return result;
         }
@@ -188,28 +219,48 @@ mod transformation {
             let definition = LazyProjEngine
                 .to_projjson(&format!("EPSG:{code}"))
                 .map_err(|err| err.to_string())?;
-            parse_axis_order(&definition).ok_or_else(|| "Unsupported axes".to_owned())
+            parse_coordinate_system(&definition)
+                .ok_or_else(|| "Unsupported axes".to_owned())
         });
-        AXIS_ORDERS.with_borrow_mut(|orders| orders.insert(code, result.clone()));
+        COORDINATE_SYSTEMS.with_borrow_mut(|known| known.insert(code, result.clone()));
         result
     }
 
-    /// Extracts the axis order from the definition of a CRS as PROJJSON.
+    /// Extracts the coordinate system from the definition of a CRS as PROJJSON.
     ///
     /// CRSs with other axes (e.g., three-dimensional CRSs, or some polar CRSs) are not supported, as
     /// guessing the meaning of the coordinates could lead to wrong results.
-    fn parse_axis_order(definition: &str) -> Option<AxisOrder> {
-        let definition = serde_json::from_str::<serde_json::Value>(definition).ok()?;
+    fn parse_coordinate_system(definition: &str) -> Option<CoordinateSystem> {
+        let definition = serde_json::from_str::<Value>(definition).ok()?;
         let axes = definition["coordinate_system"]["axis"].as_array()?;
         let directions = axes
             .iter()
             .map(|axis| axis["direction"].as_str())
             .collect::<Option<Vec<_>>>()?;
-        match directions.as_slice() {
-            ["east", "north"] => Some(AxisOrder::EastNorth),
-            ["north", "east"] => Some(AxisOrder::NorthEast),
-            _ => None,
+        let axis_order = match directions.as_slice() {
+            ["east", "north"] => AxisOrder::EastNorth,
+            ["north", "east"] => AxisOrder::NorthEast,
+            _ => return None,
+        };
+        if axes[0]["unit"] != axes[1]["unit"] {
+            return None;
         }
+        let metres_per_unit = match &axes[0]["unit"] {
+            Value::String(unit) => match unit.as_str() {
+                "metre" => Some(1.0),
+                "degree" => None,
+                _ => return None,
+            },
+            unit => match unit["type"].as_str()? {
+                "LinearUnit" => Some(unit["conversion_factor"].as_f64()?),
+                "AngularUnit" => None,
+                _ => return None,
+            },
+        };
+        Some(CoordinateSystem {
+            axis_order,
+            metres_per_unit,
+        })
     }
 
     fn proj_name(crs: Crs) -> String {
@@ -222,7 +273,8 @@ mod transformation {
     fn is_north_first(crs: Crs) -> bool {
         match crs {
             Crs::LonLat => false,
-            Crs::Epsg(code) => axis_order(code) == Ok(AxisOrder::NorthEast),
+            Crs::Epsg(code) => coordinate_system(code)
+                .is_ok_and(|cs| cs.axis_order == AxisOrder::NorthEast),
         }
     }
 

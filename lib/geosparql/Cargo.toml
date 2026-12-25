@@ -14,14 +14,13 @@ readme = "README.md"
 
 [features]
 # Builds GEOS from source and links it statically instead of using the system library.
-static-geos = ["dep:geos"]
-
+static-geos = ["geos/static"]
 
 [dependencies]
 datafusion.workspace = true
 geo.workspace = true
 geo-traits.workspace = true
-geos = { workspace = true, features = ["static"], optional = true }
+geos.workspace = true
 rdf-fusion-common.workspace = true
 rdf-fusion-encoding.workspace = true
 rdf-fusion-execution.workspace = true

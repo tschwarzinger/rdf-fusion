@@ -33,7 +33,7 @@ use std::sync::Arc;
 ///
 /// - `geof:<relation>(?a, ?b)` for all relations except for those that hold for disjoint geometries
 /// - `geof:distance(?a, ?b, <unit>) < <distance>` (also `<=`, `>`, and `>=` if the distance is an
-///   upper bound)
+///   upper bound). The unit and the upper bound must be constant or refer to one of the groups.
 ///
 /// If the groups share a variable, the filter is not extracted, as a regular join is usually more
 /// selective.
@@ -137,6 +137,8 @@ enum SpatialPredicate {
         rhs: Expr,
         unit: Box<Expr>,
         max_distance: Box<Expr>,
+        /// The index of the argument for which the bounds are computed.
+        bounds_side: usize,
     },
 }
 
@@ -181,6 +183,7 @@ impl SpatialPredicate {
             rhs: rhs.clone(),
             unit: Box::new(unit.clone()),
             max_distance: Box::new(max_distance.clone()),
+            bounds_side: 0,
         })
     }
 
@@ -209,30 +212,26 @@ impl SpatialPredicate {
                 rhs,
                 unit,
                 max_distance,
+                ..
             } => {
                 let sides = [find(&lhs)?, find(&rhs)?];
                 if sides[0] == sides[1] {
                     return None;
                 }
-                // The bounds are computed for the left side.
-                let has_bounds = |side: usize| {
+                // Prefer the first geometry, as the distance is measured in its CRS.
+                let bounds_side = (0..2).find(|side| {
                     [&unit, &max_distance].into_iter().all(|expr| {
-                        expr.column_refs().is_empty() || components[side].provides(expr)
+                        expr.column_refs().is_empty()
+                            || components[sides[*side]].provides(expr)
                     })
-                };
-                let (lhs, rhs, sides) = if has_bounds(sides[0]) {
-                    (lhs, rhs, sides)
-                } else if has_bounds(sides[1]) {
-                    (rhs, lhs, [sides[1], sides[0]])
-                } else {
-                    return None;
-                };
+                })?;
                 Some(Candidate {
                     predicate: Self::Distance {
                         lhs,
                         rhs,
                         unit,
                         max_distance,
+                        bounds_side,
                     },
                     sides,
                 })
@@ -493,18 +492,23 @@ fn create_spatial_predicate(
 ) -> Vec<Expr> {
     match predicate {
         SpatialPredicate::Relation { relation, lhs, rhs } => {
-            let operand = if *relation == Relation::SfEquals {
-                JoinOperand::GeometryForEquality
-            } else {
-                JoinOperand::Geometry {
-                    allow_collections: relation.supports_collections(),
-                }
-            };
-            let geometry = |side: &mut Side<'_>, expr| {
+            let geometry = |side: &mut Side<'_>, expr, is_first| {
+                let operand = match relation.predicate() {
+                    Some(_) => JoinOperand::Relation {
+                        relation: *relation,
+                        is_first,
+                    },
+                    None => JoinOperand::Candidate {
+                        allow_collections: relation.supports_collections(),
+                    },
+                };
                 let value = side.value(expr);
                 side.operand("geometry", operand, vec![value], encodings)
             };
-            let args = vec![geometry(lhs_side, lhs), geometry(rhs_side, rhs)];
+            let args = vec![
+                geometry(lhs_side, lhs, true),
+                geometry(rhs_side, rhs, false),
+            ];
             let name = relation.predicate().unwrap_or("st_intersects");
             vec![st_function(name).call(args)]
         }
@@ -513,24 +517,42 @@ fn create_spatial_predicate(
             rhs,
             unit,
             max_distance,
+            bounds_side,
         } => {
-            let lhs = lhs_side.value(lhs);
-            let mut value = |expr: &Expr| {
-                if expr.column_refs().is_empty() {
-                    expr.clone()
-                } else {
-                    lhs_side.value(expr)
+            let is_first = *bounds_side == 0;
+            let (bounds, bounds_side, other, other_side) = if is_first {
+                (lhs, lhs_side, rhs, rhs_side)
+            } else {
+                (rhs, rhs_side, lhs, lhs_side)
+            };
+            let args = [bounds, max_distance, unit]
+                .into_iter()
+                .map(|expr| {
+                    if expr.column_refs().is_empty() {
+                        expr.clone()
+                    } else {
+                        bounds_side.value(expr)
+                    }
+                })
+                .collect();
+            let operand = JoinOperand::DistanceBounds { is_first };
+            let bounds = bounds_side.operand("bounds", operand, args, encodings);
+
+            let operand = if is_first {
+                JoinOperand::Candidate {
+                    allow_collections: true,
                 }
+            } else {
+                JoinOperand::FirstOfDistance
             };
-            let args = vec![lhs, value(max_distance), value(unit)];
-            let bounds =
-                lhs_side.operand("bounds", JoinOperand::DistanceBounds, args, encodings);
-            let rhs = rhs_side.value(rhs);
-            let operand = JoinOperand::Geometry {
-                allow_collections: true,
+            let other = other_side.value(other);
+            let other = other_side.operand("geometry", operand, vec![other], encodings);
+            let args = if is_first {
+                vec![bounds, other]
+            } else {
+                vec![other, bounds]
             };
-            let geometry = rhs_side.operand("geometry", operand, vec![rhs], encodings);
-            vec![st_function("st_intersects").call(vec![bounds, geometry])]
+            vec![st_function("st_intersects").call(args)]
         }
     }
 }

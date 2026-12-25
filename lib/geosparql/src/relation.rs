@@ -1,6 +1,6 @@
 //! The topological relations of GeoSPARQL.
 
-use crate::geometry::read_geometry;
+use crate::geometry::{read_geometry, write_geo};
 use crate::sedona::{Arg, call_boolean, call_relate};
 use datafusion::arrow::array::{Array, BinaryArray, BooleanArray};
 use geo_traits::{
@@ -251,22 +251,39 @@ pub fn prepare_operand(
         .collect())
 }
 
+/// The coordinates of the point that represents empty geometries (see [`replace_empty_geometries`]).
+///
+/// The bounding boxes in SedonaDB's index have single precision.
+const EMPTY_PLACEHOLDER: f64 = 1e30;
+
 /// Replaces empty geometries with a point outside any coordinate system.
 ///
 /// Spatial indexes do not contain empty geometries. For [`Relation::SfEquals`], which holds for two
 /// empty geometries, this replacement leads to the same result. No meaningful geometry in a supported
 /// CRS is equal to this point.
 pub fn replace_empty_geometries(geometries: &BinaryArray) -> AResult<BinaryArray> {
-    // The bounding boxes in SedonaDB's index have single precision.
-    let point =
-        crate::geometry::parse_wkt_literal("POINT(1e30 1e30)").map(|(wkb, _)| wkb);
+    let point = geo::Point::new(EMPTY_PLACEHOLDER, EMPTY_PLACEHOLDER);
+    let point = write_geo(&geo::Geometry::Point(point))?;
     geometries
         .iter()
         .map(|wkb| match wkb {
-            Some(wkb) if is_empty(&read_geometry(wkb)?) => Ok(point.clone()),
+            Some(wkb) if is_empty(&read_geometry(wkb)?) => Ok(Some(point.clone())),
             wkb => Ok(wkb.map(<[u8]>::to_vec)),
         })
         .collect()
+}
+
+/// Returns whether an operand is empty or represents an empty geometry (see
+/// [`replace_empty_geometries`]).
+pub fn is_empty_operand(wkb: &[u8]) -> AResult<bool> {
+    let geometry = read_geometry(wkb)?;
+    let is_placeholder = match geometry.as_type() {
+        GeometryType::Point(point) => point
+            .coord()
+            .is_some_and(|c| c.x() == EMPTY_PLACEHOLDER && c.y() == EMPTY_PLACEHOLDER),
+        _ => false,
+    };
+    Ok(is_placeholder || is_empty(&geometry))
 }
 
 /// Returns whether the geometry does not have any coordinates.

@@ -244,7 +244,7 @@ async fn plans() -> Result<()> {
                   FilterExec: graph@0 IS NULL AND predicate@2 = <id>, projection=[subject@1, object@3]
                     DataSourceExec: partitions=1, partition_sizes=[1]
           ProbeShuffleExec: partitioning=RoundRobinBatch(1)
-            ProjectionExec: expr=[r@0 as r, rhs:value0@1 as rhs:value0, geosparql_geometry(rhs:value0@1) as rhs:geometry]
+            ProjectionExec: expr=[r@0 as r, rhs:value0@1 as rhs:value0, geosparql_candidate(rhs:value0@1) as rhs:geometry]
               ProjectionExec: expr=[r@0 as r, ENC_TF(decoded:wr@2) as rhs:value0]
                 DecodeObjectIdsExec: projections=[r, wr, decode(decoded:wr) as decoded:wr]
                   ProjectionExec: expr=[subject@0 as r, object@1 as wr, object@1 as decoded:wr]
@@ -294,6 +294,7 @@ async fn joins_align_crss() -> Result<()> {
         "geof:sfContains(?wb, ?wa)",
         "geof:ehInside(?wa, ?wb)",
         "geof:distance(?wa, ?wb, uom:metre) < 100",
+        "geof:distance(?wb, ?wa, uom:metre) < 100",
     ] {
         let query = format!("?a :p ?wa . ?b :q ?wb FILTER({filter})");
         let (solutions, plan) = execute(&store, &query).await?;
@@ -342,23 +343,51 @@ async fn randomized_comparison_with_nested_loops_2() -> Result<()> {
     compare_with_nested_loops(2).await
 }
 
+/// Runs the comparison with other seeds, e.g., `SEEDS=100..200 cargo test --release ... -- --ignored`.
+#[tokio::test]
+#[ignore = "only for extended tests"]
+async fn randomized_comparison_with_nested_loops_extended() -> Result<()> {
+    let seeds = std::env::var("SEEDS").unwrap_or_else(|_| "100..110".to_owned());
+    let (start, end) = seeds.split_once("..").unwrap();
+    for seed in start.parse::<u64>()?..end.parse::<u64>()? {
+        compare_with_nested_loops(seed).await?;
+    }
+    Ok(())
+}
+
 /// Compares spatial joins with nested loop joins on random geometries.
 async fn compare_with_nested_loops(seed: u64) -> Result<()> {
     let mut queries = Relation::ALL
         .into_iter()
-        .map(|r| format!("geof:{}(?wa, ?wb)", r.name()))
+        .map(|r| format!("FILTER(geof:{}(?wa, ?wb))", r.name()))
         .collect::<Vec<_>>();
+    for side in ["a", "b"] {
+        for distance in [
+            "geof:distance(?wa, ?wb, uom:metre) < ?r",
+            "geof:distance(?wa, ?wb, uom:degree) < ?r / 100000",
+        ] {
+            queries.push(format!("?{side} :radius ?r FILTER({distance})"));
+        }
+    }
     for distance in ["0", "150000", "2000000", "\"INF\"^^xsd:double", "-1"] {
-        queries.push(format!("geof:distance(?wa, ?wb, uom:metre) < {distance}"));
-        queries.push(format!("geof:distance(?wa, ?wb, uom:metre) <= {distance}"));
+        queries.push(format!(
+            "FILTER(geof:distance(?wa, ?wb, uom:metre) < {distance})"
+        ));
+        queries.push(format!(
+            "FILTER(geof:distance(?wa, ?wb, uom:metre) <= {distance})"
+        ));
     }
     for distance in ["0", "1", "1.5"] {
-        queries.push(format!("geof:distance(?wa, ?wb, uom:degree) < {distance}"));
-        queries.push(format!("geof:distance(?wa, ?wb, uom:degree) <= {distance}"));
+        queries.push(format!(
+            "FILTER(geof:distance(?wa, ?wb, uom:degree) < {distance})"
+        ));
+        queries.push(format!(
+            "FILTER(geof:distance(?wa, ?wb, uom:degree) <= {distance})"
+        ));
     }
 
     let mut num_matches = 0;
-    let data = random_data(seed, 70);
+    let data = random_data(seed, 60);
     let (nested_loop, spatial, partitioned) = tokio::try_join!(
         create_memory_store(&data, without_spatial_joins),
         create_memory_store(&data, |b| b.with_geosparql()),
@@ -374,7 +403,7 @@ async fn compare_with_nested_loops(seed: u64) -> Result<()> {
     for filter in &queries {
         let query = format!(
             "PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> {PREFIXES}
-                 SELECT ?a ?b {{ ?a :lhs ?wa . ?b :rhs ?wb FILTER({filter}) }}"
+                 SELECT ?a ?b {{ ?a :lhs ?wa . ?b :rhs ?wb . {filter} }}"
         );
         let (expected, plan) = execute(&nested_loop, &query).await?;
         assert!(plan.contains("NestedLoopJoinExec"), "{plan}");
@@ -382,13 +411,26 @@ async fn compare_with_nested_loops(seed: u64) -> Result<()> {
         for store in [&spatial, &partitioned] {
             let (actual, plan) = execute(store, &query).await?;
             is_spatial_join = plan.contains("SpatialJoinExec");
-            assert_eq!(actual, expected, "seed={seed}, {filter}\n{plan}");
+            if actual != expected {
+                let difference = |lhs: &[String], rhs: &[String]| {
+                    lhs.iter()
+                        .filter(|s| !rhs.contains(s))
+                        .take(5)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                };
+                let missing = difference(&expected, &actual);
+                let additional = difference(&actual, &expected);
+                panic!(
+                    "seed={seed}, {filter}\nmissing: {missing:#?}\nadditional: {additional:#?}\n{data}{plan}"
+                );
+            }
         }
         let is_disjoint = ["isjoint", "rcc8dc"].iter().any(|d| filter.contains(d));
         assert_eq!(is_spatial_join, !is_disjoint, "{filter}");
         num_matches += expected.len();
     }
-    assert!(num_matches > 3_000, "{num_matches}");
+    assert!(num_matches > 2_000, "{num_matches}");
     Ok(())
 }
 
@@ -403,7 +445,8 @@ fn random_data(seed: u64, num_geometries: usize) -> String {
             let literal = random_literal(&mut rng);
             writeln!(
                 data,
-                ":{predicate}{i} :{predicate} \"{literal}\"^^geo:wktLiteral ."
+                ":{predicate}{i} :{predicate} \"{literal}\"^^geo:wktLiteral ; :radius {} .",
+                i * 5_000
             )
             .unwrap();
         }
@@ -438,7 +481,7 @@ fn random_literal(rng: &mut StdRng) -> String {
         let coord = [(x - 10) * 80_000, 5_000_000 + (y - 45) * 110_000];
         format!("{} {}", coord[order[0]], coord[order[1]])
     };
-    match rng.random_range(0..19) {
+    match rng.random_range(0..26) {
         0..=2 => format!("POINT({})", p(a)),
         3 => format!(
             "<http://www.opengis.net/def/crs/OGC/1.3/CRS84> POINT({})",
@@ -483,6 +526,34 @@ fn random_literal(rng: &mut StdRng) -> String {
         18 => format!(
             "<http://www.opengis.net/def/crs/EPSG/0/32632> POINT({})",
             projected((a.0 + 6, a.1), [0, 1])
+        ),
+        // Rectangles on a grid of the CRS, such that corners are exactly on the edges of others
+        19..=22 => {
+            let (a, b) = ((a.0 + 6, a.1), (b.0 + 6 + i32::from(a.0 == b.0), b.1));
+            let b = (b.0, if a.1 == b.1 { b.1 + 1 } else { b.1 });
+            let corners = [a, (b.0, a.1), b, (a.0, b.1), a].map(|c| projected(c, [0, 1]));
+            let code = if c.0 % 3 == 0 { 3857 } else { 32632 };
+            format!(
+                "<http://www.opengis.net/def/crs/EPSG/0/{code}> POLYGON(({}))",
+                corners.join(", ")
+            )
+        }
+        // Longitudes from 180 to 360
+        23 => format!("POINT({})", p((a.0 + 360 * i32::from(a.0 < 0), a.1))),
+        24 => format!(
+            "POLYGON{}",
+            rect(
+                (a.0 + 360 * i32::from(a.0 < 0), a.1),
+                (b.0 + 360 * i32::from(b.0 < 0), b.1)
+            )
+        ),
+        // Close to the antimeridian: NZGD2000 / New Zealand Transverse Mercator 2000
+        25 => format!(
+            "<http://www.opengis.net/def/crs/EPSG/0/2193> POLYGON(({0} {1}, {0} {2}, {3} {2}, {3} {1}, {0} {1}))",
+            9_000_000 + a.1 * 100_000 - 4_500_000,
+            1_600_000 + (a.0 % 10) * 150_000,
+            1_600_000 + (b.0 % 10) * 150_000 + 70_000,
+            9_000_000 + b.1 * 100_000 - 4_450_000,
         ),
         14 => format!("GEOMETRYCOLLECTION(POINT({}), POLYGON{})", p(a), rect(b, c)),
         _ => [

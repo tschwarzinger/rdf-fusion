@@ -508,13 +508,11 @@ async fn crss_are_aligned() -> TestResult {
             let distance = call_double("distance", &[lhs, rhs], ", uom:metre").await;
             assert!(distance < MAX_CRS_ERROR, "{lhs} {rhs}: {distance}");
         }
-        for args in [[lhs, graz], [graz, lhs]] {
-            let distance = call_double("distance", &args, ", uom:metre").await;
-            assert!(
-                (distance - expected).abs() < MAX_CRS_ERROR,
-                "{lhs}: {distance}"
-            );
-        }
+        let distance = call_double("distance", &[graz, lhs], ", uom:metre").await;
+        assert!(
+            (distance - expected).abs() < MAX_CRS_ERROR,
+            "{lhs}: {distance}"
+        );
         assert_eq!(call("sfWithin", &[lhs, around], "").await, "true");
         assert_eq!(call("sfContains", &[around, lhs], "").await, "true");
         assert_eq!(
@@ -568,6 +566,90 @@ async fn geometries_in_projected_crss() -> TestResult {
         let point = format!("<{crs}> POINT({northing} 3000.1767)");
         assert_eq!(call("sfWithin", &[&point, &buffer], "").await, expected);
     }
+    Ok(())
+}
+
+/// Relations are evaluated in the CRS of the first geometry. In longitude/latitude, the corner in the
+/// middle of an edge would be slightly next to the edge.
+#[tokio::test]
+async fn relations_are_exact_in_projected_crss() -> TestResult {
+    for (code, x, y) in [(31256, 341000, 3000), (25833, 601000, 5340000)] {
+        let polygon = |coords: [(i32, i32); 5]| {
+            let coords = coords
+                .map(|(dx, dy)| format!("{} {}", x + dx, y + dy))
+                .join(",");
+            format!("<http://www.opengis.net/def/crs/EPSG/0/{code}> POLYGON(({coords}))")
+        };
+        let large = polygon([(0, 0), (0, 9000), (1000, 9000), (1000, 0), (0, 0)]);
+        let next = polygon([
+            (1000, 1000),
+            (1000, 4000),
+            (2000, 4000),
+            (2000, 1000),
+            (1000, 1000),
+        ]);
+        let inside = polygon([
+            (500, 1000),
+            (500, 4000),
+            (1000, 4000),
+            (1000, 1000),
+            (500, 1000),
+        ]);
+        for (function, args, expected) in [
+            ("sfTouches", [&large, &next], "true"),
+            ("sfOverlaps", [&large, &next], "false"),
+            ("ehMeet", [&next, &large], "true"),
+            ("rcc8ec", [&large, &next], "true"),
+            ("sfWithin", [&inside, &large], "true"),
+            ("ehCoveredBy", [&inside, &large], "true"),
+            ("rcc8tppi", [&large, &inside], "true"),
+            ("ehInside", [&inside, &large], "false"),
+        ] {
+            let args = args.map(String::as_str);
+            assert_eq!(call(function, &args, "").await, expected, "{function}");
+        }
+    }
+    Ok(())
+}
+
+/// Lengths are measured in the CRS of the first geometry if it is projected.
+#[tokio::test]
+async fn distances_in_projected_crss() -> TestResult {
+    const EPSG: &str = "http://www.opengis.net/def/crs/EPSG/0";
+    let point = |code: u32, x: f64, y: f64| format!("<{EPSG}/{code}> POINT({x} {y})");
+    // EPSG:2263 has the unit US survey foot.
+    let metres_per_foot = 1200.0 / 3937.0;
+    for (code, factor) in [(31256, 1.0), (2263, metres_per_foot)] {
+        let args = [
+            point(code, 300_000.0, 200_000.0),
+            point(code, 303_000.0, 204_000.0),
+        ];
+        let args = [args[0].as_str(), args[1].as_str()];
+        let distance = call_double("distance", &args, ", uom:metre").await;
+        assert!((distance - 5000.0 * factor).abs() < 1e-6, "{distance}");
+        let distance = call_double("distance", &args, ", unit:KiloM").await;
+        assert!((distance - 5.0 * factor).abs() < 1e-9, "{distance}");
+
+        // Degrees require longitudes and latitudes.
+        let distance = call_double("distance", &args, ", uom:degree").await;
+        assert!((0.001..0.1).contains(&distance), "{distance}");
+
+        let buffer = call_wkt("buffer", &[args[0]], ", 5, unit:KiloM").await;
+        for (radius, expected) in [(4.99, "true"), (5.01, "false")] {
+            let x = 300_000.0 + radius * 1000.0 / factor;
+            let point = point(code, x, 200_000.0);
+            assert_eq!(call("sfWithin", &[&point, &buffer], "").await, expected);
+        }
+    }
+
+    // Web Mercator scales lengths by about 1 / cos(latitude).
+    let graz = "POINT(15.4395 47.0707)";
+    let geodesic = call_double("distance", &[graz, VIENNA[4]], ", uom:metre").await;
+    let planar = call_double("distance", &[VIENNA[4], graz], ", uom:metre").await;
+    assert!(
+        (1.46..1.5).contains(&(planar / geodesic)),
+        "{planar} {geodesic}"
+    );
     Ok(())
 }
 
