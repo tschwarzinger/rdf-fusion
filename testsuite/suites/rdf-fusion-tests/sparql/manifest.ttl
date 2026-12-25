@@ -42,6 +42,7 @@
         :bgp_projection_of_projection
         :exists_disjoint_aggregate
         :exists_in_leading_optional
+        :optional_filter_mixed_encodings
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -274,3 +275,10 @@
          [ qt:query  <exists_in_leading_optional.rq> ;
            qt:data   <exists_in_leading_optional.ttl> ] ;
     mf:result  <exists_in_leading_optional.srx> .
+
+:optional_filter_mixed_encodings rdf:type mf:QueryEvaluationTest ;
+    mf:name "OPTIONAL filter uses a variable with different encodings" ;
+    mf:action
+         [ qt:query  <optional_filter_mixed_encodings.rq> ;
+           qt:data   <optional_filter_mixed_encodings.ttl> ] ;
+    mf:result  <optional_filter_mixed_encodings.srx> .

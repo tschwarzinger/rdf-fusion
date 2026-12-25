@@ -1,0 +1,2 @@
+PREFIX : <http://example.org/>
+SELECT ?x ?z { VALUES ?v { "" } BIND(CONCAT(?v, "a") AS ?z) OPTIONAL { ?x :p ?z FILTER(CONCAT(?z) = "a") } }

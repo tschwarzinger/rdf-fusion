@@ -235,6 +235,7 @@ impl RdfFusionLogicalPlanBuilder {
             rhs = rhs_decoded.build()?;
         }
 
+        let filter_schema = Arc::clone(lhs.schema());
         let (lhs, rhs) = lhs.align_encodings_of_common_columns(rhs)?;
         let join_node = SparqlJoinNode::try_new(
             context.encodings().clone(),
@@ -1069,6 +1070,52 @@ fn add_exists_column(
     plan: LogicalPlan,
     subquery: &LogicalPlan,
     name: &str,
+/// Converts the columns in `expr` to their encodings in `original_schema`.
+///
+/// This is necessary if the encodings of the columns have changed since `expr` was created.
+fn restore_encodings(
+    builder: RdfFusionExprBuilderContext<'_>,
+    original_schema: &DFSchema,
+    expr: Expr,
+) -> DFResult<Expr> {
+    let encodings = builder.encodings();
+    let result = expr.transform(|expr| {
+        let Expr::Column(column) = &expr else {
+            return Ok(Transformed::no(expr));
+        };
+        let (Ok(original), Ok(current)) = (
+            original_schema.field_from_column(column),
+            builder.schema().field_from_column(column),
+        ) else {
+            return Ok(Transformed::no(expr));
+        };
+        if original.data_type() == current.data_type() {
+            return Ok(Transformed::no(expr));
+        }
+        let Some(encoding) = encodings.try_get_encoding_name(original.data_type()) else {
+            return Ok(Transformed::no(expr));
+        };
+        let converted = builder
+            .try_create_builder(expr)?
+            .with_encoding(encoding)?
+            .build()?;
+        Ok(Transformed::new(converted, true, TreeNodeRecursion::Jump))
+    })?;
+    Ok(result.data)
+}
+
+/// Returns whether `expr` contains a scalar subquery.
+fn contains_scalar_subquery(expr: &Expr) -> DFResult<bool> {
+    expr.exists(|expr| Ok(matches!(expr, Expr::ScalarSubquery(_))))
+}
+
+/// Returns whether `plan` contains an aggregation without groups.
+fn contains_global_aggregate(plan: &LogicalPlan) -> DFResult<bool> {
+    plan.exists(|plan| {
+        Ok(matches!(plan, LogicalPlan::Aggregate(a) if a.group_expr.is_empty()))
+    })
+}
+
 ) -> DFResult<LogicalPlan> {
     // See `RdfFusionExprBuilderContext::exists`.
     let LogicalPlan::Filter(filter) = subquery else {
