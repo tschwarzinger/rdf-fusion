@@ -359,8 +359,12 @@ impl<'rewriter> ExpressionRewriter<'rewriter> {
                 )?);
             }
             "SAMETERM" => {
-                let arg0 = rewritten_args[0].clone();
-                let arg1 = rewritten_args[1].clone();
+                let Ok([arg0, arg1]) = <[Expr; 2]>::try_from(rewritten_args) else {
+                    return Err(SparqlParseError::new(
+                        function.span,
+                        "sameTerm requires exactly two arguments".to_owned(),
+                    ));
+                };
                 let boolean_expr = self
                     .expr_builder_root
                     .try_create_builder(arg0)?
