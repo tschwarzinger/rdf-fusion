@@ -1,5 +1,6 @@
 use super::has_node;
 use datafusion::common::config::ConfigOptions;
+use datafusion::common::tree_node::TreeNode;
 use datafusion::physical_optimizer::aggregate_statistics::AggregateStatistics;
 use datafusion::physical_optimizer::optimizer::ConfigOnlyContext;
 use datafusion::physical_optimizer::{PhysicalOptimizerContext, PhysicalOptimizerRule};
@@ -9,6 +10,10 @@ use rdf_fusion_common::DFResult;
 use std::sync::Arc;
 
 /// Wraps [`AggregateStatistics`] and skips it when the plan contains no [`AggregateExec`].
+///
+/// The rule is also skipped for distinct aggregates. According to the statistics of DataFusion, a
+/// constant always has one distinct value, even if there are no rows. Hence, the rule replaces
+/// `COUNT(DISTINCT 1)` by 1 for an empty input.
 #[derive(Debug, Default)]
 pub struct SkippableAggregateStatistics(AggregateStatistics);
 
@@ -33,7 +38,7 @@ impl PhysicalOptimizerRule for SkippableAggregateStatistics {
         plan: Arc<dyn ExecutionPlan>,
         context: &dyn PhysicalOptimizerContext,
     ) -> DFResult<Arc<dyn ExecutionPlan>> {
-        if !has_node::<AggregateExec>(&plan)? {
+        if !has_node::<AggregateExec>(&plan)? || has_distinct_aggregate(&plan)? {
             return Ok(plan);
         }
         self.0.optimize_with_context(plan, context)
@@ -46,6 +51,16 @@ impl PhysicalOptimizerRule for SkippableAggregateStatistics {
     fn schema_check(&self) -> bool {
         self.0.schema_check()
     }
+}
+
+fn has_distinct_aggregate(plan: &Arc<dyn ExecutionPlan>) -> DFResult<bool> {
+    plan.exists(|plan| {
+        Ok(plan
+            .downcast_ref::<AggregateExec>()
+            .is_some_and(|aggregate| {
+                aggregate.aggr_expr().iter().any(|expr| expr.is_distinct())
+            }))
+    })
 }
 
 #[cfg(test)]

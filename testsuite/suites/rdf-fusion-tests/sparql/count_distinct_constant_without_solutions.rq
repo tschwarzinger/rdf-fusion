@@ -1,0 +1,2 @@
+PREFIX : <http://example.org/>
+SELECT (COUNT(DISTINCT ?x) AS ?count) { ?s :q ?o BIND(1 AS ?x) }
