@@ -1,0 +1,38 @@
+{
+  "target": "Corruption",
+  "seed": 11688826918171667236,
+  "failure": {
+    "kind": "Panic",
+    "check": "panic",
+    "message": "KeyRange min ((NULL, \"<http://example.org/b>\", \"<http://example.org/b>\", \"<http://example.org/4>\")) must not exceed max ((NULL, \"<http://e8ample.org/b>\", \"<http://example.org/b>\", \"<http://example.org/4>\")) (at lib/storage-deltalake/src/compaction/key_range.rs:117:9)"
+  },
+  "case": {
+    "Corruption": {
+      "data": [
+        "<http://example.org/b> <http://example.org/4> <http://example.org/b> .",
+        "<http://example.org/b> <http://example.org/p> \"16777217\"^^<http://www.w3.org/2001/XMLSchema#float> ."
+      ],
+      "engine": {
+        "storage": "DeltaString",
+        "optimization_level": "none",
+        "compaction": "Half",
+        "partitions": 3,
+        "batch_size": 4096,
+        "eager_scans": true,
+        "sort_orders": 2
+      },
+      "damages": [
+        [
+          469,
+          {
+            "FlipBitFromEnd": [
+              591,
+              6
+            ]
+          }
+        ]
+      ]
+    }
+  },
+  "known_issue": null
+}

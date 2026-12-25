@@ -45,6 +45,9 @@ target/fuzz/rdf-fusion-fuzz check target/fuzz-findings/Query-7179163421162001120
 
 A seed is only valid for the version of the generator that reported it. The JSON file is always valid.
 
+Add a regression test to the test suite for every fixed bug. If a bug cannot be reproduced without the fuzzer
+(e.g., damaged storage files), add the JSON file to `tests/findings`.
+
 Issues that are not fixed yet, bugs in dependencies, and disputed cases are listed in `src/known.rs`. They are
 counted but not reported. A pattern must match as few cases as possible. Otherwise, it hides new bugs.
 `rdf-fusion-fuzz known` prints the list.

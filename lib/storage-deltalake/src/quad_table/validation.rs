@@ -6,6 +6,7 @@ use datafusion::logical_expr::col;
 use datafusion::prelude::SessionContext;
 use deltalake::delta_datafusion::TableProviderBuilder;
 use rdf_fusion_storage::quad_tables::QuadTableName;
+use rdf_fusion_storage_parquet::catch_panics;
 use std::sync::Arc;
 
 /// Implements validation of a single [`DeltaQuadsQuadTableSnapshot`].
@@ -29,7 +30,7 @@ pub async fn validate_quad_table(
         df: DataFrame,
         components: &QuadTableName,
     ) -> Result<(), DeltaQuadsStorageError> {
-        let total_count = df.clone().count().await?;
+        let total_count = catch_panics(df.clone().count()).await?;
 
         let component_cols: Vec<_> = components
             .inner()
@@ -37,7 +38,8 @@ pub async fn validate_quad_table(
             .map(|c| col(c.column_name()))
             .collect();
 
-        let distinct_count = df.select(component_cols)?.distinct()?.count().await?;
+        let distinct = df.select(component_cols)?.distinct()?;
+        let distinct_count = catch_panics(distinct.count()).await?;
 
         if total_count != distinct_count {
             return Err(DeltaQuadsStorageError::Other(format!(

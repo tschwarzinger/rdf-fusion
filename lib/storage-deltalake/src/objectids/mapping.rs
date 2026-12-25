@@ -34,7 +34,7 @@ use rdf_fusion_encoding::plain_term::{
     PLAIN_TERM_ENCODING, PlainTermArray, PlainTermArrayElementBuilder, PlainTermScalar,
 };
 use rdf_fusion_encoding::typed_family::{TypedFamilyArray, TypedFamilyEncodingRef};
-use rdf_fusion_storage_parquet::{catch_decoder_panics, catch_metadata_panics};
+use rdf_fusion_storage_parquet::{catch_decoder_panics, catch_panics};
 use std::sync::Arc;
 use tokio::sync::RwLock;
 use tracing::{info, warn};
@@ -351,7 +351,7 @@ impl DeltaObjectIdDictionary {
                     tx.version
                 );
 
-                let stream = catch_metadata_panics(async {
+                let stream = catch_panics(async {
                     session_ctx
                         .read_parquet(file_paths, ParquetReadOptions::default())
                         .await?

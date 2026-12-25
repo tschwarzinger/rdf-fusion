@@ -12,12 +12,12 @@ use datafusion::common::stats::Precision;
 use datafusion::execution::{SessionState, TaskContext};
 use datafusion::physical_plan::empty::EmptyExec;
 use datafusion::physical_plan::{
-    ExecutionPlan, StatisticsArgs, StatisticsContext, collect,
+    ExecutionPlan, StatisticsArgs, StatisticsContext, execute_stream,
 };
 use datafusion::physical_planner::ExtensionPlanner;
 use datafusion::prelude::SessionContext;
 use deltalake::arrow::datatypes::{Field, Schema};
-use futures::StreamExt;
+use futures::{StreamExt, TryStreamExt};
 use rdf_fusion_common::StorageError;
 use rdf_fusion_common::config::DeltaStorageOptions;
 use rdf_fusion_common::quads::COL_GRAPH;
@@ -174,14 +174,17 @@ impl QuadStorageSnapshot for DeltaQuadsStorageSnapshot {
             .map_err(|e| StorageError::Other(Box::new(e)))?;
 
         let context = ChangesetContext::default();
-        let mut named_graphs = changeset.added_named_graphs(&context, state).await?;
-        if let Some(transactional) = &self.transactional_changeset {
-            let dropped = transactional.dropped_named_graphs(&context, state).await?;
-            let added = transactional.added_named_graphs(&context, state).await?;
-            named_graphs = apply_graph_changes(state, named_graphs, dropped, added)
-                .await
-                .map_err(|e| StorageError::Other(Box::new(e)))?;
-        }
+        let named_graphs = changeset.added_named_graphs(&context, state).await?;
+        let (dropped, added) = match &self.transactional_changeset {
+            Some(changeset) => (
+                changeset.dropped_named_graphs(&context, state).await?,
+                changeset.added_named_graphs(&context, state).await?,
+            ),
+            None => (None, None),
+        };
+        let named_graphs = apply_graph_changes(state, named_graphs, dropped, added)
+            .await
+            .map_err(|e| StorageError::Other(Box::new(e)))?;
 
         Ok(named_graphs.unwrap_or_else(|| {
             let fields = vec![Field::new(
@@ -253,6 +256,8 @@ impl QuadStorageSnapshot for DeltaQuadsStorageSnapshot {
 }
 
 /// Applies the changes of a transaction to the names of the graphs in `base`.
+///
+/// This reads the names. The resulting plan does not access the storage.
 async fn apply_graph_changes(
     state: &SessionState,
     base: Option<Arc<dyn ExecutionPlan>>,
@@ -264,7 +269,8 @@ async fn apply_graph_changes(
         let Some(plan) = plan else {
             return Ok(None);
         };
-        let batches = collect(plan, state.task_ctx()).await?;
+        let stream = catch_decoder_panics(execute_stream(plan, state.task_ctx())?);
+        let batches = stream.try_collect::<Vec<_>>().await?;
         if batches.is_empty() {
             return Ok(None);
         }

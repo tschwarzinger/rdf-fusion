@@ -15,7 +15,7 @@ use deltalake::DeltaTable;
 use deltalake::kernel::LogDataHandler;
 use object_store::path::Path as ObjectPath;
 use object_store::{ObjectMeta, ObjectStore};
-use rdf_fusion_storage_parquet::catch_metadata_panics;
+use rdf_fusion_storage_parquet::catch_panics;
 use std::sync::Arc;
 
 /// Default Delta Lake string prefix truncation length (`delta.dataSkippingStringPrefixLength`).
@@ -304,7 +304,7 @@ async fn extract_key_range_from_parquet(
         version: None,
     };
 
-    let metadata = catch_metadata_panics(
+    let metadata = catch_panics(
         DFParquetMetadata::new(object_store.as_ref(), &meta).fetch_metadata(),
     )
     .await?;
@@ -339,6 +339,10 @@ fn extract_key_range_from_parquet_metadata(
         ) else {
             return ParquetExtraction::MissingStats;
         };
+        // The file is corrupt.
+        if bounds.min > bounds.max {
+            return ParquetExtraction::MissingStats;
+        }
         min_values.push(bounds.min);
         max_values.push(bounds.max);
     }

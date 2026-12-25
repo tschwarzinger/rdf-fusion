@@ -32,6 +32,7 @@ use rdf_fusion_extensions::storage::{
     QuadStorage, QuadStorageSnapshot, QuadStorageTransaction,
 };
 use rdf_fusion_logical::encoding::object_id::EncodeAsObjectIdNode;
+use rdf_fusion_storage_parquet::catch_decoder_panics;
 use std::fmt::{Debug, Formatter};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -213,7 +214,7 @@ impl DeltaQuadsStorageTransaction {
             let plan = part.create_physical_plan().await?;
             let partitions = plan.output_partitioning().partition_count();
             for i in 0..partitions {
-                let stream = plan.execute(i, state.task_ctx())?;
+                let stream = catch_decoder_panics(plan.execute(i, state.task_ctx())?);
                 streams.push(stream);
             }
         }

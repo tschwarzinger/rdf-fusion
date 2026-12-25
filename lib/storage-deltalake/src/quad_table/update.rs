@@ -390,10 +390,13 @@ impl DeltaStorageQuadTableUpdater {
             )?);
         }
 
-        Ok(KeyRange::new(
-            KeyTuple::new(min_values),
-            KeyTuple::new(max_values),
-        ))
+        let (min, max) = (KeyTuple::new(min_values), KeyTuple::new(max_values));
+        if min > max {
+            return Err(DeltaQuadsStorageError::Corruption(
+                "The quads of a quad table are not sorted".to_owned(),
+            ));
+        }
+        Ok(KeyRange::new(min, max))
     }
 
     /// Extracts [`CompactionFile`] key ranges for all non-empty active files in the table.
