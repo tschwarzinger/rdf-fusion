@@ -71,6 +71,7 @@
         :string_argument_compatibility
         :string_functions_with_language_tags
         :filter_function_across_patterns
+        :unused_aggregate_in_optional
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -513,3 +514,10 @@
          [ qt:query  <filter_function_across_patterns.rq> ;
            qt:data   <filter_function_across_patterns.ttl> ] ;
     mf:result  <filter_function_across_patterns.srx> .
+
+:unused_aggregate_in_optional rdf:type mf:QueryEvaluationTest ;
+    mf:name "Unused aggregate of a subquery in OPTIONAL" ;
+    mf:action
+         [ qt:query  <unused_aggregate_in_optional.rq> ;
+           qt:data   <unused_aggregate_in_optional.ttl> ] ;
+    mf:result  <unused_aggregate_in_optional.srx> .

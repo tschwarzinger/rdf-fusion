@@ -1,5 +1,6 @@
 mod fast_join_selection;
 mod remove_output_requirements;
+mod schema_preserving_optimize_projections;
 mod single_pass_projection_pushdown;
 mod skippable_aggregate_statistics;
 mod skippable_ensure_requirements;
@@ -11,6 +12,7 @@ mod skippable_pushdown_sort;
 
 pub use fast_join_selection::FastJoinSelection;
 pub use remove_output_requirements::RemoveOutputRequirements;
+pub use schema_preserving_optimize_projections::SchemaPreservingOptimizeProjections;
 pub use single_pass_projection_pushdown::SinglePassProjectionPushdown;
 pub use skippable_aggregate_statistics::SkippableAggregateStatistics;
 pub use skippable_ensure_requirements::SkippableEnsureRequirements;
@@ -29,7 +31,6 @@ use datafusion::optimizer::eliminate_group_by_constant::EliminateGroupByConstant
 use datafusion::optimizer::eliminate_join::EliminateJoin;
 use datafusion::optimizer::eliminate_limit::EliminateLimit;
 use datafusion::optimizer::extract_equijoin_predicate::ExtractEquijoinPredicate;
-use datafusion::optimizer::optimize_projections::OptimizeProjections;
 use datafusion::optimizer::optimize_unions::OptimizeUnions;
 use datafusion::optimizer::propagate_empty_relation::PropagateEmptyRelation;
 use datafusion::optimizer::push_down_filter::PushDownFilter;
@@ -63,7 +64,8 @@ type PhysicalOptimizerRuleRef = Arc<dyn PhysicalOptimizerRule + Send + Sync>;
 /// - [`OptimizationLevel::None`] only runs the rules that are necessary for executing a query.
 /// - [`OptimizationLevel::Default`] runs the subset of DataFusion's rules that changes plans
 ///   created for SPARQL queries.
-/// - [`OptimizationLevel::Full`] runs all of DataFusion's rules ([`Optimizer::new`]).
+/// - [`OptimizationLevel::Full`] runs all of DataFusion's rules ([`Optimizer::new`]), except for
+///   one rule that is replaced to avoid a bug.
 pub fn create_optimizer_rules(
     context: RdfFusionContextView,
     optimization_level: OptimizationLevel,
@@ -91,7 +93,15 @@ pub fn create_optimizer_rules(
         }
         OptimizationLevel::Full => {
             rules.push(simplify_sparql_expressions());
-            rules.extend(Optimizer::new().rules);
+            rules.extend(Optimizer::new().rules.into_iter().map(|rule| {
+                // The replacement avoids a bug of DataFusion's rule.
+                let replacement = SchemaPreservingOptimizeProjections::new();
+                if rule.name() == replacement.name() {
+                    Arc::new(replacement)
+                } else {
+                    rule
+                }
+            }));
             rules.push(simplify_sparql_expressions());
         }
     }
@@ -133,7 +143,7 @@ fn create_default_datafusion_optimizers() -> Vec<OptimizerRuleRef> {
         Arc::new(PushDownLimit::new()),
         Arc::new(PushDownFilter::new()),
         Arc::new(EliminateGroupByConstant::new()),
-        Arc::new(OptimizeProjections::new()),
+        Arc::new(SchemaPreservingOptimizeProjections::new()),
     ]
 }
 

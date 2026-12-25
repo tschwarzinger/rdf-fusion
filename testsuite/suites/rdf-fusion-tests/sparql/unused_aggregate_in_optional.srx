@@ -1,0 +1,21 @@
+<?xml version="1.0"?>
+<sparql xmlns="http://www.w3.org/2005/sparql-results#">
+  <head>
+    <variable name="y"/>
+    <variable name="s"/>
+    <variable name="v2"/>
+  </head>
+  <results>
+    <result>
+      <binding name="y">
+        <uri>http://example.org/a</uri>
+      </binding>
+      <binding name="s">
+        <uri>http://example.org/b</uri>
+      </binding>
+      <binding name="v2">
+        <literal datatype="http://www.w3.org/2001/XMLSchema#integer">0</literal>
+      </binding>
+    </result>
+  </results>
+</sparql>

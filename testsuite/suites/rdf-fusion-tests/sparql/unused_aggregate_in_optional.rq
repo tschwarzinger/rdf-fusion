@@ -1,0 +1,2 @@
+PREFIX : <http://example.org/>
+SELECT ?y ?s ?v2 { ?y :p ?s OPTIONAL { SELECT (SUM(?x) AS ?v1) (COUNT(?x) AS ?v2) { } } }
