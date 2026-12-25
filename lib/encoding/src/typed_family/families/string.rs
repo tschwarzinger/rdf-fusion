@@ -358,7 +358,10 @@ impl StringFamilyArray {
 
         let is_rhs_lang_null = is_null(other_languages)?;
         // A missing language tag is not equal to a language tag.
-        let is_lang_eq = prep_null_mask_filter(&eq(languages, other_languages)?);
+        let mut is_lang_eq = eq(languages, other_languages)?;
+        if is_lang_eq.nulls().is_some() {
+            is_lang_eq = prep_null_mask_filter(&is_lang_eq);
+        }
         let compatibility_mask = or(&is_rhs_lang_null, &is_lang_eq)?;
 
         let final_res = nullif(&res, &not(&compatibility_mask)?)?;

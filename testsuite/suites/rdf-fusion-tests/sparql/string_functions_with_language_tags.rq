@@ -1,0 +1,1 @@
+SELECT (CONTAINS("abc"@en, "b"@en) AS ?x) (STRENDS("abc"@en, "b"@en) AS ?y) {}

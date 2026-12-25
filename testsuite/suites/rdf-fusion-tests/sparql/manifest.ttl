@@ -69,6 +69,7 @@
         :group_by_repeated_variable
         :order_by_equal_variables_in_union
         :string_argument_compatibility
+        :string_functions_with_language_tags
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -497,3 +498,10 @@
          [ qt:query  <string_argument_compatibility.rq> ;
            qt:data   <string_argument_compatibility.ttl> ] ;
     mf:result  <string_argument_compatibility.srx> .
+
+:string_functions_with_language_tags rdf:type mf:QueryEvaluationTest ;
+    mf:name "String functions with equal language tags" ;
+    mf:action
+         [ qt:query  <string_functions_with_language_tags.rq> ;
+           qt:data   <string_functions_with_language_tags.ttl> ] ;
+    mf:result  <string_functions_with_language_tags.srx> .
