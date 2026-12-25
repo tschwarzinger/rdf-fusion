@@ -23,7 +23,8 @@ pub struct Decimal {
 impl Decimal {
     pub const MAX: Self = Self { value: i128::MAX };
     pub const MIN: Self = Self { value: i128::MIN };
-    pub const PRECISION: u8 = 36;
+    /// The maximum number of digits of Arrow's `Decimal128`. Arrow does not cast larger numbers.
+    pub const PRECISION: u8 = 38;
     pub const SCALE: i8 = 18;
     #[cfg(test)]
     pub const STEP: Self = Self { value: 1 };

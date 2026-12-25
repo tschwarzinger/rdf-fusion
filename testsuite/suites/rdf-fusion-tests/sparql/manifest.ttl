@@ -76,6 +76,7 @@
         :count_random_sample
         :order_by_without_variables
         :exists_with_blank_nodes
+        :cast_large_numbers_to_decimal
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -553,3 +554,10 @@
          [ qt:query  <exists_with_blank_nodes.rq> ;
            qt:data   <exists_with_blank_nodes.ttl> ] ;
     mf:result  <exists_with_blank_nodes.srx> .
+
+:cast_large_numbers_to_decimal rdf:type mf:QueryEvaluationTest ;
+    mf:name "Cast of large numbers to xsd:decimal" ;
+    mf:action
+         [ qt:query  <cast_large_numbers_to_decimal.rq> ;
+           qt:data   <cast_large_numbers_to_decimal.ttl> ] ;
+    mf:result  <cast_large_numbers_to_decimal.srx> .
