@@ -9,8 +9,9 @@ use datafusion::physical_expr::{
 };
 use datafusion::physical_plan::metrics::{ExecutionPlanMetricsSet, MetricsSet};
 use datafusion::physical_plan::{
-    DisplayAs, DisplayFormatType, ExecutionPlan, PlanProperties, RecordBatchStream,
-    SendableRecordBatchStream, apply_expression_roots,
+    ChildStats, DisplayAs, DisplayFormatType, ExecutionPlan, PlanProperties,
+    RecordBatchStream, SendableRecordBatchStream, Statistics, StatisticsArgs,
+    apply_expression_roots,
 };
 use futures::{Stream, StreamExt};
 use itertools::Itertools;
@@ -131,6 +132,19 @@ impl ExecutionPlan for SortedDistinctExec {
 
     fn metrics(&self) -> Option<MetricsSet> {
         Some(self.metrics.clone_inner())
+    }
+
+    fn child_stats_requests(&self, _partition: Option<usize>) -> Vec<ChildStats> {
+        vec![ChildStats::At(None)]
+    }
+
+    /// The number of duplicates is not known. Hence, the statistics of the input are upper bounds.
+    fn statistics_from_inputs(
+        &self,
+        input_stats: &[Arc<Statistics>],
+        _args: &StatisticsArgs,
+    ) -> Result<Arc<Statistics>> {
+        Ok(Arc::new(input_stats[0].as_ref().clone().to_inexact()))
     }
 }
 
