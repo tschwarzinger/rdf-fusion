@@ -1,0 +1,2 @@
+PREFIX : <http://example.org/>
+SELECT * { ?y :p ?o OPTIONAL { ?x :q ?o FILTER sameTerm(?o, ?x) } }

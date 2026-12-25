@@ -55,6 +55,7 @@
         :exists_nested_groups_with_outer_variable
         :date_year_overflow
         :ebv_nan
+        :optional_same_term
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -378,3 +379,10 @@
          [ qt:query  <ebv_nan.rq> ;
            qt:data   <ebv_nan.ttl> ] ;
     mf:result  <ebv_nan.srx> .
+
+:optional_same_term rdf:type mf:QueryEvaluationTest ;
+    mf:name "OPTIONAL with a filter that compares variables of both sides with sameTerm" ;
+    mf:action
+         [ qt:query  <optional_same_term.rq> ;
+           qt:data   <optional_same_term.ttl> ] ;
+    mf:result  <optional_same_term.srx> .

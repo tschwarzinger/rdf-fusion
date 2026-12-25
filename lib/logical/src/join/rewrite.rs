@@ -223,13 +223,14 @@ impl<'a> SparqlJoinLowering<'a> {
             .columns()
             .into_iter()
             .map(|c| {
-                value_from_joined(
+                let value = value_from_joined(
                     expr_builder_root,
                     &lhs_keys,
                     &rhs_keys,
                     c.name(),
                     requires_coalesce,
-                )
+                )?;
+                Ok(value.alias(c.name()))
             })
             .collect::<DFResult<Vec<_>>>()?;
 
@@ -293,6 +294,9 @@ pub(crate) fn rewrite_sparql_join_node(
 
 /// Returns an expression that obtains value `variable` from either the lhs, the rhs, or both
 /// depending on the schema.
+///
+/// The expression has no alias. DataFusion can project the operands of an equality in a join filter,
+/// and an aliased column would be ambiguous there.
 fn value_from_joined(
     expr_builder_root: RdfFusionExprBuilderContext<'_>,
     lhs_keys: &HashSet<String>,
@@ -303,32 +307,33 @@ fn value_from_joined(
     let lhs_expr = Expr::from(Column::new(Some("lhs"), variable));
     let rhs_expr = Expr::from(Column::new(Some("rhs"), variable));
 
-    let expr = match (lhs_keys.contains(variable), rhs_keys.contains(variable)) {
-        (true, true) => {
-            if requires_coalesce {
-                let lhs_type = expr_data_type(&lhs_expr, expr_builder_root.schema())?;
-                let rhs_type = expr_data_type(&rhs_expr, expr_builder_root.schema())?;
-                if lhs_type != rhs_type {
-                    return plan_err!(
-                        "The two columns for creating a COALESCE are different."
-                    );
-                }
+    Ok(
+        match (lhs_keys.contains(variable), rhs_keys.contains(variable)) {
+            (true, true) => {
+                if requires_coalesce {
+                    let lhs_type = expr_data_type(&lhs_expr, expr_builder_root.schema())?;
+                    let rhs_type = expr_data_type(&rhs_expr, expr_builder_root.schema())?;
+                    if lhs_type != rhs_type {
+                        return plan_err!(
+                            "The two columns for creating a COALESCE are different."
+                        );
+                    }
 
-                expr_builder_root
-                    .try_create_builder(lhs_expr)?
-                    .coalesce(vec![rhs_expr])?
-                    .build()?
-            } else {
-                lhs_expr
+                    expr_builder_root
+                        .try_create_builder(lhs_expr)?
+                        .coalesce(vec![rhs_expr])?
+                        .build()?
+                } else {
+                    lhs_expr
+                }
             }
-        }
-        (true, false) => lhs_expr,
-        (false, true) => rhs_expr,
-        (false, false) => {
-            unreachable!("At least one of lhs or rhs must contain variable")
-        }
-    };
-    Ok(expr.alias(variable))
+            (true, false) => lhs_expr,
+            (false, true) => rhs_expr,
+            (false, false) => {
+                unreachable!("At least one of lhs or rhs must contain variable")
+            }
+        },
+    )
 }
 
 /// Returns the DataFusion [JoinType] type corresponding to the given [SparqlJoinType].
