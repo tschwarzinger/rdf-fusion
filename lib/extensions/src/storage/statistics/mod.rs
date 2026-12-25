@@ -294,16 +294,41 @@ mod tests {
     }
 
     #[test]
+    fn collects_subjects_of_very_frequent_objects_in_unclustered_quads() {
+        let statistics = collect(example());
+        let types = &statistics.predicates()[&hash(1)];
+        let entry = types.frequent_objects().get(hash(8)).unwrap();
+        assert_close(entry.subjects.as_ref().unwrap().estimate(), 900.0);
+        let entry = types.frequent_objects().get(hash(7)).unwrap();
+        assert!(entry.subjects.is_none());
+    }
+
+    #[test]
     fn merging_parts_equals_collecting_everything() {
+        // The subjects of frequent objects are only complete if the quads are clustered.
+        let without_frequent_subjects = |mut statistics: QuadStatistics| {
+            for predicate in statistics.predicates.values_mut() {
+                let terms = predicate.frequent_objects.terms().iter().cloned();
+                let terms = terms.map(|term| FrequentTerm {
+                    subjects: None,
+                    ..term
+                });
+                let is_complete = predicate.frequent_objects.is_complete();
+                predicate.frequent_objects =
+                    FrequentTerms::new(terms.collect(), is_complete);
+            }
+            statistics
+        };
+
         let mut quads = example();
-        let expected = collect(quads.clone());
+        let expected = without_frequent_subjects(collect(quads.clone()));
         // Splits the quads of each subject
         quads.sort_by_key(|q| (q.3 % 3, q.1));
         let mut merged = QuadStatistics::default();
         for part in quads.chunks(700) {
             merged.merge(&collect(part.iter().copied()));
         }
-        assert_eq!(merged, expected);
+        assert_eq!(without_frequent_subjects(merged), expected);
     }
 
     #[test]

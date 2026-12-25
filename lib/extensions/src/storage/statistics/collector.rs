@@ -12,7 +12,7 @@ use std::hash::BuildHasherDefault;
 const MAX_TRACKED_PREDICATES: usize = 16 * 1024;
 
 /// The subjects of objects with fewer quads are not collected.
-const MIN_COUNT_WITH_SUBJECTS: u64 = 64;
+pub(super) const MIN_COUNT_WITH_SUBJECTS: u64 = 64;
 
 /// Objects with fewer quads are not listed as frequent, unless all objects are listed.
 const MIN_FREQUENT_COUNT: u64 = 8;
@@ -36,7 +36,8 @@ pub struct QuadStatisticsCollector {
 ///
 /// If the quads are clustered by predicate and object (e.g., `GPOS`), the run has all quads of the
 /// object (in the graph). This allows collecting the subjects of the most frequent objects without
-/// keeping track of all objects at once.
+/// keeping track of all objects at once. For other orders, the first subjects of each object are
+/// missing (see [`FrequentTermsCounter::add_with_subjects`]).
 #[derive(Debug, Default)]
 struct ObjectRun {
     predicate: TermHash,
@@ -98,8 +99,8 @@ impl QuadStatisticsCollector {
 
     /// Adds the quads in `batch`, whose columns are identified by their names.
     ///
-    /// The subjects of the most frequent objects are only collected if the quads of all batches are
-    /// clustered by predicate and object. Otherwise, use [`Self::update_unsorted`].
+    /// If the quads of all batches are not clustered by predicate and object, the subjects of an
+    /// object are only collected if it is very frequent (see [`Self::update_unsorted`]).
     pub fn update(&mut self, batch: &RecordBatch) -> DFResult<()> {
         self.update_hashed(&HashedQuads::try_new(batch)?);
         Ok(())
@@ -166,11 +167,9 @@ impl QuadStatisticsCollector {
                 // Runs at the start or the end may continue in another batch.
                 let is_complete = range.start > 0 && range.end < num_rows;
                 if is_complete && (run.len() as u64) < MIN_COUNT_WITH_SUBJECTS {
-                    self.predicate_mut(predicate_hash).frequent_objects.add(
-                        run[0],
-                        run.len() as u64,
-                        None,
-                    );
+                    self.predicate_mut(predicate_hash)
+                        .frequent_objects
+                        .add_with_subjects(run[0], &subjects[range]);
                 } else {
                     self.add_to_run(predicate_hash, run[0], &subjects[range]);
                 }

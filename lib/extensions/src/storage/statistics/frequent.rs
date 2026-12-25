@@ -1,3 +1,4 @@
+use super::collector::MIN_COUNT_WITH_SUBJECTS;
 use super::hash::TermHash;
 use super::sketch::DistinctSketch;
 use std::collections::HashMap;
@@ -140,6 +141,28 @@ impl FrequentTermsCounter {
             None => counter.without_subjects += count,
         }
         counter.count += count;
+        self.limit_counters();
+    }
+
+    /// Adds an occurrence of `term` for each of the `subjects`.
+    ///
+    /// Creating a sketch for each term is too expensive. Hence, the subjects are only collected once
+    /// the term is known to be frequent.
+    pub(super) fn add_with_subjects(&mut self, term: TermHash, subjects: &[TermHash]) {
+        let count = subjects.len() as u64;
+        let counter = self.counters.entry(term).or_default();
+        if counter.count < MIN_COUNT_WITH_SUBJECTS {
+            counter.without_subjects += count;
+        } else {
+            for subject in subjects {
+                counter.subjects.insert(*subject);
+            }
+        }
+        counter.count += count;
+        self.limit_counters();
+    }
+
+    fn limit_counters(&mut self) {
         if self.counters.len() > MAX_COUNTERS {
             let mut counts = self.counters.values().map(|c| c.count).collect::<Vec<_>>();
             let middle = counts.len() / 2;
