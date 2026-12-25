@@ -43,6 +43,100 @@ published crate depends on this crate. If you distribute a binary that uses this
 
 `cargo deny` does not report GEOS, as only its Rust bindings (MIT) are known to Cargo. This is a summary and not legal advice.
 
+## Functions
+
+All functions are in the namespace `http://www.opengis.net/def/function/geosparql/` (`geof:`).
+
+| Functions                                                                                        | Notes                                                      |
+| ------------------------------------------------------------------------------------------------ | ---------------------------------------------------------- |
+| `sfEquals`, `sfDisjoint`, `sfIntersects`, `sfTouches`, `sfCrosses`, `sfWithin`, `sfContains`, `sfOverlaps` | Simple Features                                  |
+| `ehEquals`, `ehDisjoint`, `ehMeet`, `ehOverlap`, `ehCovers`, `ehCoveredBy`, `ehInside`, `ehContains` | DE-9IM patterns of the standard                        |
+| `rcc8eq`, `rcc8dc`, `rcc8ec`, `rcc8po`, `rcc8tppi`, `rcc8tpp`, `rcc8ntpp`, `rcc8ntppi`           | DE-9IM patterns of the standard, only useful for polygons  |
+| `relate`                                                                                         | With a DE-9IM pattern as third argument                    |
+| `distance`, `buffer`                                                                             | With a unit as last argument                               |
+| `convexHull`, `envelope`, `boundary`                                                             |                                                            |
+| `intersection`, `union`, `difference`, `symDifference`                                           |                                                            |
+| `getSRID`                                                                                        | Returns an `xsd:anyURI`, also for unsupported CRSs         |
+
+### Semantics
+
+- **CRS**: The default is CRS84 (longitude, latitude). `http://www.opengis.net/def/crs/EPSG/0/4326` (latitude, longitude) is
+  also supported. There are no transformations between CRSs: functions on geometries with different CRSs lead to an expression
+  error. All other CRSs lead to an error of the whole query, so that missing results are not mistaken for an empty result.
+- **Expression errors**: Invalid literals, arguments of a wrong type, and unknown units lead to expression errors. The same
+  holds for topologically invalid geometries (e.g., a polygon that intersects itself) if the function requires a valid one, and
+  for geometry collections as arguments of relations (except `sfIntersects` and `sfDisjoint`).
+- **Edges** are straight lines in the coordinate space and not geodesics. Geometries that cross the antimeridian must be split.
+- **Units**: Metres and kilometres are measured along geodesics on the WGS 84 ellipsoid. Degrees and radians are planar
+  distances in the coordinate space. The supported IRIs are `uom:metre`, `uom:degree`, and `uom:radian` (of
+  `http://www.opengis.net/def/uom/OGC/1.0/`), and `unit:M`, `unit:KiloM`, `unit:DEG`, and `unit:RAD` (of
+  `http://qudt.org/vocab/unit/`).
+- **Buffers** in metres are computed in a local projection. The result is an expression error if it contains a pole, crosses the
+  antimeridian, or is larger than about 1000 km.
+- `sfEquals` compares the sets of points. The pattern in the standard (`TFFFTFFFT`) can never match two points, as they do not
+  have a boundary. `ehEquals` and `rcc8eq` use this pattern.
+- Geometries are stored as regular literals. Within a query, the value of a `geo:wktLiteral` is parsed, and functions that
+  return a geometry create a new lexical form.
+
+Not supported: GML and other serializations, topological properties (e.g., `geo:sfWithin`), inference, spatial indexes in the
+storage, and nearest-neighbor joins.
+
+## Spatial Joins
+
+A filter that relates geometries of two otherwise unconnected groups of patterns is evaluated with SedonaDB's spatial join:
+
+```sparql
+SELECT ?city ?region {
+    ?city a :City ; geo:hasGeometry/geo:asWKT ?a .
+    ?region a :Region ; geo:hasGeometry/geo:asWKT ?b .
+    FILTER(geof:sfWithin(?a, ?b))
+}
+```
+
+This applies to all relations except `sfDisjoint`, `ehDisjoint`, and `rcc8dc`, and to filters that compare `geof:distance` with
+an upper bound (e.g., `geof:distance(?a, ?b, uom:metre) < 1000`). Each literal is parsed once per side of the join. Otherwise,
+the filter is evaluated for each pair. This is the case if
+
+- both sides share a variable, as this usually leads to a small join,
+- the geometries are not in the same group of patterns (e.g., one of them is in an `OPTIONAL` or a `UNION`), or
+- spatial joins are disabled in the `SedonaOptions` (`spatial_join.enable`) of the session.
+
+`SedonaOptions` also contain settings for the index and the memory usage. Pass your own options with
+`RdfFusionContextBuilder::with_config_extension` before calling `with_geosparql`.
+
+The spatial join uses RDF Fusion's general mechanism for replacing parts of a basic graph pattern, see
+[BGP extractions](../../misc/design/bgp-extractions.md). SedonaDB does not export its logical `SpatialJoinPlanNode`. Therefore,
+we create a regular join and call SedonaDB's optimizer rule that creates this node.
+
+### Benchmark
+
+`cargo bench -p rdf-fusion-geosparql` assigns random points to polygons with 32 vertices (in-memory storage, one partition). The
+following estimates (Criterion) have been measured in a virtual machine with 4 cores and the profile `release-nonlto`. Combinations marked
+with - would take too long and are skipped.
+
+| Filter                          | Points x polygons | Spatial join | Nested loops |
+| ------------------------------- | ----------------- | -----------: | -----------: |
+| `sfWithin`                      | 1,000 x 100       |       2.8 ms |       215 ms |
+| `sfWithin`                      | 10,000 x 100      |        11 ms |     2,227 ms |
+| `sfWithin`                      | 50,000 x 1,000    |        73 ms |            - |
+| `distance(..., uom:metre) < 1000` | 1,000 x 100     |        12 ms |     1,786 ms |
+| `distance(..., uom:metre) < 1000` | 10,000 x 100    |        71 ms |            - |
+| `distance(..., uom:metre) < 1000` | 50,000 x 1,000  |       464 ms |            - |
+
+## Verification
+
+- [`examples/points_in_polygons.rs`](examples/points_in_polygons.rs) is a small runnable example.
+- `tests/spatial_join.rs` compares spatial joins with nested loops on random geometries.
+- `tests/spargeo.rs` compares the functions with [spargeo](https://crates.io/crates/spargeo), Oxigraph's implementation.
+- [`examples/compliance_benchmark.rs`](examples/compliance_benchmark.rs) runs the
+  [GeoSPARQL Compliance Benchmark](https://github.com/OpenLinkSoftware/GeoSPARQLBenchmark). It is licensed under the GPL and
+  must be downloaded separately. The score is 57.64 % (75 of 206 queries, and 73 of the 107 queries that do not mention GML).
+  The other 34 queries without GML
+  - need topological properties, query rewriting, or inference (30 queries, r25 to r30),
+  - compare literals with different CRSs (r12), or
+  - expect results that do not follow the standard (r19-1-1: imprecise distances, r19-2-1: a buffer of 10 *metres* with a radius
+    of 10 degrees, r19-8-1: malformed WKT).
+
 ## Switching to SedonaDB 0.6.0
 
 The crate uses an unreleased commit of SedonaDB 0.6.0, as version 0.5.0 requires an older version of DataFusion. crates.io
