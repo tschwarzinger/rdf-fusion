@@ -33,6 +33,7 @@ use rdf_fusion_encoding::plain_term::{
     PLAIN_TERM_ENCODING, PlainTermArray, PlainTermArrayElementBuilder, PlainTermScalar,
 };
 use rdf_fusion_encoding::typed_family::{TypedFamilyArray, TypedFamilyEncodingRef};
+use rdf_fusion_storage_parquet::catch_decoder_panics;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 use tracing::{info, warn};
@@ -356,7 +357,7 @@ impl DeltaObjectIdDictionary {
                     )
                     .await?;
 
-                let mut stream = df.execute_stream().await?;
+                let mut stream = catch_decoder_panics(df.execute_stream().await?);
                 while let Some(batch) = stream.next().await {
                     let batch = batch?;
                     txn.add_global_batch(&batch).await?;

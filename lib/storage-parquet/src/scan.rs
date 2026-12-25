@@ -1,3 +1,4 @@
+use crate::reader::catch_decoder_panics;
 use crate::switch::{QuadTableSwitch, SwitchDecision};
 use datafusion::arrow::datatypes::SchemaRef;
 use datafusion::common::tree_node::TreeNodeRecursion;
@@ -448,7 +449,9 @@ impl ExecutionPlan for ParquetQuadScanExec {
             .quad_table_switching;
         let Some(switch) = self.quad_table_switch.clone().filter(|_| switching_enabled)
         else {
-            return self.inner.execute(partition, context);
+            return Ok(catch_decoder_panics(
+                self.inner.execute(partition, context)?,
+            ));
         };
 
         // The dynamic filters are only populated once the build side of the join is complete.
@@ -473,9 +476,8 @@ impl ExecutionPlan for ParquetQuadScanExec {
             }
         })
         .try_flatten();
-        Ok(Box::pin(RecordBatchStreamAdapter::new(
-            self.schema(),
-            stream,
+        Ok(catch_decoder_panics(Box::pin(
+            RecordBatchStreamAdapter::new(self.schema(), stream),
         )))
     }
 

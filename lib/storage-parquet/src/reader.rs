@@ -4,21 +4,24 @@ use datafusion::datasource::physical_plan::parquet::metadata::DFParquetMetadata;
 use datafusion::datasource::physical_plan::parquet::{
     CachedParquetFileReaderFactory, ParquetFileReaderFactory,
 };
-use datafusion::error::Result as DFResult;
+use datafusion::error::{DataFusionError, Result as DFResult};
 use datafusion::execution::cache::cache_manager::FileMetadataCache;
-use datafusion::execution::{SessionState, TaskContext};
+use datafusion::execution::{SendableRecordBatchStream, SessionState, TaskContext};
 use datafusion::parquet::arrow::arrow_reader::ArrowReaderOptions;
 use datafusion::parquet::arrow::async_reader::AsyncFileReader;
+use datafusion::parquet::arrow::parquet_to_arrow_schema;
 use datafusion::parquet::errors::ParquetError;
 use datafusion::parquet::file::metadata::{PageIndexPolicy, ParquetMetaData};
 use datafusion::physical_expr_common::metrics::ExecutionPlanMetricsSet;
+use datafusion::physical_plan::stream::RecordBatchStreamAdapter;
 use futures::future::BoxFuture;
-use futures::{StreamExt, TryStreamExt};
+use futures::{FutureExt, StreamExt, TryStreamExt};
 use object_store::{ObjectMeta, ObjectStore};
 use rdf_fusion_storage::block_cache::BlockCache;
 use std::collections::HashMap;
 use std::fmt::Debug;
 use std::ops::Range;
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
 /// Fetches [`ParquetMetaData`] through the [`FileMetadataCache`] of a session.
@@ -81,17 +84,24 @@ impl ParquetMetadataFetcher {
         object_meta: &ObjectMeta,
         page_index_policy: PageIndexPolicy,
     ) -> DFResult<Arc<ParquetMetaData>> {
-        DFParquetMetadata::new(self.store.as_ref(), object_meta)
-            .with_file_metadata_cache(Some(Arc::clone(&self.metadata_cache)))
-            .with_metadata_size_hint(self.metadata_size_hint)
-            .with_page_index_policy(Some(page_index_policy))
-            .fetch_metadata()
-            .await
+        // The parquet crate panics for some invalid files (e.g., if the file was truncated).
+        AssertUnwindSafe(
+            DFParquetMetadata::new(self.store.as_ref(), object_meta)
+                .with_file_metadata_cache(Some(Arc::clone(&self.metadata_cache)))
+                .with_metadata_size_hint(self.metadata_size_hint)
+                .with_page_index_policy(Some(page_index_policy))
+                .fetch_metadata(),
+        )
+        .catch_unwind()
+        .await
+        .unwrap_or_else(|_| Err(corrupt_file_error(object_meta)))
     }
 
     /// Obtains the footers (i.e., without the page index) of the given files, processing up to
     /// `max_concurrent_files` files concurrently. The footers are returned in the order of
     /// `object_metas`.
+    ///
+    /// Returns an error if the footer of a file is not valid.
     pub async fn fetch_footers(
         &self,
         object_metas: &[ObjectMeta],
@@ -99,12 +109,62 @@ impl ParquetMetadataFetcher {
     ) -> DFResult<Vec<Arc<ParquetMetaData>>> {
         futures::stream::iter(object_metas.iter().cloned())
             .map(|object_meta| async move {
-                self.fetch(&object_meta, PageIndexPolicy::Skip).await
+                let footer = self.fetch(&object_meta, PageIndexPolicy::Skip).await?;
+                validate_footer(&object_meta, &footer)?;
+                Ok(footer)
             })
             .buffered(max_concurrent_files)
             .try_collect()
             .await
     }
+}
+
+/// Validates the schemas and the column ranges in the `footer`.
+///
+/// Later steps assume that they are valid. The arrow and parquet crates panic for some invalid
+/// values.
+fn validate_footer(object_meta: &ObjectMeta, footer: &ParquetMetaData) -> DFResult<()> {
+    std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let file_metadata = footer.file_metadata();
+        parquet_to_arrow_schema(
+            file_metadata.schema_descr(),
+            file_metadata.key_value_metadata(),
+        )?;
+        for column in footer.row_groups().iter().flat_map(|group| group.columns()) {
+            let (start, length) = column.byte_range();
+            if start.saturating_add(length) > object_meta.size {
+                return Err(corrupt_file_error(object_meta));
+            }
+        }
+        Ok(())
+    }))
+    .unwrap_or_else(|_| Err(corrupt_file_error(object_meta)))
+}
+
+/// Converts the panics of `stream` into errors.
+///
+/// The arrow and parquet crates panic while decoding some corrupt files. All streams that read
+/// Parquet files should be wrapped with this function.
+pub fn catch_decoder_panics(
+    stream: SendableRecordBatchStream,
+) -> SendableRecordBatchStream {
+    let schema = stream.schema();
+    let stream = AssertUnwindSafe(stream).catch_unwind().map(|batch| {
+        batch.unwrap_or_else(|_| {
+            Err(DataFusionError::Execution(
+                "Reading the Parquet files panicked. The files may be corrupt."
+                    .to_owned(),
+            ))
+        })
+    });
+    Box::pin(RecordBatchStreamAdapter::new(schema, stream))
+}
+
+fn corrupt_file_error(object_meta: &ObjectMeta) -> DataFusionError {
+    DataFusionError::Execution(format!(
+        "The Parquet file '{}' is corrupt",
+        object_meta.location
+    ))
 }
 
 /// An [`AsyncFileReader`] that serves the metadata from the inner reader (which uses DataFusion's
@@ -336,6 +396,12 @@ impl ParquetFileReaderFactory for BlockCachedReaderFactory {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use datafusion::arrow::array::{ArrayRef, RecordBatch, StringArray};
+    use datafusion::arrow::datatypes::Schema;
+    use datafusion::parquet::arrow::ArrowWriter;
+    use datafusion::prelude::SessionContext;
+    use object_store::ObjectStoreExt;
+    use object_store::memory::InMemory;
 
     /// Serves byte ranges from an in-memory buffer.
     struct InMemoryReader(Bytes);
@@ -354,6 +420,52 @@ mod tests {
             _options: Option<&'a ArrowReaderOptions>,
         ) -> BoxFuture<'a, Result<Arc<ParquetMetaData>, ParquetError>> {
             unimplemented!()
+        }
+    }
+
+    #[tokio::test]
+    async fn decoder_panics_are_converted_into_errors() {
+        let stream = futures::stream::once(async { panic!("corrupt page") });
+        let stream = catch_decoder_panics(Box::pin(RecordBatchStreamAdapter::new(
+            Arc::new(Schema::empty()),
+            stream,
+        )));
+        let results = stream.collect::<Vec<_>>().await;
+        assert_eq!(results.len(), 1);
+        assert!(results[0].is_err());
+    }
+
+    /// Every truncated or modified file must lead to an error or to a valid footer.
+    #[tokio::test]
+    async fn corrupt_footers_do_not_panic() {
+        let batch = RecordBatch::try_from_iter([(
+            "graph",
+            Arc::new(StringArray::from(vec!["a", "b"])) as ArrayRef,
+        )])
+        .unwrap();
+        let mut file = Vec::new();
+        let mut writer = ArrowWriter::try_new(&mut file, batch.schema(), None).unwrap();
+        writer.write(&batch).unwrap();
+        writer.close().unwrap();
+
+        let truncated = (0..file.len()).map(|length| file[..length].to_vec());
+        let modified = (0..file.len()).map(|index| {
+            let mut file = file.clone();
+            file[index] ^= 1 << (index % 8);
+            file
+        });
+
+        let ctx = SessionContext::new();
+        let state = ctx.state();
+        for (index, bytes) in truncated.chain(modified).enumerate() {
+            let is_truncated = bytes.len() < file.len();
+            let store = Arc::new(InMemory::new());
+            let path = object_store::path::Path::from(format!("{index}.parquet"));
+            store.put(&path, bytes.into()).await.unwrap();
+            let object_meta = store.head(&path).await.unwrap();
+            let fetcher = ParquetMetadataFetcher::new(&state, store);
+            let result = fetcher.fetch_footers(&[object_meta], 1).await;
+            assert!(!is_truncated || result.is_err());
         }
     }
 

@@ -25,6 +25,7 @@ use datafusion::physical_expr::{LexOrdering, LexRequirement, PhysicalSortExpr};
 use datafusion::physical_plan::sorts::sort::SortExec;
 use rdf_fusion_common::QuadComponent;
 use rdf_fusion_physical::distinct::SortedDistinctExec;
+use rdf_fusion_storage_parquet::catch_decoder_panics;
 
 use datafusion::physical_plan::filter::FilterExec;
 use datafusion::physical_plan::projection::ProjectionExec;
@@ -259,6 +260,7 @@ impl DeltaQuadsStorageLogChangeset for LazyInsertionOnlyChangeset {
             operations,
         )?;
         let stream = execute_stream(Arc::new(with_operation_type), state.task_ctx())?;
+        let stream = catch_decoder_panics(stream);
         let stream = OperationsChangesetStream::try_new(stream)?;
         EagerChangeset::partition_operations(state, self.version_range, stream).await
     }

@@ -47,6 +47,7 @@ use deltalake::{DataType as DeltaDataType, DeltaTable, StructField, TablePropert
 use object_store::ObjectStore;
 use rdf_fusion_common::quads::{COL_GRAPH, COL_OBJECT, COL_PREDICATE, COL_SUBJECT};
 use rdf_fusion_encoding::QuadStorageEncoding;
+use rdf_fusion_storage_parquet::catch_decoder_panics;
 use std::fmt::{Debug, Display, Formatter};
 use std::sync::Arc;
 use tokio::sync::RwLock;
@@ -353,7 +354,8 @@ impl DeltaQuadsStorageLog {
         .await?;
         let current_plan = create_changeset_plan(state, cdf_scan)?;
 
-        let stream = execute_stream(current_plan, state.task_ctx())?;
+        let stream =
+            catch_decoder_panics(execute_stream(current_plan, state.task_ctx())?);
         let stream = OperationsChangesetStream::try_new(stream)?;
         let changeset = Arc::new(
             EagerChangeset::partition_operations(state, version_range, stream).await?,

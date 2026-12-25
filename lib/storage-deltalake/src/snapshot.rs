@@ -22,6 +22,7 @@ use rdf_fusion_extensions::RdfFusionContextView;
 use rdf_fusion_extensions::storage::QuadStorageSnapshot;
 use rdf_fusion_logical::quad_pattern::QuadPattern;
 use rdf_fusion_storage::block_cache::BlockCache;
+use rdf_fusion_storage_parquet::catch_decoder_panics;
 use rdf_fusion_storage_parquet::pruning::EdgePageCache;
 use std::sync::Arc;
 
@@ -228,7 +229,8 @@ impl QuadStorageSnapshot for DeltaQuadsStorageSnapshot {
                 plan.properties().output_partitioning().partition_count();
 
             for partition in 0..partition_count {
-                let mut stream = plan.execute(partition, Arc::clone(&task_ctx))?;
+                let mut stream =
+                    catch_decoder_panics(plan.execute(partition, Arc::clone(&task_ctx))?);
 
                 while let Some(batch_result) = stream.next().await {
                     let batch = batch_result?;

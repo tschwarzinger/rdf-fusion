@@ -975,6 +975,8 @@ fn bloom_filter_reads(
         .into_iter()
         .flatten()
         .map_while(|sorting_column| usize::try_from(sorting_column.column_idx).ok())
+        // The index can be invalid in corrupt files.
+        .take_while(|column_idx| *column_idx < parquet_schema.num_columns())
         .collect::<Vec<_>>();
 
     let mut sort_positions = Vec::new();

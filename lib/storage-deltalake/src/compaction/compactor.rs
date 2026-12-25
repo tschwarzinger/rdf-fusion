@@ -25,6 +25,7 @@ use deltalake::kernel::transaction::CommitBuilder;
 use deltalake::kernel::{Action, Add, Remove};
 use deltalake::protocol::DeltaOperation;
 use futures::StreamExt;
+use rdf_fusion_storage_parquet::catch_decoder_panics;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -218,7 +219,8 @@ impl SortedTableCompactor {
             );
         }
 
-        let mut stream = merge_plan.execute(0, self.state.task_ctx())?;
+        let mut stream =
+            catch_decoder_panics(merge_plan.execute(0, self.state.task_ctx())?);
         while let Some(batch_result) = stream.next().await {
             let batch = batch_result?;
             if batch.num_rows() == 0 {
