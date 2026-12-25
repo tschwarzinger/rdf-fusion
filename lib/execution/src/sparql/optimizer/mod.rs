@@ -146,7 +146,8 @@ fn create_default_datafusion_optimizers() -> Vec<OptimizerRuleRef> {
 ///   the sanity check.
 /// - [`OptimizationLevel::Default`] runs the subset of DataFusion's rules that can apply to the
 ///   plans created for SPARQL queries.
-/// - [`OptimizationLevel::Full`] runs all of DataFusion's rules ([`PhysicalOptimizer::new`]).
+/// - [`OptimizationLevel::Full`] runs all of DataFusion's rules ([`PhysicalOptimizer::new`]), except
+///   for two rules that are replaced to avoid bugs.
 pub fn create_pyhsical_optimizer_rules(
     optimization_level: OptimizationLevel,
 ) -> Vec<PhysicalOptimizerRuleRef> {
@@ -155,6 +156,11 @@ pub fn create_pyhsical_optimizer_rules(
         OptimizationLevel::Default => create_default_physical_optimizers(),
         OptimizationLevel::Full => {
             let mut rules = PhysicalOptimizer::new().rules;
+            // DataFusion's rule returns wrong results for distinct aggregates.
+            let name = SkippableAggregateStatistics::new().name().to_owned();
+            if let Some(rule) = rules.iter_mut().find(|rule| rule.name() == name) {
+                *rule = Arc::new(SkippableAggregateStatistics::new());
+            }
             // The first rule with this name adds the requirements and the last one removes them.
             let name = OutputRequirements::new_remove_mode().name().to_owned();
             if let Some(rule) = rules.iter_mut().rfind(|rule| rule.name() == name) {

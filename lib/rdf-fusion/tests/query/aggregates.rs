@@ -279,3 +279,20 @@ async fn min_and_max_without_dynamic_filters() {
         );
     }
 }
+
+/// DataFusion assumes that a constant always has one distinct value.
+#[tokio::test]
+async fn count_distinct_of_constant_without_solutions() {
+    for level in [
+        OptimizationLevel::None,
+        OptimizationLevel::Default,
+        OptimizationLevel::Full,
+    ] {
+        let mut options = RdfFusionOptions::default();
+        options.execution.optimization_level = level;
+        let config = SessionConfig::new().with_option_extension(options);
+        let ctx = StoreTestContext::new_in_memory_with_config(config);
+        let count = "SELECT (COUNT(DISTINCT ?x) AS ?count) { ?s ?p ?o BIND(1 AS ?x) }";
+        assert_eq!(query(&ctx, count).await, ["count=0"]);
+    }
+}
