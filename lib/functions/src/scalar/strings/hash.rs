@@ -180,11 +180,12 @@ impl ScalarUDFImpl for HashSparqlUdf {
                     DowncastTypedFamilyArray::String(array) => {
                         let values = array.value_array();
 
-                        // Create hash mappings. We skip `apply_unary` from StringFamilyArray
-                        // here because SPARQL hashes MUST strip language tags.
+                        let languages = array.language_array();
+
+                        // The hash functions do not support literals with a language tag.
                         let hashed_values: StringArray = (0..values.len())
                             .map(|i| {
-                                if values.is_null(i) {
+                                if values.is_null(i) || languages.is_valid(i) {
                                     return None;
                                 }
                                 let val = values.value(i);
@@ -277,7 +278,7 @@ mod tests {
         | {rdf-fusion.numeric={int=40}}                                                                | {rdf-fusion.null=}                                                         |
         | {rdf-fusion.strings={value: b1, language: }}                                                 | {rdf-fusion.strings={value: edbab45572c72a5d9440b40bcc0500c0, language: }} |
         | {rdf-fusion.strings={value: just a string, language: }}                                      | {rdf-fusion.strings={value: d6cc43dc2c5114286a76e24191db2840, language: }} |
-        | {rdf-fusion.strings={value: hello, language: en}}                                            | {rdf-fusion.strings={value: 5d41402abc4b2a76b9719d911017c592, language: }} |
+        | {rdf-fusion.strings={value: hello, language: en}}                                            | {rdf-fusion.null=}                                                         |
         | {rdf-fusion.strings={value: 123, language: }}                                                | {rdf-fusion.strings={value: 202cb962ac59075b964b07152d234b70, language: }} |
         | {rdf-fusion.date-time={date_time_type: 0, value: 63808171200.000000000000000000, offset: 0}} | {rdf-fusion.null=}                                                         |
         +----------------------------------------------------------------------------------------------+----------------------------------------------------------------------------+
@@ -309,7 +310,7 @@ mod tests {
         | {rdf-fusion.numeric={int=40}}                                                                | {rdf-fusion.null=}                                                                 |
         | {rdf-fusion.strings={value: b1, language: }}                                                 | {rdf-fusion.strings={value: 7e83ca2a65d6f90a809c8570c6c905a941b87732, language: }} |
         | {rdf-fusion.strings={value: just a string, language: }}                                      | {rdf-fusion.strings={value: 405b5aec5bb7adcf991efe97eaf4c80ef983fe81, language: }} |
-        | {rdf-fusion.strings={value: hello, language: en}}                                            | {rdf-fusion.strings={value: aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d, language: }} |
+        | {rdf-fusion.strings={value: hello, language: en}}                                            | {rdf-fusion.null=}                                                                 |
         | {rdf-fusion.strings={value: 123, language: }}                                                | {rdf-fusion.strings={value: 40bd001563085fc35165329ea1ff5c5ecbdbbeef, language: }} |
         | {rdf-fusion.date-time={date_time_type: 0, value: 63808171200.000000000000000000, offset: 0}} | {rdf-fusion.null=}                                                                 |
         +----------------------------------------------------------------------------------------------+------------------------------------------------------------------------------------+
@@ -341,7 +342,7 @@ mod tests {
         | {rdf-fusion.numeric={int=40}}                                                                | {rdf-fusion.null=}                                                                                         |
         | {rdf-fusion.strings={value: b1, language: }}                                                 | {rdf-fusion.strings={value: 7dc96f776c8423e57a2785489a3f9c43fb6e756876d6ad9a9cac4aa4e72ec193, language: }} |
         | {rdf-fusion.strings={value: just a string, language: }}                                      | {rdf-fusion.strings={value: f9c8bc58fb70985e624a22f3ef9faab71dc1179bcfe015e51e75fb2df59e88f4, language: }} |
-        | {rdf-fusion.strings={value: hello, language: en}}                                            | {rdf-fusion.strings={value: 2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824, language: }} |
+        | {rdf-fusion.strings={value: hello, language: en}}                                            | {rdf-fusion.null=}                                                                                         |
         | {rdf-fusion.strings={value: 123, language: }}                                                | {rdf-fusion.strings={value: a665a45920422f9d417e4867efdc4fb8a04a1f3fff1fa07e998e86f7f7a27ae3, language: }} |
         | {rdf-fusion.date-time={date_time_type: 0, value: 63808171200.000000000000000000, offset: 0}} | {rdf-fusion.null=}                                                                                         |
         +----------------------------------------------------------------------------------------------+------------------------------------------------------------------------------------------------------------+
@@ -373,7 +374,7 @@ mod tests {
         | {rdf-fusion.numeric={int=40}}                                                                | {rdf-fusion.null=}                                                                                                                         |
         | {rdf-fusion.strings={value: b1, language: }}                                                 | {rdf-fusion.strings={value: c038a778b09d0f15057dadb3bd9ad6d76402751fbd96ee0945485d530f385cd2c3c49e6bda494a0a4e51c43284f25af9, language: }} |
         | {rdf-fusion.strings={value: just a string, language: }}                                      | {rdf-fusion.strings={value: 0f78e0463b4a34f7bb0c8bdb978a49357a192904194f98d9606d68596688201409349c8dcec211813c6ccf24505cd818, language: }} |
-        | {rdf-fusion.strings={value: hello, language: en}}                                            | {rdf-fusion.strings={value: 59e1748777448c69de6b800d7a33bbfb9ff1b463e44354c3553bcdb9c666fa90125a3c79f90397bdf5f6a13de828684f, language: }} |
+        | {rdf-fusion.strings={value: hello, language: en}}                                            | {rdf-fusion.null=}                                                                                                                         |
         | {rdf-fusion.strings={value: 123, language: }}                                                | {rdf-fusion.strings={value: 9a0a82f0c0cf31470d7affede3406cc9aa8410671520b727044eda15b4c25532a9b5cd8aaf9cec4919d76255b6bfb00f, language: }} |
         | {rdf-fusion.date-time={date_time_type: 0, value: 63808171200.000000000000000000, offset: 0}} | {rdf-fusion.null=}                                                                                                                         |
         +----------------------------------------------------------------------------------------------+--------------------------------------------------------------------------------------------------------------------------------------------+
@@ -405,7 +406,7 @@ mod tests {
         | {rdf-fusion.numeric={int=40}}                                                                | {rdf-fusion.null=}                                                                                                                                                         |
         | {rdf-fusion.strings={value: b1, language: }}                                                 | {rdf-fusion.strings={value: 3d7e851b031e23173b21f97b5d149d46b293d6d90182ed5eb615472c03103398cc40e1ae5f07f623e0c61fd0fa591178cff1c90579587a9de7c7876fccabee66, language: }} |
         | {rdf-fusion.strings={value: just a string, language: }}                                      | {rdf-fusion.strings={value: 46a1eba678ba56928a351f6845f0c69e3989998a61fc3b0a0b5639d90c56a184a73063a87a670a58fb70df07dcdaf61b213751f1f897f6d46d44fe7cc795b55a, language: }} |
-        | {rdf-fusion.strings={value: hello, language: en}}                                            | {rdf-fusion.strings={value: 9b71d224bd62f3785d96d46ad3ea3d73319bfbc2890caadae2dff72519673ca72323c3d99ba5c11d7c7acc6e14b8c5da0c4663475c2e5c3adef46f73bcdec043, language: }} |
+        | {rdf-fusion.strings={value: hello, language: en}}                                            | {rdf-fusion.null=}                                                                                                                                                         |
         | {rdf-fusion.strings={value: 123, language: }}                                                | {rdf-fusion.strings={value: 3c9909afec25354d551dae21590bb26e38d53f2173b8d3dc3eee4c047e7ab1c1eb8b85103e3be7ba613b31bb5c9c36214dc9f14a42fd7a2fdb84856bca5c44c2, language: }} |
         | {rdf-fusion.date-time={date_time_type: 0, value: 63808171200.000000000000000000, offset: 0}} | {rdf-fusion.null=}                                                                                                                                                         |
         +----------------------------------------------------------------------------------------------+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------+

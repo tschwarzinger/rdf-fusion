@@ -36,6 +36,7 @@
         :in_unbound
         :equal_different_kinds
         :str_blank_node
+        :hash_language_tag
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -226,3 +227,10 @@
          [ qt:query  <str_blank_node.rq> ;
            qt:data   <str_blank_node.ttl> ] ;
     mf:result  <str_blank_node.srx> .
+
+:hash_language_tag rdf:type mf:QueryEvaluationTest ;
+    mf:name "The hash functions do not support literals with a language tag" ;
+    mf:action
+         [ qt:query  <hash_language_tag.rq> ;
+           qt:data   <hash_language_tag.ttl> ] ;
+    mf:result  <hash_language_tag.srx> .

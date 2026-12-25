@@ -1,0 +1,3 @@
+PREFIX : <http://example.org/>
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+SELECT (MD5("a") AS ?a) (MD5("a"@en) AS ?b) (SHA1("a"@en) AS ?c) { }

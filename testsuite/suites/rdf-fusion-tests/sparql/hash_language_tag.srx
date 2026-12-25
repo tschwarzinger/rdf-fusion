@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<sparql xmlns="http://www.w3.org/2005/sparql-results#">
+  <head>
+    <variable name="a"/>
+    <variable name="b"/>
+    <variable name="c"/>
+  </head>
+  <results>
+    <result>
+      <binding name="a">
+        <literal>0cc175b9c0f1b6a831c399e269772661</literal>
+      </binding>
+    </result>
+  </results>
+</sparql>
