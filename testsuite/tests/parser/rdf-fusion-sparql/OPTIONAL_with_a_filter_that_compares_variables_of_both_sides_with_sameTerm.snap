@@ -1,0 +1,8 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+SparqlJoin: Left o = x
+  QuadPattern: triple_pattern=[?y <http://example.org/p> ?o]
+  QuadPattern: triple_pattern=[?x <http://example.org/q> ?o]
