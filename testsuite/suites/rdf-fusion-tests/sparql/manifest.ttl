@@ -48,6 +48,8 @@
         :path_double_inverse
         :substr_arguments
         :strlang_invalid
+        :join_computed_values
+        :optional_exists_mixed_encodings
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -322,3 +324,17 @@
          [ qt:query  <strlang_invalid.rq> ;
            qt:data   <strlang_invalid.ttl> ] ;
     mf:result  <strlang_invalid.srx> .
+
+:join_computed_values rdf:type mf:QueryEvaluationTest ;
+    mf:name "Join on computed values" ;
+    mf:action
+         [ qt:query  <join_computed_values.rq> ;
+           qt:data   <join_computed_values.ttl> ] ;
+    mf:result  <join_computed_values.srx> .
+
+:optional_exists_mixed_encodings rdf:type mf:QueryEvaluationTest ;
+    mf:name "EXISTS in the filter of an OPTIONAL with different encodings" ;
+    mf:action
+         [ qt:query  <optional_exists_mixed_encodings.rq> ;
+           qt:data   <optional_exists_mixed_encodings.ttl> ] ;
+    mf:result  <optional_exists_mixed_encodings.srx> .

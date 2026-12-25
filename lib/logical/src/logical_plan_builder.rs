@@ -235,14 +235,7 @@ impl RdfFusionLogicalPlanBuilder {
             rhs = rhs_decoded.build()?;
         }
 
-        let filter_schema = Arc::clone(lhs.schema());
         let (lhs, rhs) = lhs.align_encodings_of_common_columns(rhs)?;
-        let filter = filter
-            .map(|filter| {
-                let builder = context.expr_builder_context_with_schema(lhs.schema());
-                restore_encodings(builder, &filter_schema, filter)
-            })
-            .transpose()?;
         let join_node = SparqlJoinNode::try_new(
             context.encodings().clone(),
             lhs.build()?,
@@ -754,7 +747,10 @@ impl RdfFusionLogicalPlanBuilder {
 
     /// Aligns all the encodings of the overlapping column (i.e., join columns) of the current
     /// graph pattern and `rhs`.
-    fn align_encodings_of_common_columns(
+    ///
+    /// All methods that join two patterns call this method. If a join has a filter, it must be
+    /// called before creating the filter, as it can change the encodings of the variables.
+    pub fn align_encodings_of_common_columns(
         mut self,
         mut rhs: LogicalPlan,
     ) -> DFResult<(Self, LogicalPlan)> {
@@ -970,7 +966,8 @@ impl RdfFusionLogicalPlanBuilder {
 }
 
 /// Creates new [Expr] that ensures that the encodings of the `join_column` align. If a join column
-/// does not align, both columns in the left and right side are converted into the
+/// does not align or has an encoding that does not support joins, both columns in the left and right
+/// side are converted into the
 /// [`PlainTermEncoding`](rdf_fusion_encoding::plain_term::PlainTermEncoding).
 pub(crate) fn build_projections_for_encoding_alignment(
     expr_builder_root: RdfFusionExprBuilderContext<'_>,
@@ -984,7 +981,7 @@ pub(crate) fn build_projections_for_encoding_alignment(
             if let Some(encodings) = join_columns.get(f.name()) {
                 let expr = col(Column::new_unqualified(f.name()));
 
-                if encodings.len() > 1 {
+                if encodings.len() > 1 || encodings.contains(&EncodingName::TypedFamily) {
                     let expr = expr_builder_root.try_create_builder(expr)?;
                     Ok(expr
                         .with_encoding(EncodingName::PlainTerm)?
@@ -1068,40 +1065,6 @@ fn expect_expressions<const N: usize>(exprs: Vec<Expr>) -> DFResult<[Expr; N]> {
     exprs
         .try_into()
         .map_err(|_| internal_datafusion_err!("Unexpected number of expressions."))
-}
-
-/// Converts the columns in `expr` to their encodings in `original_schema`.
-///
-/// This is necessary if the encodings of the columns have changed since `expr` was created.
-fn restore_encodings(
-    builder: RdfFusionExprBuilderContext<'_>,
-    original_schema: &DFSchema,
-    expr: Expr,
-) -> DFResult<Expr> {
-    let encodings = builder.encodings();
-    let result = expr.transform(|expr| {
-        let Expr::Column(column) = &expr else {
-            return Ok(Transformed::no(expr));
-        };
-        let (Ok(original), Ok(current)) = (
-            original_schema.field_from_column(column),
-            builder.schema().field_from_column(column),
-        ) else {
-            return Ok(Transformed::no(expr));
-        };
-        if original.data_type() == current.data_type() {
-            return Ok(Transformed::no(expr));
-        }
-        let Some(encoding) = encodings.try_get_encoding_name(original.data_type()) else {
-            return Ok(Transformed::no(expr));
-        };
-        let converted = builder
-            .try_create_builder(expr)?
-            .with_encoding(encoding)?
-            .build()?;
-        Ok(Transformed::new(converted, true, TreeNodeRecursion::Jump))
-    })?;
-    Ok(result.data)
 }
 
 /// Returns whether `expr` contains a scalar subquery.

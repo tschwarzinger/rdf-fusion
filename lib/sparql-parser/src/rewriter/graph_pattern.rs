@@ -1813,6 +1813,8 @@ impl<'r> BgpBuilder<'r> {
             .plan
             .take()
             .unwrap_or_else(|| self.rewriter.builder_context.create_empty_solution());
+        let (p, right_plan) = p.align_encodings_of_common_columns(right_plan.build()?)?;
+        let right_plan = self.rewriter.builder_context.create(Arc::new(right_plan));
         let join_condition =
             self.rewriter
                 .build_optional_filter(&p, &right_plan, filters)?;
