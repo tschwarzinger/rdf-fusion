@@ -83,6 +83,7 @@
         :order_by_aggregate
         :min_max_with_nan
         :exists_with_optional_without_match
+        :components_of_date_and_time
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -609,3 +610,10 @@
          [ qt:query  <exists_with_optional_without_match.rq> ;
            qt:data   <exists_with_optional_without_match.ttl> ] ;
     mf:result  <exists_with_optional_without_match.srx> .
+
+:components_of_date_and_time rdf:type mf:QueryEvaluationTest ;
+    mf:name "Components that xsd:date and xsd:time do not have" ;
+    mf:action
+         [ qt:query  <components_of_date_and_time.rq> ;
+           qt:data   <components_of_date_and_time.ttl> ] ;
+    mf:result  <components_of_date_and_time.srx> .

@@ -236,67 +236,52 @@ impl DateTimeFamilyArray {
         self.struct_array().column(2).as_primitive()
     }
 
-    /// Returns the year for each value in the array.
+    /// Returns the year for each value in the array. It is null for `xsd:time`.
     pub fn year(&self) -> Int64Array {
-        let mut builder = Int64Builder::with_capacity(self.struct_array().len());
-        for i in 0..self.struct_array().len() {
-            let ts = self.get_timestamp(i);
-            builder.append_value(DateTime::new(ts).year());
-        }
-        builder.finish()
+        self.components(DateTimeFamily::TIME_TYPE_ID, |ts| DateTime::new(ts).year())
+            .collect()
     }
 
-    /// Returns the month for each value in the array.
+    /// Returns the month for each value in the array. It is null for `xsd:time`.
     pub fn month(&self) -> Int64Array {
-        let mut builder = Int64Builder::with_capacity(self.struct_array().len());
-        for i in 0..self.struct_array().len() {
-            let ts = self.get_timestamp(i);
-            builder.append_value(DateTime::new(ts).month().into());
-        }
-        builder.finish()
+        self.components(DateTimeFamily::TIME_TYPE_ID, |ts| {
+            DateTime::new(ts).month().into()
+        })
+        .collect()
     }
 
-    /// Returns the day for each value in the array.
+    /// Returns the day for each value in the array. It is null for `xsd:time`.
     pub fn day(&self) -> Int64Array {
-        let mut builder = Int64Builder::with_capacity(self.struct_array().len());
-        for i in 0..self.struct_array().len() {
-            let ts = self.get_timestamp(i);
-            builder.append_value(DateTime::new(ts).day().into());
-        }
-        builder.finish()
+        self.components(DateTimeFamily::TIME_TYPE_ID, |ts| {
+            DateTime::new(ts).day().into()
+        })
+        .collect()
     }
 
-    /// Returns the hour for each value in the array.
+    /// Returns the hour for each value in the array. It is null for `xsd:date`.
     pub fn hour(&self) -> Int64Array {
-        let mut builder = Int64Builder::with_capacity(self.struct_array().len());
-        for i in 0..self.struct_array().len() {
-            let ts = self.get_timestamp(i);
-            builder.append_value(DateTime::new(ts).hour().into());
-        }
-        builder.finish()
+        self.components(DateTimeFamily::DATE_TYPE_ID, |ts| {
+            DateTime::new(ts).hour().into()
+        })
+        .collect()
     }
 
-    /// Returns the minute for each value in the array.
+    /// Returns the minute for each value in the array. It is null for `xsd:date`.
     pub fn minute(&self) -> Int64Array {
-        let mut builder = Int64Builder::with_capacity(self.struct_array().len());
-        for i in 0..self.struct_array().len() {
-            let ts = self.get_timestamp(i);
-            builder.append_value(DateTime::new(ts).minute().into());
-        }
-        builder.finish()
+        self.components(DateTimeFamily::DATE_TYPE_ID, |ts| {
+            DateTime::new(ts).minute().into()
+        })
+        .collect()
     }
 
-    /// Returns the second for each value in the array.
+    /// Returns the second for each value in the array. It is null for `xsd:date`.
     pub fn second(&self) -> Decimal128Array {
         let mut builder = Decimal128Builder::with_capacity(self.struct_array().len())
             .with_precision_and_scale(Decimal::PRECISION, Decimal::SCALE)
             .unwrap();
-        for i in 0..self.struct_array().len() {
-            let ts = self.get_timestamp(i);
-            builder.append_value(i128::from_be_bytes(
-                DateTime::new(ts).second().to_be_bytes(),
-            ));
-        }
+        builder.extend(self.components(DateTimeFamily::DATE_TYPE_ID, |ts| {
+            i128::from_be_bytes(DateTime::new(ts).second().to_be_bytes())
+        }));
         builder.finish()
     }
 
@@ -312,8 +297,12 @@ impl DateTimeFamilyArray {
         let mut valid_builder = BooleanBufferBuilder::new(self.struct_array().len());
 
         for i in 0..self.struct_array().len() {
-            let ts = self.get_timestamp(i);
-            if let Some(offset) = ts.offset() {
+            let offset = self
+                .array
+                .is_valid(i)
+                .then(|| self.get_timestamp(i).offset())
+                .flatten();
+            if let Some(offset) = offset {
                 let duration = DayTimeDuration::from(offset);
                 months_builder.append_null();
                 seconds_builder.append_value(i128::from_be_bytes(
@@ -344,14 +333,29 @@ impl DateTimeFamilyArray {
     pub fn tz(&self) -> StringArray {
         let mut builder = StringBuilder::with_capacity(self.struct_array().len(), 0);
         for i in 0..self.struct_array().len() {
-            let ts = self.get_timestamp(i);
-            if let Some(offset) = ts.offset() {
+            if self.array.is_null(i) {
+                builder.append_null();
+            } else if let Some(offset) = self.get_timestamp(i).offset() {
                 builder.append_value(offset.to_string());
             } else {
                 builder.append_value("");
             }
         }
         builder.finish()
+    }
+
+    /// Applies `component` to all non-null values except for those of the type `unsupported`, which do
+    /// not have the component.
+    fn components<T>(
+        &self,
+        unsupported: u8,
+        component: impl Fn(Timestamp) -> T,
+    ) -> impl Iterator<Item = Option<T>> {
+        (0..self.array.len()).map(move |i| {
+            let is_supported =
+                self.array.is_valid(i) && self.date_time_type().value(i) != unsupported;
+            is_supported.then(|| component(self.get_timestamp(i)))
+        })
     }
 
     fn get_timestamp(&self, i: usize) -> Timestamp {
@@ -471,15 +475,14 @@ impl FamilyArray for DateTimeFamilyArray {
 
     fn literal_data_types(&self) -> Result<StringArray, ArrowError> {
         let len = self.inner_ref().len();
-        Ok(StringArray::from_iter_values((0..len).map(|i| {
-            let dt_type = self.date_time_type().value(i);
-            if dt_type == DateTimeFamily::DATE_TIME_TYPE_ID {
-                xsd::DATE_TIME.as_str()
-            } else if dt_type == DateTimeFamily::DATE_TYPE_ID {
-                xsd::DATE.as_str()
-            } else {
-                xsd::TIME.as_str()
-            }
+        Ok(StringArray::from_iter((0..len).map(|i| {
+            self.array
+                .is_valid(i)
+                .then(|| match self.date_time_type().value(i) {
+                    DateTimeFamily::DATE_TIME_TYPE_ID => xsd::DATE_TIME.as_str(),
+                    DateTimeFamily::DATE_TYPE_ID => xsd::DATE.as_str(),
+                    _ => xsd::TIME.as_str(),
+                })
         })))
     }
 

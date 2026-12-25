@@ -5,9 +5,14 @@ expression: snapshot
 Variant: Select
 Filter: EXISTS (<subquery>)
   Subquery:
-    Filter: outer_ref(x) = __inner__x AND IS_COMPATIBLE(outer_ref(y), __inner__y) AND EBV(EQ(ENC_TF(COALESCE(__inner__y, outer_ref(y))), Union 5:4:3))
-      Projection: x AS __inner__x, z AS __inner__z, y AS __inner__y
-        SparqlJoin: Left 
-          QuadPattern: triple_pattern=[?x <http://example.org/p> ?z]
-          QuadPattern: triple_pattern=[?x <http://example.org/q> ?y]
+    Filter: outer_ref(x) = __inner__x AND outer_ref(y) = __inner__y
+      Projection: y AS __inner__y, x AS __inner__x, z AS __inner__z
+        Filter: EBV(EQ(ENC_TF(y), Union 5:4:3))
+          SparqlJoin: Left 
+            SparqlJoin: Inner 
+              Distinct:
+                Projection: y
+                  QuadPattern: triple_pattern=[?x <http://example.org/p> ?y]
+              QuadPattern: triple_pattern=[?x <http://example.org/p> ?z]
+            QuadPattern: triple_pattern=[?x <http://example.org/q> ?y]
   QuadPattern: triple_pattern=[?x <http://example.org/p> ?y]

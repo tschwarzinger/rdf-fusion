@@ -1,0 +1,1 @@
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> SELECT (YEAR(?time) AS ?a) (MONTH(?time) AS ?b) (DAY(?time) AS ?c) (HOURS(?time) AS ?d) (HOURS(?date) AS ?e) (MINUTES(?date) AS ?f) (SECONDS(?date) AS ?g) (DAY(?date) AS ?h) { VALUES (?time ?date) { ("10:20:30"^^xsd:time "2020-01-02"^^xsd:date) } }
