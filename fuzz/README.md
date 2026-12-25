@@ -50,7 +50,7 @@ Add a regression test to the test suite for every fixed bug. If a bug cannot be 
 
 Issues that are not fixed yet, bugs in dependencies, and disputed cases are listed in `src/known.rs`. They are
 counted but not reported. A pattern must match as few cases as possible. Otherwise, it hides new bugs.
-`rdf-fusion-fuzz known` prints the list. Use `run --report-known <id>` to review the cases of an issue.
+`rdf-fusion-fuzz known` prints the list, and [`FINDINGS.md`](./FINDINGS.md) summarizes the results. Use `run --report-known <id>` to review the cases of an issue.
 
 ## Extensions
 

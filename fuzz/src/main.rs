@@ -2,7 +2,7 @@ use anyhow::{Context, bail};
 use clap::{Args, Parser, Subcommand};
 use rdf_fusion_fuzz::case::{Case, Target};
 use rdf_fusion_fuzz::extension::Extensions;
-use rdf_fusion_fuzz::known::KNOWN_ISSUES;
+use rdf_fusion_fuzz::known::{KNOWN_ISSUES, find_known_issue};
 use rdf_fusion_fuzz::minimize::MinimizeOptions;
 use rdf_fusion_fuzz::runner::{Finding, Runner};
 use rdf_fusion_fuzz::supervisor::{RunOptions, run, run_worker};
@@ -254,6 +254,9 @@ fn check(runner: &Runner, case: &Case) -> anyhow::Result<ExitCode> {
     Ok(match runner.run(case) {
         Some(failure) => {
             println!("{failure}");
+            if let Some(issue) = find_known_issue(case, &failure) {
+                println!("Known issue: {}", issue.id);
+            }
             ExitCode::FAILURE
         }
         None => {
