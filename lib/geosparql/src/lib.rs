@@ -9,8 +9,10 @@ pub mod geometry;
 pub mod gml;
 pub mod join;
 pub mod metric;
+pub mod options;
 pub mod relation;
 pub mod sedona;
+pub mod topology;
 pub mod units;
 pub mod vocab;
 

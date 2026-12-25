@@ -58,6 +58,18 @@ All functions are in the namespace `http://www.opengis.net/def/function/geosparq
 | `intersection`, `union`, `difference`, `symDifference`                                           |                                                            |
 | `getSRID`                                                                                        | Returns an `xsd:anyURI`, also for unsupported CRSs         |
 
+### Serializations
+
+Geometries can be `geo:wktLiteral`s or `geo:gmlLiteral`s, and functions accept any combination of them. Functions that return a
+geometry use the serialization of the first one.
+
+The GML parser supports the geometries of the GML simple features profile (`Point`, `LineString`, `Curve`, `Polygon`, `Surface`,
+`MultiPoint`, `MultiCurve`, `MultiSurface`, `MultiGeometry`), `Envelope`, and the corresponding elements of GML 2 (e.g.,
+`coordinates` and `outerBoundaryIs`). It only considers the local names of elements, so that all versions of the GML namespace
+work. Other elements (e.g., arcs and solids) are treated like invalid literals. The CRS is CRS84 if there is no `srsName`, and
+the URNs of EPSG and CRS84 (e.g., `urn:ogc:def:crs:EPSG::4326`) are equivalent to the IRIs below. New literals conform to GML 3.2.
+M values are not part of them, as GML does not support them.
+
 ### Coordinate Reference Systems
 
 As defined by the standard, functions calculate in the CRS of the first geometry:
@@ -106,11 +118,51 @@ another location with `crs::configure_global_proj_engine`.
   antimeridian, or is larger than about 1000 km.
 - `sfEquals` compares the sets of points. The pattern in the standard (`TFFFTFFFT`) can never match two points, as they do not
   have a boundary. `ehEquals` and `rcc8eq` use this pattern.
-- Geometries are stored as regular literals. Within a query, the value of a `geo:wktLiteral` is parsed, and functions that
-  return a geometry create a new lexical form.
+- Geometries are stored as regular literals. Within a query, the value of a literal is parsed, and functions that return a
+  geometry create a new lexical form.
 
-Not supported: GML and other serializations, topological properties (e.g., `geo:sfWithin`), inference, spatial indexes in the
-storage, and nearest-neighbor joins.
+Not supported: other serializations (GeoJSON, KML, and DGGS), inference, spatial indexes in the storage, and nearest-neighbor
+joins.
+
+## Topological Properties
+
+All relations can also be used as predicates (e.g., `?a geo:sfWithin ?b`), as defined by the query rewrite extension of the
+standard. The pattern matches
+
+- existing triples, and
+- all pairs of spatial objects in the active graph whose geometries have this relation. A spatial object is either a geometry with
+  `geo:asWKT` or `geo:asGML`, or a feature with such a geometry as `geo:hasDefaultGeometry`. Geometries that are only linked
+  with `geo:hasGeometry` do not represent the feature.
+
+```sparql
+SELECT ?city ?region {
+    ?city a :City ; geo:sfWithin ?region .
+    ?region a :Region .
+}
+```
+
+As features and their geometries are separate objects, a pattern without other conditions (e.g., `?a geo:sfWithin :austria`)
+returns both. Patterns that only restrict one of the objects, like the classes in this example, are evaluated before the spatial
+join. Without them, the relation is computed for all objects in the active graph.
+
+Limitations:
+
+- Relations are derived for constant predicates, including property paths, but not for variables (`:vienna ?p :austria`).
+  Methods that access the quads of a store directly (e.g., `Store::quads_for_pattern`) only return existing quads.
+- The predicate takes about twice as long as an equivalent filter, as it considers all serializations and removes duplicates.
+- Without a spatial join (e.g., for `geo:sfDisjoint`), all pairs of objects are compared.
+
+If the relations have been materialized, disable the rewriting such that only existing triples match:
+
+```rust
+use rdf_fusion_geosparql::options::GeoSparqlOptions;
+
+let mut options = GeoSparqlOptions::default();
+options.query_rewriting = false;
+let builder = RdfFusionContextBuilder::default()
+    .with_config_extension(options)
+    .with_geosparql();
+```
 
 ## Spatial Joins
 
@@ -161,22 +213,28 @@ with - would take too long and are skipped.
 | `distance(..., uom:metre) < 1000` | 1,000 x 100       |        12 ms |     2,253 ms |
 | `distance(..., uom:metre) < 1000` | 10,000 x 100      |        90 ms |            - |
 | `distance(..., uom:metre) < 1000` | 50,000 x 1,000    |       568 ms |            - |
+| Features, `geof:sfWithin`         | 50,000 x 1,000    |       514 ms |            - |
+| Features, `geo:sfWithin`          | 50,000 x 1,000    |     1,024 ms |            - |
 
-`ehInside` shows the costs of an exact check for each candidate of the spatial join (7 to 8 µs per candidate). With points in
+The features have a class and a default geometry. `ehInside` shows the costs of an exact check for each candidate of the spatial join (7 to 8 µs per candidate). With points in
 EPSG:3857, the polygons are transformed to this CRS once, and each point is transformed once for the index.
 
 ## Verification
 
 - [`examples/points_in_polygons.rs`](examples/points_in_polygons.rs) is a small runnable example.
-- `tests/spatial_join.rs` compares spatial joins with nested loops on random geometries.
+- `tests/spatial_join.rs` compares spatial joins with nested loops on random geometries, CRSs, and serializations.
+- `tests/topology.rs` tests topological properties with all storages.
 - `tests/spargeo.rs` compares the functions with [spargeo](https://crates.io/crates/spargeo), Oxigraph's implementation.
 - [`examples/compliance_benchmark.rs`](examples/compliance_benchmark.rs) runs the
   [GeoSPARQL Compliance Benchmark](https://github.com/OpenLinkSoftware/GeoSPARQLBenchmark). It is licensed under the GPL and
-  must be downloaded separately. The score is 61.08 % (76 of 206 queries, and 74 of the 107 queries that do not mention GML).
-  The other 33 queries without GML
-  - need topological properties, query rewriting, or inference (30 queries, r25 to r30), or
-  - expect results that do not follow the standard (r19-1-1: imprecise distances, r19-2-1: a buffer of 10 *metres* with a radius
-    of 10 degrees, r19-8-1: malformed WKT).
+  must be downloaded separately. The score is 77.16 % (166 of 206 queries), and 78.45 % (169 of 206 queries) without query
+  rewriting (`--no-query-rewriting`). The remaining queries
+  - are contradictory: for the same kind of query (e.g., `my:A geo:sfEquals ?f`), r04 to r06 only expect the existing triples of
+    the dataset (19 failures with query rewriting), whereas r28 to r30 expect derived relations (24 failures without it),
+  - need RDFS inference (6 queries, r25 to r27), or
+  - expect results that do not follow the standard: r19-1 (4 queries, imprecise distances), r19-2 (2 queries, a buffer of 10
+    *metres* with a radius of 10 degrees), r19-8-1 (malformed WKT), and 8 queries of r28 to r30 (e.g., `geo:ehCovers` and
+    `geo:rcc8tppi` for geometries whose boundaries do not intersect).
 
 ## Switching to SedonaDB 0.6.0
 

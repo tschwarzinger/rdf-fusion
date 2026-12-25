@@ -4,36 +4,60 @@ use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use futures::StreamExt;
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
+use rdf_fusion::common::vocab::rdf;
 use rdf_fusion::common::{GraphName, Literal, NamedNode, Quad};
 use rdf_fusion::execution::RdfFusionContextBuilder;
 use rdf_fusion::execution::results::QueryResults;
 use rdf_fusion::store::Store;
 use rdf_fusion_geosparql::GeoSparqlExt;
-use rdf_fusion_geosparql::vocab::WKT_LITERAL;
+use rdf_fusion_geosparql::vocab::{AS_WKT, HAS_DEFAULT_GEOMETRY, WKT_LITERAL};
 use sedona_common::SedonaOptions;
-use sedona_common::option::SpatialLibrary;
 use std::f64::consts::TAU;
 use tokio::runtime::{Builder, Runtime};
 
-const WITHIN: &str = "geof:sfWithin(?a, ?b)";
+/// The patterns for the geometries that are used in the filters.
+macro_rules! filter {
+    ($filter:literal) => {
+        concat!(
+            "?point <http://example.com/point> ?a .
+             ?polygon <http://example.com/polygon> ?b .
+             FILTER(",
+            $filter,
+            ")"
+        )
+    };
+}
+
+const WITHIN: &str = filter!("geof:sfWithin(?a, ?b)");
 /// Requires an exact check of each candidate after the spatial join.
-const INSIDE: &str = "geof:ehInside(?a, ?b)";
-const DISTANCE: &str = "geof:distance(?a, ?b, uom:metre) < 1000";
+const INSIDE: &str = filter!("geof:ehInside(?a, ?b)");
+const DISTANCE: &str = filter!("geof:distance(?a, ?b, uom:metre) < 1000");
+/// The features have default geometries, for which the relation is derived.
+const PROPERTY: &str = "
+    ?point a <http://example.com/Point> ; geo:sfWithin ?polygon .
+    ?polygon a <http://example.com/Polygon> .";
+/// The same query as [`PROPERTY`] without a topological property.
+const FEATURES: &str = "
+    ?point a <http://example.com/Point> ; geo:hasDefaultGeometry/geo:asWKT ?a .
+    ?polygon a <http://example.com/Polygon> ; geo:hasDefaultGeometry/geo:asWKT ?b .
+    FILTER(geof:sfWithin(?a, ?b))";
 
 fn points_in_polygons(c: &mut Criterion) {
     let runtime = Builder::new_current_thread().enable_all().build().unwrap();
-    for (name, filter, is_projected) in [
+    for (name, pattern, is_projected) in [
         ("within", WITHIN, false),
         ("within_projected", WITHIN, true),
         ("inside", INSIDE, false),
         ("distance", DISTANCE, false),
+        ("features", FEATURES, false),
+        ("features_with_property", PROPERTY, false),
     ] {
         let mut group = c.benchmark_group(format!("points_in_polygons/{name}"));
         group.sample_size(10);
         for (num_points, num_polygons) in [(1_000, 100), (10_000, 100), (50_000, 1_000)] {
             for with_spatial_join in [true, false] {
                 let num_pairs = num_points * num_polygons;
-                let max_pairs = if filter == WITHIN && !is_projected {
+                let max_pairs = if pattern == WITHIN && !is_projected {
                     1_000_000
                 } else {
                     100_000
@@ -47,6 +71,7 @@ fn points_in_polygons(c: &mut Criterion) {
                     num_polygons,
                     with_spatial_join,
                     is_projected,
+                    [FEATURES, PROPERTY].contains(&pattern),
                 );
                 let id = BenchmarkId::new(
                     if with_spatial_join {
@@ -57,22 +82,19 @@ fn points_in_polygons(c: &mut Criterion) {
                     format!("{num_points}x{num_polygons}"),
                 );
                 group.bench_function(id, |b| {
-                    b.to_async(&runtime).iter(|| count(&store, filter))
+                    b.to_async(&runtime).iter(|| count(&store, pattern))
                 });
             }
         }
     }
 }
 
-async fn count(store: &Store, filter: &str) -> usize {
+async fn count(store: &Store, pattern: &str) -> usize {
     let query = format!(
-        "PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
+        "PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+         PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
          PREFIX uom: <http://www.opengis.net/def/uom/OGC/1.0/>
-         SELECT ?point ?polygon {{
-             ?point <http://example.com/point> ?a .
-             ?polygon <http://example.com/polygon> ?b .
-             FILTER({filter})
-         }}"
+         SELECT ?point ?polygon {{ {pattern} }}"
     );
     let QueryResults::Solutions(mut solutions) = store.query(&query).await.unwrap()
     else {
@@ -97,29 +119,39 @@ fn web_mercator(lon: f64, lat: f64) -> (f64, f64) {
 }
 
 /// Creates random points and polygons with 32 vertices, which cover about half of the area. The points
-/// can be in another CRS than the polygons.
+/// can be in another CRS than the polygons. Either the literals are directly linked to the points and
+/// polygons, or these are features with a class and a default geometry.
 fn create_store(
     runtime: &Runtime,
     num_points: usize,
     num_polygons: usize,
     with_spatial_join: bool,
     is_projected: bool,
+    with_features: bool,
 ) -> Store {
     let mut rng = StdRng::seed_from_u64(0);
-    let quad = |name: &str, i: usize, wkt: String| {
+    let mut quads = Vec::with_capacity(num_points + num_polygons);
+    let mut add = |name: &str, class: &str, i: usize, wkt: String| {
         let node =
-            |name: String| NamedNode::new_unchecked(format!("http://example.com/{name}"));
+            |name: &str| NamedNode::new_unchecked(format!("http://example.com/{name}"));
+        let subject = node(&format!("{name}{i}"));
         let literal =
             Literal::new_typed_literal(wkt, NamedNode::new_unchecked(WKT_LITERAL));
-        Quad::new(
-            node(format!("{name}{i}")),
-            node(name.to_owned()),
-            literal,
-            GraphName::DefaultGraph,
-        )
+        let graph = GraphName::DefaultGraph;
+        if with_features {
+            let geometry = node(&format!("{name}{i}/geometry"));
+            let default_geometry = NamedNode::new_unchecked(HAS_DEFAULT_GEOMETRY);
+            let as_wkt = NamedNode::new_unchecked(AS_WKT);
+            quads.extend([
+                Quad::new(subject.clone(), rdf::TYPE, node(class), graph.clone()),
+                Quad::new(subject, default_geometry, geometry.clone(), graph.clone()),
+                Quad::new(geometry, as_wkt, literal, graph),
+            ]);
+        } else {
+            quads.push(Quad::new(subject, node(name), literal, graph));
+        }
     };
 
-    let mut quads = Vec::with_capacity(num_points + num_polygons);
     for i in 0..num_points {
         let (x, y) = (rng.random_range(5.0..15.0), rng.random_range(45.0..55.0));
         let point = if is_projected {
@@ -128,7 +160,7 @@ fn create_store(
         } else {
             format!("POINT({x} {y})")
         };
-        quads.push(quad("point", i, point));
+        add("point", "Point", i, point);
     }
     let radius = (50.0 / num_polygons as f64 / std::f64::consts::PI).sqrt();
     for i in 0..num_polygons {
@@ -139,16 +171,12 @@ fn create_store(
                 format!("{} {}", x + radius * angle.cos(), y + radius * angle.sin())
             })
             .collect::<Vec<_>>();
-        quads.push(quad(
-            "polygon",
-            i,
-            format!("POLYGON(({}))", ring.join(", ")),
-        ));
+        let polygon = format!("POLYGON(({}))", ring.join(", "));
+        add("polygon", "Polygon", i, polygon);
     }
 
     let mut options = SedonaOptions::default();
     options.spatial_join.enable = with_spatial_join;
-    options.spatial_join.spatial_library = SpatialLibrary::Geos;
     runtime.block_on(async {
         let store: Store = RdfFusionContextBuilder::default()
             .in_memory()

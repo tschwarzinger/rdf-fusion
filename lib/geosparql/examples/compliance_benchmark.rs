@@ -4,11 +4,15 @@
 //! The benchmark is licensed under the GPL and thus not part of this repository. The path to a
 //! checkout is given as an argument:
 //!
-//! `cargo run -p rdf-fusion-geosparql --example compliance_benchmark -- <path> [--verbose]`
+//! `cargo run -p rdf-fusion-geosparql --example compliance_benchmark -- <path> [--verbose] [--no-query-rewriting]`
+//!
+//! The expected results are contradictory: r04 to r06 only expect existing triples for topological
+//! properties, whereas r28 to r30 expect derived ones for the same kind of queries. The option
+//! `--no-query-rewriting` disables the latter.
 //!
 //! As in the original benchmark, all 30 requirements have the same weight, and the score of a
 //! requirement is the fraction of its queries with a correct result. Geometries are correct if
-//! they are equal to the expected geometry, independent of the serialization.
+//! they are equal to the expected geometry and have the same datatype, independent of the lexical form.
 
 use anyhow::{Context, Result, bail};
 use futures::TryStreamExt;
@@ -18,7 +22,8 @@ use rdf_fusion::execution::results::QueryResults;
 use rdf_fusion::storage::rdf_files::RdfFileScanOptions;
 use rdf_fusion::store::Store;
 use rdf_fusion_geosparql::GeoSparqlExt;
-use rdf_fusion_geosparql::vocab::WKT_LITERAL;
+use rdf_fusion_geosparql::options::GeoSparqlOptions;
+use rdf_fusion_geosparql::vocab::{GML_LITERAL, WKT_LITERAL};
 use sparesults::{QueryResultsFormat, QueryResultsParser, SliceQueryResultsParserOutput};
 use std::collections::BTreeMap;
 use std::io::Cursor;
@@ -31,14 +36,19 @@ type Row = Vec<(String, Term)>;
 async fn main() -> Result<()> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let Some(path) = args.first() else {
-        println!("Usage: compliance_benchmark <path to the benchmark> [--verbose]");
+        println!(
+            "Usage: compliance_benchmark <path to the benchmark> [--verbose] [--no-query-rewriting]"
+        );
         return Ok(());
     };
     let is_verbose = args.iter().any(|arg| arg == "--verbose");
+    let mut options = GeoSparqlOptions::default();
+    options.query_rewriting = !args.iter().any(|arg| arg == "--no-query-rewriting");
     let resources = Path::new(path).join("src/main/resources");
 
     let store: Store = RdfFusionContextBuilder::default()
         .in_memory()
+        .with_config_extension(options)
         .with_geosparql()
         .try_into()?;
     let dataset = tokio::fs::read(resources.join("gsb_dataset/dataset.rdf")).await?;
@@ -179,10 +189,13 @@ async fn is_equal_row(store: &Store, lhs: &Row, rhs: &Row) -> Result<bool> {
         if lhs == rhs {
             continue;
         }
-        let is_geometry = [lhs, rhs].iter().all(
-            |term| matches!(term, Term::Literal(l) if l.datatype().as_str() == WKT_LITERAL),
-        );
-        if !is_geometry {
+        let data_type = |term: &Term| match term {
+            Term::Literal(literal) => Some(literal.datatype().as_str().to_owned()),
+            _ => None,
+        };
+        let is_geometry = data_type(lhs)
+            .is_some_and(|t| [WKT_LITERAL, GML_LITERAL].contains(&t.as_str()));
+        if !is_geometry || data_type(lhs) != data_type(rhs) {
             return Ok(false);
         }
         let query = format!(
