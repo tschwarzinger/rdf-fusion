@@ -151,6 +151,10 @@ pub async fn graph_target_to_plain_term_dataframe(
                 .expect("Schema should match");
                 plain_term_batches.push(default_graph_batch);
             }
+            if plain_term_batches.is_empty() {
+                // The schema of the data frame depends on the batches.
+                plain_term_batches.push(RecordBatch::new_empty(pt_schema));
+            }
 
             session
                 .read_batches(plain_term_batches)

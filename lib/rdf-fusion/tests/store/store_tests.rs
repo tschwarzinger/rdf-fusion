@@ -485,3 +485,18 @@ async fn test_load_document_with_syntax_error() -> Result<(), Box<dyn Error>> {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn test_clear_named_graphs_without_named_graphs() -> Result<(), Box<dyn Error>> {
+    for store in [
+        Store::new_in_memory(),
+        delta_store(QuadStorageEncodingName::ObjectId).await?,
+    ] {
+        store
+            .update("INSERT DATA { <http://example.com/s> <http://example.com/p> 1 }")
+            .await?;
+        store.update("CLEAR NAMED; DROP NAMED").await?;
+        assert_eq!(store.len().await?, 1);
+    }
+    Ok(())
+}
