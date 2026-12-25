@@ -118,7 +118,7 @@ expression: "run_select_query(&store, &query_str).await"
         "priceRatio": {
           "datatype": "http://www.w3.org/2001/XMLSchema#float",
           "type": "literal",
-          "value": "1.0916777"
+          "value": "1.0916775"
         }
       }
     ]
