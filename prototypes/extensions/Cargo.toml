@@ -1,0 +1,76 @@
+# This is a separate workspace. The prototypes neither affect the production crates nor their
+# `Cargo.lock`. See `misc/extensions/report.md` for the results of the feasibility study.
+[workspace]
+members = ["bench", "cdylibs/*", "host", "sdk", "usecases"]
+exclude = ["outside"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+license = "Apache-2.0"
+edition = "2024"
+rust-version = "1.94"
+
+[workspace.dependencies]
+anyhow = "1.0"
+arrow = { version = "59.3", features = ["ffi"] }
+async-ffi = "0.5"
+async-trait = "0.1"
+bytes = "1.12"
+chrono = "0.4"
+clap = { version = "4.6", features = ["derive"] }
+datafusion = "55.3"
+datafusion-ffi = "55.3"
+datafusion-proto = "55.3"
+datafusion-proto-common = "55.3"
+futures = "0.3"
+libloading = "0.9"
+object_store = "0.13"
+prost = "0.14"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+stabby = "72.1"
+tempfile = "3.27"
+tokio = { version = "1.54", features = [
+  "rt-multi-thread",
+  "sync",
+  "macros",
+  "time",
+  "fs",
+] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
+url = "2.5"
+
+rdf-fusion-common = { path = "../../lib/common" }
+rdf-fusion-encoding = { path = "../../lib/encoding" }
+rdf-fusion-execution = { path = "../../lib/execution" }
+rdf-fusion-extensions = { path = "../../lib/extensions" }
+rdf-fusion-functions = { path = "../../lib/functions" }
+rdf-fusion-logical = { path = "../../lib/logical" }
+rdf-fusion-storage = { path = "../../lib/storage" }
+rdf-fusion-storage-parquet = { path = "../../lib/storage-parquet" }
+rdf-fusion = { path = "../../lib/rdf-fusion" }
+
+rdf-fusion-ext-host = { path = "host" }
+rdf-fusion-ext-sdk = { path = "sdk" }
+rdf-fusion-ext-usecases = { path = "usecases" }
+
+# The same settings as in the production workspace.
+[profile.dev]
+overflow-checks = false
+debug = "line-tables-only"
+split-debuginfo = "unpacked"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.test]
+overflow-checks = false
+
+# Corresponds to `release-nonlto` of the production workspace.
+[profile.release]
+codegen-units = 16
+lto = false
+opt-level = 3
+overflow-checks = false

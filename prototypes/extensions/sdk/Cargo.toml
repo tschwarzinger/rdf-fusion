@@ -1,0 +1,31 @@
+[package]
+name = "rdf-fusion-ext-sdk"
+description = "Prototype of an SDK for native RDF Fusion extensions that are loaded at runtime"
+publish = false
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+arrow.workspace = true
+async-ffi.workspace = true
+async-trait.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+datafusion.workspace = true
+datafusion-ffi.workspace = true
+datafusion-proto.workspace = true
+datafusion-proto-common.workspace = true
+futures.workspace = true
+object_store.workspace = true
+prost.workspace = true
+rdf-fusion-common.workspace = true
+rdf-fusion-encoding.workspace = true
+rdf-fusion-extensions.workspace = true
+rdf-fusion-functions.workspace = true
+rdf-fusion-logical.workspace = true
+stabby.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
