@@ -61,6 +61,7 @@
         :same_term_with_error
         :filters_across_disconnected_patterns
         :empty_negated_property_set
+        :using_overrides_with
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -426,3 +427,17 @@
          [ qt:query  <empty_negated_property_set.rq> ;
            qt:data   <empty_negated_property_set.ttl> ] ;
     mf:result  <empty_negated_property_set.srx> .
+
+:using_overrides_with rdf:type mf:UpdateEvaluationTest ;
+    mf:name "USING overrides WITH" ;
+    mf:action
+         [ ut:request <using_overrides_with.ru> ;
+           ut:graphData [ ut:graph <using_overrides_with_g1.ttl> ;
+                          rdfs:label "http://example.org/g1" ] ;
+           ut:graphData [ ut:graph <using_overrides_with_g2.ttl> ;
+                          rdfs:label "http://example.org/g2" ] ] ;
+    mf:result
+         [ ut:graphData [ ut:graph <using_overrides_with_g1_result.ttl> ;
+                          rdfs:label "http://example.org/g1" ] ;
+           ut:graphData [ ut:graph <using_overrides_with_g2.ttl> ;
+                          rdfs:label "http://example.org/g2" ] ] .

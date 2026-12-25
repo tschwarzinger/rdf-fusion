@@ -114,8 +114,9 @@ fn modify(rng: &mut Rng, vocabulary: &Vocabulary, extensions: &Extensions) -> St
     if variant != 1 {
         let _ = write!(result, "INSERT {{ {}}} ", template(rng, vocabulary, true));
     }
-    if rng.chance(8) {
-        let _ = write!(result, "USING :{} ", rng.pick(GRAPHS));
+    if rng.chance(15) {
+        let named = if rng.chance(30) { "NAMED " } else { "" };
+        let _ = write!(result, "USING {named}:{} ", rng.pick(GRAPHS));
     }
     let pattern = QueryGenerator::new(rng, vocabulary, extensions).group(1);
     let _ = write!(result, "WHERE {{ {}}}", pattern.text);

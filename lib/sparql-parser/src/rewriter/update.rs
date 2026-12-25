@@ -393,7 +393,7 @@ impl UpdateOperationRewriter {
     }
 
     /// Builds a [`RewriterContext`] with the dataset formed by the `WITH`/`USING` clauses of a
-    /// `MODIFY` operation, along with the active graph (the `WITH` graph, if any).
+    /// `MODIFY` operation, along with the graph of the templates (the `WITH` graph, if any).
     fn build_update_context(
         &self,
         with: Option<ast::Iri>,
@@ -424,7 +424,6 @@ impl UpdateOperationRewriter {
         }
 
         let has_using = !using.is_empty();
-
         let active_graph = match with {
             Some(iri) => {
                 let nn = self.rewriter_context.resolve_iri(&iri).map_err(|e| {
@@ -432,25 +431,19 @@ impl UpdateOperationRewriter {
                         "Failed to resolve IRI: {e:?}"
                     ))
                 })?;
-                let graph = GraphName::NamedNode(nn);
-                default.push(graph.clone());
-                Some(graph)
+                Some(GraphName::NamedNode(nn))
             }
             None => None,
         };
 
-        let dataset = if !has_using && active_graph.is_none() {
-            self.rewriter_context.dataset().clone()
+        let dataset = if has_using {
+            // `USING` overrides the effect of `WITH` on the dataset.
+            rdf_fusion_common::sparql::QueryDataset::new(Some(default), Some(named))
+        } else if let Some(graph) = &active_graph {
+            // `WITH` does not restrict the named graphs available to `GRAPH` patterns.
+            rdf_fusion_common::sparql::QueryDataset::new(Some(vec![graph.clone()]), None)
         } else {
-            let default = if default.is_empty() {
-                vec![GraphName::DefaultGraph]
-            } else {
-                default
-            };
-            // `USING` restricts the named graphs available to `GRAPH` patterns, while `WITH`
-            // does not (a `GRAPH` clause overrides a `WITH` clause).
-            let named = if has_using { Some(named) } else { None };
-            rdf_fusion_common::sparql::QueryDataset::new(Some(default), named)
+            self.rewriter_context.dataset().clone()
         };
 
         let op_context = self
