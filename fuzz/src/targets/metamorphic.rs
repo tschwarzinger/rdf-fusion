@@ -107,7 +107,8 @@ impl MetamorphicCase {
     /// Runs the case.
     pub async fn run(&self, extensions: &Extensions) -> Result<(), Failure> {
         let quads = parse_quads(&self.data);
-        let traits = QueryTraits::new(&self.parts.join(" "));
+        // The parts are used as groups. Thus, a `LIMIT` is always part of a subquery.
+        let traits = QueryTraits::new(&format!("{{ {} }}", self.parts.join(" ")));
         if traits.nondeterministic {
             return Ok(());
         }

@@ -58,6 +58,16 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         not_in_case: &[],
     },
     KnownIssue {
+        id: "negated-property-set-duplicates",
+        owner: Owner::Disputed,
+        description: "The specification defines the solutions of a negated property set (e.g., !:p) as \
+                      a set. Oxigraph returns a solution per triple",
+        kinds: &[FailureKind::WrongResult],
+        message: r"^(oxigraph|query|server|quads|update)\n(missing [^\n]*(\n|$))+",
+        case: &[r"!\s*(\^|:|<|a\b|\(\s*(\^|:|<|a\b|\)))"],
+        not_in_case: &[],
+    },
+    KnownIssue {
         id: "oxigraph-zero-length-path-constant",
         owner: Owner::Oxigraph,
         description: "Oxigraph does not return the zero-length path of a constant that is not part \
