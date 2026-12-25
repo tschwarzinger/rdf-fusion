@@ -258,8 +258,10 @@ fn check_results(
                 format!("accepted an invalid query: {error}"),
             ));
         }
-        // The errors of the parser have a position.
-        (Ok(_), Err(error)) if error.contains("error at ") => {
+        // The query was rejected, i.e., the evaluation did not start.
+        (Ok(_), Err(error))
+            if error.contains("error at ") || error.contains("Planning error") =>
+        {
             return Err(Failure::new(
                 FailureKind::Acceptance,
                 "valid",

@@ -87,7 +87,7 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         kinds: &[FailureKind::Acceptance],
         message: r"The SELECT contains a variable that is unbound",
         case: &[r"(?i)DESCRIBE", r"(?i)GROUP\s+BY"],
-        not_in_case: &[r"(?i)\bSELECT\b"],
+        not_in_case: &[],
     },
     KnownIssue {
         id: "oxigraph-arguments-with-space",
@@ -280,7 +280,7 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         description: "Oxigraph does not use the longest match for tokens (e.g., it accepts GROUPBY, \
                       PREFIX:<p:>, GRAPH:{}, ?x<?a&&?b>?y, and - 1 as a literal)",
         kinds: &[FailureKind::Acceptance],
-        message: r"^valid\n.*found `(<[^>]*>|[A-Za-z0-9]{6,}|[A-Za-z]+:|-|\{|end of input)`",
+        message: r"^valid\n.*(row values defined here|found `(<[^>]*>|[A-Za-z0-9]{6,}|[A-Za-z]+:|-|\{|end of input)`)",
         case: &[],
         not_in_case: &[],
     },
@@ -361,6 +361,16 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         kinds: &[FailureKind::WrongResult],
         message: r"^update\nexpected \d+ quads, but got \d+",
         case: &[r"[^|]\|[^|]", r"_:|\["],
+        not_in_case: &[],
+    },
+    KnownIssue {
+        id: "oxigraph-supplementary-characters",
+        owner: Owner::Oxigraph,
+        description: "Oxigraph rejects names with characters above U+FFFF. PN_CHARS_BASE includes \
+                      them",
+        kinds: &[FailureKind::Acceptance],
+        message: r"^invalid\n",
+        case: &[r"[\x{10000}-\x{EFFFF}]"],
         not_in_case: &[],
     },
     KnownIssue {
