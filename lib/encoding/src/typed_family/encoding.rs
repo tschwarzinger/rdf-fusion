@@ -8,10 +8,8 @@ use crate::typed_family::{
 };
 use crate::typed_family::{TypedFamilyArrayBuilder, TypedFamilyId, TypedFamilyScalar};
 use crate::{EncodingArray, EncodingName, TermEncoding};
-use datafusion::arrow::array::{
-    Array, ArrayRef, BooleanArray, NullArray, UnionArray, new_empty_array,
-};
-use datafusion::arrow::compute::{filter, is_not_null, is_null, take};
+use datafusion::arrow::array::{Array, ArrayRef, UnionArray, new_empty_array};
+use datafusion::arrow::compute::{is_null, take};
 use datafusion::arrow::datatypes::{DataType, Field, UnionFields, UnionMode};
 use datafusion::arrow::error::ArrowError;
 use datafusion::common::{ScalarValue, config_err, exec_datafusion_err};
@@ -173,7 +171,7 @@ impl TypedFamilyEncoding {
             return self.create_null_array(0);
         }
 
-        let row_to_family = compute_row_to_family(self, array);
+        let mut row_to_family = compute_row_to_family(self, array);
 
         if let Some(result) =
             try_cast_from_plain_term_array_fast_path(self, array, &row_to_family)?
@@ -181,14 +179,22 @@ impl TypedFamilyEncoding {
             return Ok(result);
         }
 
-        let family_to_rows = compute_family_to_rows(self, &row_to_family);
-        let family_arrays = create_array_for_families(self, array, &family_to_rows)?;
-        let (final_type_ids, final_offsets, family_arrays) =
-            extract_null_values(&row_to_family, family_arrays);
+        let mut family_to_rows = compute_family_to_rows(self, &row_to_family);
+        let mut family_arrays = create_array_for_families(self, array, &family_to_rows)?;
+        if move_ill_typed_literals(
+            self.unknown_family_type_id(),
+            &mut row_to_family,
+            &family_to_rows,
+            &family_arrays,
+        ) {
+            family_to_rows = compute_family_to_rows(self, &row_to_family);
+            family_arrays = create_array_for_families(self, array, &family_to_rows)?;
+        }
+        let final_offsets = compute_offsets(self, &row_to_family);
 
         return TypedFamilyArrayBuilder::new(
             Arc::clone(self),
-            final_type_ids,
+            row_to_family,
             final_offsets,
         )?
         .with_family_arrays(family_arrays)?
@@ -263,6 +269,12 @@ impl TypedFamilyEncoding {
             } else {
                 let family = &encoding.families[first_family as usize];
                 let family_array = family.cast_from_plain_term_array(array)?;
+                if first_family != TypedFamilyEncoding::NULL_TYPE_ID
+                    && is_null(family_array.as_ref())?.true_count() > 0
+                {
+                    // There are ill-typed literals.
+                    return Ok(None);
+                }
                 Ok(Some(encoding.create_array_with_single_family(
                     family.family_id(),
                     family_array,
@@ -302,70 +314,45 @@ impl TypedFamilyEncoding {
             Ok(family_results)
         }
 
-        /// Extract the null values from the family arrays and replace them with the global null array.
-        fn extract_null_values(
-            row_to_family: &[i8],
-            family_arrays: Vec<ArrayRef>,
-        ) -> (Vec<i8>, Vec<i32>, Vec<ArrayRef>) {
-            let family_null_masks: Vec<BooleanArray> = family_arrays
-                .iter()
-                .map(|arr| is_null(arr.as_ref()).expect("Never fails"))
-                .collect();
-            let no_null_handling_necessary =
-                family_null_masks.iter().all(|arr| arr.true_count() == 0);
+        /// Assigns the literals that are not valid for their data type to the [`UnknownFamily`].
+        ///
+        /// Returns whether there are such literals.
+        fn move_ill_typed_literals(
+            unknown_family_id: i8,
+            row_to_family: &mut [i8],
+            family_to_rows: &[Vec<usize>],
+            family_arrays: &[ArrayRef],
+        ) -> bool {
+            let mut has_ill_typed_literals = false;
+            let families = family_to_rows.iter().zip(family_arrays).enumerate();
+            for (tid, (rows, family_array)) in families {
+                if tid == TypedFamilyEncoding::NULL_TYPE_ID as usize {
+                    continue;
+                }
 
-            if no_null_handling_necessary {
-                let mut family_offsets = vec![0; family_arrays.len()];
-                let offsets = row_to_family
-                    .iter()
-                    .map(|tid| {
-                        let offset = family_offsets[*tid as usize];
-                        family_offsets[*tid as usize] += 1;
-                        offset
-                    })
-                    .collect();
-                return (row_to_family.to_vec(), offsets, family_arrays);
-            }
-
-            let len = row_to_family.len();
-            let mut type_ids = Vec::with_capacity(len);
-            let mut offsets = Vec::with_capacity(len);
-            let mut family_counters = vec![0; family_arrays.len()];
-            let mut family_offsets = vec![0; family_arrays.len()];
-
-            for tid in row_to_family {
-                let tid_usize = *tid as usize;
-                let family_counter = family_counters[tid_usize];
-
-                if *tid != TypedFamilyEncoding::NULL_TYPE_ID
-                    && family_null_masks[tid_usize].value(family_counter)
-                {
-                    type_ids.push(TypedFamilyEncoding::NULL_TYPE_ID);
-                    offsets.push(family_offsets[0]);
-                    family_offsets[0] += 1;
-                    family_counters[tid_usize] += 1;
-                } else {
-                    type_ids.push(*tid);
-                    offsets.push(family_offsets[tid_usize]);
-                    family_offsets[tid_usize] += 1;
-                    family_counters[tid_usize] += 1;
+                let is_null = is_null(family_array.as_ref()).expect("Never fails");
+                for index in is_null.values().set_indices() {
+                    row_to_family[rows[index]] = unknown_family_id;
+                    has_ill_typed_literals = true;
                 }
             }
+            has_ill_typed_literals
+        }
 
-            let family_arrays = family_arrays
-                .into_iter()
-                .enumerate()
-                .map(|(tid, arr)| {
-                    if tid == TypedFamilyEncoding::NULL_TYPE_ID as usize {
-                        return Arc::new(NullArray::new(family_offsets[0] as usize))
-                            as ArrayRef;
-                    }
-                    let mask = is_not_null(arr.as_ref()).expect("Never fails");
-                    filter(arr.as_ref(), &mask).expect("Same size")
+        /// Computes the offsets of the rows within the arrays of their families.
+        fn compute_offsets(
+            encoding: &TypedFamilyEncoding,
+            row_to_family: &[i8],
+        ) -> Vec<i32> {
+            let mut family_offsets = vec![0; encoding.families.len()];
+            row_to_family
+                .iter()
+                .map(|tid| {
+                    let offset = family_offsets[*tid as usize];
+                    family_offsets[*tid as usize] += 1;
+                    offset
                 })
-                .collect();
-
-            (type_ids, offsets, family_arrays)
+                .collect()
         }
     }
 
@@ -593,6 +580,7 @@ mod tests {
     use super::*;
     use crate::plain_term::PlainTermArrayElementBuilder;
     use crate::typed_family::NumericFamilyArray;
+    use datafusion::arrow::array::BooleanArray;
     use datafusion::arrow::array::{BinaryArray, Int32Array, StringArray};
     use datafusion::arrow::util::pretty::pretty_format_columns;
     use datafusion::error::DataFusionError;
@@ -642,13 +630,13 @@ mod tests {
 
         let printed =
             pretty_format_columns("result", &[Arc::clone(result.inner())]).unwrap();
-        assert_snapshot!(printed, @r"
-        +------------------------------------+
-        | result                             |
-        +------------------------------------+
-        | {rdf-fusion.numeric={integer=123}} |
-        | {rdf-fusion.null=}                 |
-        +------------------------------------+
+        assert_snapshot!(printed, @"
+        +---------------------------------------------------------------------------------------+
+        | result                                                                                |
+        +---------------------------------------------------------------------------------------+
+        | {rdf-fusion.numeric={integer=123}}                                                    |
+        | {rdf-fusion.unknown={value: abc, datatype: http://www.w3.org/2001/XMLSchema#integer}} |
+        +---------------------------------------------------------------------------------------+
         ");
     }
 

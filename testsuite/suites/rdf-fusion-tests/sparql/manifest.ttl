@@ -31,6 +31,8 @@
         :exists_in_aggregate
         :distinct_order_by_not_projected
         :order_by_numbers
+        :order_by_ill_typed_literal
+        :ill_typed_literal_functions
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -186,3 +188,17 @@
          [ qt:query  <order_by_numbers.rq> ;
            qt:data   <order_by_numbers.ttl> ] ;
     mf:result  <order_by_numbers.srx> .
+
+:order_by_ill_typed_literal rdf:type mf:QueryEvaluationTest ;
+    mf:name "ORDER BY sorts ill-typed literals after IRIs" ;
+    mf:action
+         [ qt:query  <order_by_ill_typed_literal.rq> ;
+           qt:data   <order_by_ill_typed_literal.ttl> ] ;
+    mf:result  <order_by_ill_typed_literal.srx> .
+
+:ill_typed_literal_functions rdf:type mf:QueryEvaluationTest ;
+    mf:name "Ill-typed literals are terms and not errors" ;
+    mf:action
+         [ qt:query  <ill_typed_literal_functions.rq> ;
+           qt:data   <ill_typed_literal_functions.ttl> ] ;
+    mf:result  <ill_typed_literal_functions.srx> .

@@ -1,5 +1,7 @@
 use crate::plain_term::{PlainTermArray, PlainTermType};
-use crate::typed_family::families::{FamilyArray, TypeClaim, TypedFamily};
+use crate::typed_family::families::{
+    BooleanFamily, FamilyArray, NumericFamily, TypeClaim, TypedFamily,
+};
 use crate::typed_family::{FamilyComparator, TypedFamilyId, make_null_aware_comparator};
 use datafusion::arrow::array::{
     Array, ArrayRef, AsArray, BinaryArray, BooleanArray, GenericBinaryBuilder,
@@ -7,13 +9,16 @@ use datafusion::arrow::array::{
 };
 use datafusion::arrow::datatypes::{DataType, Field, Fields};
 use datafusion::arrow::error::ArrowError;
-use rdf_fusion_common::AResult;
+use rdf_fusion_common::{AResult, NamedNodeRef};
 use std::cmp::Ordering;
 use std::fmt::{Debug, Formatter};
 use std::sync::{Arc, LazyLock};
 
 /// A catch-all family for literals that are not claimed by any other registered family. This
 /// represents the "unknown" literal types.
+///
+/// The family also contains the ill-typed literals of all other families (e.g.,
+/// `"abc"^^xsd:integer`).
 ///
 /// # Layout
 ///
@@ -233,7 +238,23 @@ impl FamilyArray for UnknownFamilyArray {
     }
 
     fn effective_boolean_value(&self) -> Result<BooleanArray, ArrowError> {
-        Ok(BooleanArray::new_null(self.inner_ref().len()))
+        // The effective boolean value of ill-typed Boolean and numeric literals is false.
+        let result = self
+            .data_types()
+            .iter()
+            .map(|data_type| {
+                let data_type = data_type.map(NamedNodeRef::new_unchecked)?;
+                let is_claimed = |claim: &TypeClaim| match claim {
+                    TypeClaim::Literal(types) => {
+                        types.iter().any(|t| t.as_ref() == data_type)
+                    }
+                    _ => false,
+                };
+                (is_claimed(BooleanFamily::claim()) || is_claimed(NumericFamily::claim()))
+                    .then_some(false)
+            })
+            .collect();
+        Ok(result)
     }
 
     fn literal_data_types(&self) -> Result<StringArray, ArrowError> {
