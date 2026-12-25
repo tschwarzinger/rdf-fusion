@@ -15,4 +15,4 @@ pub mod results;
 pub mod rng;
 pub mod runner;
 pub mod supervisor;
-pub mod target;
+pub mod targets;

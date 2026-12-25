@@ -117,7 +117,7 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
                       error. According to the specification, COUNT ignores errors",
         kinds: &[FailureKind::WrongResult],
         message: r#"^(oxigraph|query|server|quads|update)\n(?s).*unexpected [^\n]*"0"\^\^<[^>]*integer>"#,
-        case: &[r"(?i)\bCOUNT\s*\(\s*(DISTINCT\s*)?[^?*\s]"],
+        case: &[r"(?i)\bCOUNT\s*\(\s*(DISTINCT\s*)?([^?*\s]|\?\w+\s*[^\s)\w])"],
         not_in_case: &[],
     },
     KnownIssue {
@@ -278,9 +278,9 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         id: "oxigraph-longest-match",
         owner: Owner::Oxigraph,
         description: "Oxigraph does not use the longest match for tokens (e.g., it accepts GROUPBY, \
-                      PREFIX:<p:>, ?x<?a&&?b>?y, and - 1 as a literal)",
+                      PREFIX:<p:>, GRAPH:{}, ?x<?a&&?b>?y, and - 1 as a literal)",
         kinds: &[FailureKind::Acceptance],
-        message: r"^valid\n.*found `(<[^>]*>|[A-Za-z]{8,}|[A-Za-z]+:|-)`",
+        message: r"^valid\n.*found `(<[^>]*>|[A-Za-z]{8,}|[A-Za-z]+:|-|\{|end of input)`",
         case: &[],
         not_in_case: &[],
     },
@@ -312,12 +312,44 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         not_in_case: &[],
     },
     KnownIssue {
+        id: "oxigraph-update-separators",
+        owner: Owner::Oxigraph,
+        description: "Oxigraph accepts updates that start with a semicolon",
+        kinds: &[FailureKind::Acceptance],
+        message: r"^valid\n.*expected an update operation .*found `;`",
+        case: &[],
+        not_in_case: &[],
+    },
+    KnownIssue {
+        id: "oxigraph-boolean-keywords",
+        owner: Owner::Oxigraph,
+        description: "Oxigraph matches true and false case-sensitively. All keywords except for `a` are \
+                      case-insensitive",
+        kinds: &[FailureKind::Acceptance],
+        message: r"^invalid\n",
+        case: &[
+            r"(?i)\b(true|false)\b",
+            r"T(?i:rue)|F(?i:alse)|tR|trU|truE|fA|faL|falS|falsE",
+        ],
+        not_in_case: &[],
+    },
+    KnownIssue {
+        id: "alias-in-scope-with-group-by",
+        owner: Owner::Disputed,
+        description: "RDF Fusion rejects SELECT (1 AS ?x) if the pattern contains ?x, even if ?x is not \
+                      visible because of a GROUP BY",
+        kinds: &[FailureKind::Acceptance],
+        message: r"^valid\n.*already in-scope and cannot be reassigned",
+        case: &[r"(?i)GROUP\s*BY|COUNT|SUM|AVG|MIN|MAX|SAMPLE|GROUP_CONCAT"],
+        not_in_case: &[],
+    },
+    KnownIssue {
         id: "relative-prefix-without-base",
         owner: Owner::Disputed,
-        description: "RDF Fusion accepts unused relative IRIs in PREFIX without a base IRI",
+        description: "RDF Fusion accepts unused relative IRIs in PREFIX and BASE without a base IRI",
         kinds: &[FailureKind::Acceptance],
         message: r"^invalid\n.*IRI parsing failed",
-        case: &[r"(?i)PREFIX"],
+        case: &[r"(?i)PREFIX|BASE"],
         not_in_case: &[],
     },
 ];

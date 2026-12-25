@@ -6,7 +6,7 @@ use rdf_fusion_fuzz::known::KNOWN_ISSUES;
 use rdf_fusion_fuzz::minimize::MinimizeOptions;
 use rdf_fusion_fuzz::runner::{Finding, Runner};
 use rdf_fusion_fuzz::supervisor::{RunOptions, run, run_worker};
-use rdf_fusion_fuzz::target::cli::BINARY;
+use rdf_fusion_fuzz::targets::cli::BINARY;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
