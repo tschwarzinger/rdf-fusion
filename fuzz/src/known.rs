@@ -92,10 +92,10 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
     KnownIssue {
         id: "oxigraph-arguments-with-space",
         owner: Owner::Oxigraph,
-        description: "Oxigraph rejects white space before the argument list of COALESCE and CONCAT",
+        description: "Oxigraph rejects white space before the argument list of BNODE, COALESCE, and CONCAT",
         kinds: &[FailureKind::Acceptance],
         message: r"^invalid\n",
-        case: &[r"(?i)\b(COALESCE|CONCAT)\s+\("],
+        case: &[r"(?i)\b(BNODE|COALESCE|CONCAT)\s+\("],
         not_in_case: &[],
     },
     KnownIssue {
@@ -253,7 +253,7 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
                       expression is an error",
         kinds: &[FailureKind::Acceptance],
         message: r"^valid\n.*(Unknown function or aggregate|does not support zero arguments)",
-        case: &[r"\("],
+        case: &[],
         not_in_case: &[],
     },
     KnownIssue {
@@ -280,7 +280,7 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         description: "Oxigraph does not use the longest match for tokens (e.g., it accepts GROUPBY, \
                       PREFIX:<p:>, GRAPH:{}, ?x<?a&&?b>?y, and - 1 as a literal)",
         kinds: &[FailureKind::Acceptance],
-        message: r"^valid\n.*(row values defined here|found `(<[^>]*>|[A-Za-z0-9]{6,}|[A-Za-z]+:|-|\{|end of input)`)",
+        message: r"^valid\n.*(row values defined here|found `(<[^>]*>|[A-Za-z0-9]{6,}|[A-Za-z]+:|-|\{|end of input)`|function or aggregate: (LIMIT|OFFSET)\d+)",
         case: &[],
         not_in_case: &[],
     },

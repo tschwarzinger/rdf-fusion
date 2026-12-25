@@ -181,12 +181,9 @@ impl ParserCase {
         let text = self.text.as_str();
         let parsed = self.print_parsed(text);
         if let Ok(printed) = &parsed {
-            // Rows with a wrong number of values are rejected after parsing.
-            let is_printable = !matches!(
-                self.plan(text),
-                Err(error) if error.contains("row values defined here")
-            );
-            if is_printable {
+            // `VALUES (?x) { () }` is only rejected after parsing.
+            let has_empty_row = printed.contains("{  }");
+            if !has_empty_row {
                 self.check_pretty_printing(printed)?;
             }
         }
