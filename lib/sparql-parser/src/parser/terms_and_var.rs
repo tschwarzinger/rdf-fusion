@@ -72,9 +72,7 @@ impl<'a> SparqlParser<'a> {
     /// ```
     pub fn parse_graph_term(&mut self) -> Result<VarOrTerm<'a>, SparqlSyntaxError> {
         match self.peek().map(|token| token.value) {
-            Some(v) if v.is_iri() => Ok(VarOrTerm::Iri(
-                self.parse_iri().expect("peeked an iri token"),
-            )),
+            Some(v) if v.is_iri() => Ok(VarOrTerm::Iri(self.parse_iri()?)),
             Some(v) if v.is_string() => Ok(VarOrTerm::Literal(self.parse_rdf_literal()?)),
             Some(v) if v.is_numeric_literal() => {
                 // Fails for numbers that are out of range.
@@ -125,9 +123,7 @@ impl<'a> SparqlParser<'a> {
     /// ```
     pub fn parse_iri(&mut self) -> Result<Iri<'a>, SparqlSyntaxError> {
         match self.peek().map(|token| token.value) {
-            Some(v) if v.is_iriref() => Ok(Iri::IriRef(
-                self.parse_iriref().expect("peeked an IRI reference"),
-            )),
+            Some(v) if v.is_iriref() => Ok(Iri::IriRef(self.parse_iriref()?)),
             Some(v) if v.is_prefixed_name() => Ok(Iri::PrefixedName(
                 self.parse_prefixed_name().expect("peeked a prefixed name"),
             )),
@@ -444,6 +440,24 @@ mod tests {
             render(&parse("<http://example.org/s>", |p| p.parse_iri())),
             "<http://example.org/s>"
         );
+    }
+
+    #[test]
+    fn iri_with_invalid_escape_sequence() {
+        for query in [
+            "SELECT * { ?s [(<\\U0100E2F5>)] ?o }",
+            "SELECT * { [(<\\U0100E2F5>",
+            "SELECT * { ?s ?p <\\U0100E2F5> }",
+            "SELECT (<\\U0100E2F5>(1) AS ?x) { }",
+            "SELECT * { VALUES ?x { <\\U0100E2F5> } }",
+        ] {
+            assert!(
+                crate::SparqlParser::new(query, default_registry())
+                    .parse_query()
+                    .is_err(),
+                "{query}"
+            );
+        }
     }
 
     #[test]
