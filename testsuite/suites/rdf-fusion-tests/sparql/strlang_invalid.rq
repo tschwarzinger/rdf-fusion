@@ -1,0 +1,1 @@
+SELECT (STRLANG("a", "") AS ?x) (STRLANG("a", "a b") AS ?y) (STRLANG("a", "de") AS ?z) {}

@@ -47,6 +47,7 @@
         :exists_filter_with_optional_outer_variable
         :path_double_inverse
         :substr_arguments
+        :strlang_invalid
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -314,3 +315,10 @@
          [ qt:query  <substr_arguments.rq> ;
            qt:data   <substr_arguments.ttl> ] ;
     mf:result  <substr_arguments.srx> .
+
+:strlang_invalid rdf:type mf:QueryEvaluationTest ;
+    mf:name "STRLANG with invalid language tags" ;
+    mf:action
+         [ qt:query  <strlang_invalid.rq> ;
+           qt:data   <strlang_invalid.ttl> ] ;
+    mf:result  <strlang_invalid.srx> .

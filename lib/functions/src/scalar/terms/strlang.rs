@@ -8,9 +8,9 @@ use datafusion::common::exec_err;
 use datafusion::logical_expr::{
     ColumnarValue, ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl, Signature, Volatility,
 };
-use rdf_fusion_common::DFResult;
 use rdf_fusion_common::vocab::rdf::LANG_STRING;
 use rdf_fusion_common::vocab::xsd;
+use rdf_fusion_common::{DFResult, Literal};
 use rdf_fusion_encoding::plain_term::{PlainTermArray, PlainTermType};
 use rdf_fusion_encoding::{
     DowncastEncodingArgs, EncodingArray, EncodingName, RdfFusionEncodings, TermEncoding,
@@ -141,6 +141,7 @@ impl StrLangSparqlUDF {
                     && (lhs_dt.is_empty() || lhs_dt == xsd::STRING.as_str())
                     && rhs_lang_tag.is_empty()
                     && (rhs_dt.is_empty() || rhs_dt == xsd::STRING.as_str())
+                    && Literal::new_language_tagged_literal("", &rhs_lang_val).is_ok()
                 {
                     result_values.push(lhs_parts.value.value(i).to_string());
                     result_langs.push(rhs_lang_val);
