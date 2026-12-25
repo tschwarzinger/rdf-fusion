@@ -44,6 +44,13 @@ const MANIFESTS: &[&str] = &[
     "https://codeberg.org/rdf-fusion/rdf-fusion/raw/branch/main/testsuite/rdf-fusion-tests/sparql/manifest.ttl",
 ];
 
+/// The rules intentionally differ from DataFusion's rules for these tests, which cover bugs of
+/// DataFusion's rules.
+const TESTS_WITH_DIFFERENT_PLANS: &[&str] = &[
+    "#count_distinct_constant_without_solutions",
+    "#order_by_equal_variables_in_union",
+];
+
 const CONFIGS: &[(OptimizationLevel, usize)] = &[
     (OptimizationLevel::Default, 1),
     (OptimizationLevel::None, 1),
@@ -83,6 +90,9 @@ async fn verify_fast_paths_on_w3c_suites(store_factory: StoreFactory) -> Result<
             .ignore_tests_predicate(|test| {
                 test.kind.as_str()
                     != "http://www.w3.org/2001/sw/DataAccess/tests/test-manifest#QueryEvaluationTest"
+                    || TESTS_WITH_DIFFERENT_PLANS
+                        .iter()
+                        .any(|id| test.id.as_str().ends_with(id))
             })
             .with_test_factory(Arc::new(move |test, store_factory| {
                 let test = test.clone();

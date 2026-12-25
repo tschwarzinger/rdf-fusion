@@ -1,3 +1,4 @@
+use crate::sparql::optimizer::has_node;
 use datafusion::common::config::ConfigOptions;
 use datafusion::common::tree_node::{TreeNode, TreeNodeRecursion};
 use datafusion::physical_expr::expressions::Column;
@@ -11,6 +12,7 @@ use datafusion::physical_plan::projection::ProjectionExec;
 use datafusion::physical_plan::repartition::RepartitionExec;
 use datafusion::physical_plan::sorts::sort::SortExec;
 use datafusion::physical_plan::sorts::sort_preserving_merge::SortPreservingMergeExec;
+use datafusion::physical_plan::union::UnionExec;
 use datafusion::physical_plan::windows::{BoundedWindowAggExec, WindowAggExec};
 use datafusion::physical_plan::{ExecutionPlan, ExecutionPlanProperties};
 use rdf_fusion_common::DFResult;
@@ -31,6 +33,10 @@ use std::sync::Arc;
 /// - The ordering requirements of every operator are satisfied by its inputs.
 /// - Every [`SortExec`] is a necessary top-k sort whose input is unordered and cannot absorb the
 ///   sort via sort pushdown.
+///
+/// [`UnionExec`] does not know that two columns are equal in an input. If the rule sorts this input,
+/// the order can be expressed with the column that is not equal in the other inputs. Then, the order
+/// of the union is unknown, and the plan is invalid. In this case, the result of the union is sorted.
 #[derive(Debug, Default)]
 pub struct SkippableEnsureRequirements(EnsureRequirements);
 
@@ -90,6 +96,12 @@ fn requirements_are_satisfied(node: &Arc<dyn ExecutionPlan>) -> DFResult<bool> {
         }
     }
     Ok(true)
+}
+
+/// Returns whether the ordering requirements of all operators in `plan` are satisfied.
+fn all_requirements_are_satisfied(plan: &Arc<dyn ExecutionPlan>) -> DFResult<bool> {
+    let is_violated = plan.exists(|node| Ok(!requirements_are_satisfied(node)?))?;
+    Ok(!is_violated)
 }
 
 /// Returns whether `node` is a [`SortExec`] that [`EnsureRequirements`] may rewrite, remove, or
@@ -158,7 +170,15 @@ impl PhysicalOptimizerRule for SkippableEnsureRequirements {
         if Self::can_skip(&plan, context.config_options())? {
             return Ok(plan);
         }
-        self.0.optimize_with_context(plan, context)
+
+        let result = self.0.optimize_with_context(Arc::clone(&plan), context)?;
+        if !has_node::<UnionExec>(&result)? || all_requirements_are_satisfied(&result)? {
+            return Ok(result);
+        }
+        let mut config = context.config_options().clone();
+        config.optimizer.repartition_sorts = false;
+        self.0
+            .optimize_with_context(plan, &ConfigOnlyContext::new(&config))
     }
 
     fn name(&self) -> &str {
@@ -184,7 +204,6 @@ mod tests {
     use datafusion::physical_optimizer::output_requirements::OutputRequirements;
     use datafusion::physical_plan::empty::EmptyExec;
     use datafusion::physical_plan::projection::ProjectionExpr;
-    use datafusion::physical_plan::union::UnionExec;
 
     #[test]
     fn skippable_ensure_requirements_skips_satisfied_single_partition_topk() {

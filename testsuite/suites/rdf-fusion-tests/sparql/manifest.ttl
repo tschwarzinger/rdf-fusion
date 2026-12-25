@@ -67,6 +67,7 @@
         :compare_durations
         :exists_with_different_encodings
         :group_by_repeated_variable
+        :order_by_equal_variables_in_union
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -481,3 +482,10 @@
          [ qt:query  <group_by_repeated_variable.rq> ;
            qt:data   <group_by_repeated_variable.ttl> ] ;
     mf:result  <group_by_repeated_variable.srx> .
+
+:order_by_equal_variables_in_union rdf:type mf:QueryEvaluationTest ;
+    mf:name "ORDER BY for a UNION in which two variables are equal in one operand" ;
+    mf:action
+         [ qt:query  <order_by_equal_variables_in_union.rq> ;
+           qt:data   <order_by_equal_variables_in_union.ttl> ] ;
+    mf:result  <order_by_equal_variables_in_union.srx> .

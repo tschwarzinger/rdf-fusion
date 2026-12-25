@@ -1,0 +1,2 @@
+PREFIX : <http://example.org/>
+SELECT ?x { { BIND(1 AS ?x) } UNION { ?s :p ?y BIND(?y AS ?x) } } ORDER BY ?y
