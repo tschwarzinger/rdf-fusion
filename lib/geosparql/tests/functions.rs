@@ -152,9 +152,9 @@ async fn simple_features_relations() -> TestResult {
             "Intersects Overlaps",
         ),
         ("MULTIPOINT((1 1),(9 9))", SQUARE, "Intersects Crosses"),
-        // The standard defines the relations by common points. Empty geometries have none.
+        // Empty geometries contain the same (i.e., no) points but do not have common points.
         ("POINT EMPTY", SQUARE, "Disjoint"),
-        ("POINT EMPTY", "", "Disjoint"),
+        ("POINT EMPTY", "", "Equals Disjoint"),
         // Only two relations are defined for geometry collections.
         (
             "GEOMETRYCOLLECTION(POINT(1 1),LINESTRING(8 8,9 9))",

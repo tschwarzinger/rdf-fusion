@@ -493,8 +493,12 @@ fn create_spatial_predicate(
 ) -> Vec<Expr> {
     match predicate {
         SpatialPredicate::Relation { relation, lhs, rhs } => {
-            let operand = JoinOperand::Geometry {
-                allow_collections: relation.supports_collections(),
+            let operand = if *relation == Relation::SfEquals {
+                JoinOperand::GeometryForEquality
+            } else {
+                JoinOperand::Geometry {
+                    allow_collections: relation.supports_collections(),
+                }
             };
             let geometry = |side: &mut Side<'_>, expr| {
                 let value = side.value(expr);

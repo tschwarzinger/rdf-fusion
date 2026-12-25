@@ -3,7 +3,7 @@
 use crate::family::{GeometryFamily, GeometryFamilyArray};
 use crate::functions::{check_crs, to_doubles, to_units};
 use crate::metric::{angular_distance_bounds, distance_bounds};
-use crate::relation::prepare_operand;
+use crate::relation::{prepare_operand, replace_empty_geometries};
 use crate::sedona::geometry_field;
 use crate::units::Unit;
 use datafusion::arrow::array::{
@@ -29,6 +29,9 @@ pub enum JoinOperand {
         /// Whether geometry collections are allowed.
         allow_collections: bool,
     },
+    /// The geometry (as WKB) for [`Relation::SfEquals`](crate::relation::Relation::SfEquals),
+    /// which also holds for two empty geometries.
+    GeometryForEquality,
     /// A geometry (as WKB) that intersects all geometries within a distance. The arguments are the
     /// geometry, the distance, and the unit.
     DistanceBounds,
@@ -42,6 +45,7 @@ impl JoinOperand {
         let data_type = encodings.typed_family().data_type().clone();
         let (name, arity) = match self {
             JoinOperand::Geometry { .. } => ("geosparql_geometry", 1),
+            JoinOperand::GeometryForEquality => ("geosparql_geometry_for_equality", 1),
             JoinOperand::DistanceBounds => ("geosparql_distance_bounds", 3),
             JoinOperand::Crs => ("geosparql_crs", 1),
         };
@@ -55,10 +59,8 @@ impl JoinOperand {
 
     fn data_type(self) -> DataType {
         match self {
-            JoinOperand::Geometry { .. } | JoinOperand::DistanceBounds => {
-                DataType::Binary
-            }
             JoinOperand::Crs => DataType::Utf8,
+            _ => DataType::Binary,
         }
     }
 
@@ -74,6 +76,9 @@ impl JoinOperand {
             JoinOperand::Geometry { allow_collections } => {
                 Arc::new(prepare_operand(geometries.wkb(), allow_collections)?)
             }
+            JoinOperand::GeometryForEquality => Arc::new(replace_empty_geometries(
+                &prepare_operand(geometries.wkb(), false)?,
+            )?),
             JoinOperand::DistanceBounds => Arc::new(bounds(&geometries, children)?),
             JoinOperand::Crs => Arc::new(StringArray::clone(geometries.crs())),
         })
@@ -131,11 +136,9 @@ impl ScalarUDFImpl for JoinOperandUdf {
 
     fn return_field_from_args(&self, _args: ReturnFieldArgs) -> DFResult<FieldRef> {
         Ok(Arc::new(match self.operand {
-            // SedonaDB requires the metadata of the field.
-            JoinOperand::Geometry { .. } | JoinOperand::DistanceBounds => {
-                geometry_field(self.name)
-            }
             JoinOperand::Crs => Field::new(self.name, DataType::Utf8, true),
+            // SedonaDB requires the metadata of the field.
+            _ => geometry_field(self.name),
         }))
     }
 

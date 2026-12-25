@@ -3,7 +3,6 @@
 use crate::geometry::read_geometry;
 use crate::sedona::{Arg, call_boolean, call_relate};
 use datafusion::arrow::array::{Array, BinaryArray, BooleanArray};
-use datafusion::arrow::compute::and;
 use geo_traits::{
     CoordTrait, GeometryCollectionTrait, GeometryTrait, GeometryType, LineStringTrait,
     MultiLineStringTrait, MultiPointTrait, MultiPolygonTrait, PointTrait, PolygonTrait,
@@ -114,7 +113,8 @@ impl Relation {
         use Evaluation::{Patterns, Predicate};
         match self {
             // The pattern in the standard (TFFFTFFFT) can never match points and closed lines, as
-            // their boundary is empty. We use the definition of the Simple Features standard.
+            // their boundary is empty. We use the definition of the Simple Features standard: each
+            // geometry contains the other one. Hence, empty geometries are equal.
             Relation::SfEquals => Predicate("st_equals"),
             Relation::SfDisjoint => Predicate("st_disjoint"),
             Relation::SfIntersects => Predicate("st_intersects"),
@@ -168,12 +168,6 @@ impl Relation {
     pub fn evaluate(self, lhs: Arg, rhs: Arg, num_rows: usize) -> AResult<BooleanArray> {
         let args = [lhs, rhs];
         match self.evaluation() {
-            // GEOS considers empty geometries to be equal, but the patterns of both standards
-            // require a common point.
-            Evaluation::Predicate(name) if self == Relation::SfEquals => and(
-                &call_boolean(name, &args, num_rows)?,
-                &call_boolean("st_intersects", &args, num_rows)?,
-            ),
             Evaluation::Predicate(name) => call_boolean(name, &args, num_rows),
             Evaluation::Patterns(patterns) => Ok(call_relate(&args, num_rows)?
                 .iter()
@@ -255,6 +249,24 @@ pub fn prepare_operand(
         .zip(&is_valid)
         .map(|(wkb, is_valid)| wkb.filter(|_| is_valid == Some(true)))
         .collect())
+}
+
+/// Replaces empty geometries with a point outside any coordinate system.
+///
+/// Spatial indexes do not contain empty geometries. For [`Relation::SfEquals`], which holds for two
+/// empty geometries, this replacement leads to the same result. No meaningful geometry in a supported
+/// CRS is equal to this point.
+pub fn replace_empty_geometries(geometries: &BinaryArray) -> AResult<BinaryArray> {
+    // The bounding boxes in SedonaDB's index have single precision.
+    let point =
+        crate::geometry::parse_wkt_literal("POINT(1e30 1e30)").map(|(wkb, _)| wkb);
+    geometries
+        .iter()
+        .map(|wkb| match wkb {
+            Some(wkb) if is_empty(&read_geometry(wkb)?) => Ok(point.clone()),
+            wkb => Ok(wkb.map(<[u8]>::to_vec)),
+        })
+        .collect()
 }
 
 /// Returns whether the geometry does not have any coordinates.
