@@ -286,6 +286,16 @@ impl ParquetQuadScanExec {
     }
 }
 
+/// Lets the sibling partitions start before this partition starts to decode.
+///
+/// The partition that initializes a shared cell wakes the partitions waiting for it. Tokio puts the
+/// last one into the LIFO slot of the current worker, from which no other worker can steal it.
+/// Without yielding, it would only start once this partition returns to the scheduler, which can
+/// take as long as the entire scan if most rows are filtered while decoding.
+async fn yield_to_siblings() {
+    tokio::task::yield_now().await;
+}
+
 /// The number of rows of each row group of a file. Attached to the files by eager pruning.
 pub(crate) struct RowGroupRows(pub(crate) Vec<usize>);
 
@@ -488,6 +498,7 @@ impl ExecutionPlan for ParquetQuadScanExec {
             if switching_enabled && let Some(switch) = &planned.quad_table_switch {
                 let decision = switch.decision(&planned, keyed, &context).await;
                 if let SwitchDecision::Switched(switched) = decision.as_ref() {
+                    yield_to_siblings().await;
                     let plan = switched.scan();
                     let num_partitions =
                         plan.properties().output_partitioning().partition_count();
@@ -499,6 +510,7 @@ impl ExecutionPlan for ParquetQuadScanExec {
                     };
                 }
             }
+            yield_to_siblings().await;
             keyed
                 .map_or(&planned.inner, |keyed| &keyed.scan)
                 .execute(partition, context)
