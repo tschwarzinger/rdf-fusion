@@ -653,6 +653,13 @@ impl GraphPatternRewriter {
             .map(|f| f.name().as_str())
             .collect();
 
+        if is_star && !modifier.group_clause.is_empty() {
+            return Err(SparqlParseError::new(
+                select_clause.bindings.span,
+                "SELECT * cannot be used with GROUP BY",
+            ));
+        }
+
         if has_grouping {
             if is_star {
                 for f in pre_group_schema.fields() {
