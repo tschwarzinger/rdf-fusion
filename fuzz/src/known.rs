@@ -110,6 +110,16 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         not_in_case: &[],
     },
     KnownIssue {
+        id: "graph-subquery-without-graph-variable",
+        owner: Owner::RdfFusion,
+        description: "The triple patterns of a subquery in GRAPH ?g { SELECT ... } are matched against \
+                      different graphs if the subquery does not project ?g",
+        kinds: &[FailureKind::WrongResult],
+        message: r"^(oxigraph|query|server|quads|update)\n",
+        case: &[r"(?is)\bGRAPH\s*[?$]\w+\s*\{.*\bSELECT\b"],
+        not_in_case: &[],
+    },
+    KnownIssue {
         id: "graph-aggregate-without-graph",
         owner: Owner::RdfFusion,
         description: "GRAPH with an aggregate without GROUP BY returns a solution if no graph \
@@ -178,7 +188,7 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         kinds: &[FailureKind::WrongResult],
         message: r"^(oxigraph|query|server|quads|update)\n",
         case: &[
-            r"(?i)\bCOUNT\s*\(\s*(DISTINCT\s*)?[^?*\s][^{}]*\)\s*([-+*/=<>!]|&&|\|\|)|([-+*/=<>!,]|&&|\|\|)\s*COUNT\s*\(\s*(DISTINCT\s*)?[^?*\s]",
+            r"(?i)\bCOUNT\s*\(\s*(DISTINCT\s*)?([^?*\s]|\?\w+\s*[^\s)\w])[^{}]*\)\s*([-+*/=<>!]|&&|\|\|)|([-+*/=<>!,]|&&|\|\|)\s*COUNT\s*\(\s*(DISTINCT\s*)?[^?*\s]",
         ],
         not_in_case: &[],
     },
@@ -246,7 +256,8 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         kinds: &[FailureKind::WrongResult],
         message: r"^(oxigraph|query|server|quads|update)\n",
         case: &[r"[^<\s]\s+[<>]=?\s"],
-        not_in_case: &["\""],
+        // The data can contain literals if they are not compared.
+        not_in_case: &[r#"[<>]=?\s+"|"(\^\^\S+)?\s+[<>]=?\s"#],
     },
     KnownIssue {
         id: "equality-of-incompatible-literals",
