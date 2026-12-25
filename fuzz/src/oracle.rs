@@ -40,6 +40,9 @@ pub fn convert_error(error: &QueryEvaluationError) -> EvaluationError {
     match error {
         _ if message.contains("not implemented")
             || message.contains("not yet implemented")
+            // RDF Fusion rejects these functions during the planning.
+            || message.contains("Unknown function or aggregate")
+            || message.contains("No function matches the given name")
             || message.contains("elements are not supported")
             || message.contains("operators are not supported") =>
         {

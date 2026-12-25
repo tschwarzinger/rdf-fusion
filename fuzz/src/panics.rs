@@ -3,6 +3,12 @@
 use std::backtrace::Backtrace;
 use std::sync::{Arc, Mutex, PoisonError};
 
+/// The functions in which RDF Fusion catches the panics of its dependencies.
+const CAUGHT_IN: &[&str] = &[
+    "metadata::DFParquetMetadata>::fetch_metadata",
+    "rdf_fusion_storage_parquet::reader::validate_footer",
+];
+
 /// Records the panics of all threads.
 ///
 /// DataFusion runs parts of a query in separate tasks and turns their panics into errors. Hence,
@@ -26,6 +32,16 @@ impl PanicRecorder {
             // Panics in the standard library (e.g., `unwrap`) already have the location of the
             // caller. For dependencies, the frames of RDF Fusion are more helpful.
             let backtrace = Backtrace::force_capture().to_string();
+            if std::env::var_os("RUST_BACKTRACE").is_some() {
+                eprintln!("{message}\n{backtrace}");
+            }
+            // Catches the panics of the parquet crate for corrupt files.
+            if CAUGHT_IN
+                .iter()
+                .any(|function| backtrace.contains(function))
+            {
+                return;
+            }
             let frames = backtrace
                 .lines()
                 .map(str::trim)

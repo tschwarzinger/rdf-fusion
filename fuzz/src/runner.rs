@@ -131,7 +131,15 @@ impl Runner {
 
 impl Drop for Runner {
     fn drop(&mut self) {
-        // Restores the default hook, such that failing assertions of tests are printed.
-        drop(std::panic::take_hook());
+        if std::thread::panicking() {
+            // The hook cannot be replaced. It did not print the message.
+            eprintln!(
+                "The fuzzer panicked: {}",
+                self.panics.take().unwrap_or_default()
+            );
+        } else {
+            // Restores the default hook, such that failing assertions of tests are printed.
+            drop(std::panic::take_hook());
+        }
     }
 }

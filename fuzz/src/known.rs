@@ -31,6 +31,8 @@ pub struct KnownIssue {
     pub message: &'static str,
     /// Regular expressions that must all match the text of the minimized case.
     pub case: &'static [&'static str],
+    /// Regular expressions that must not match the text of the minimized case.
+    pub not_in_case: &'static [&'static str],
 }
 
 /// The known issues.
@@ -40,8 +42,9 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         owner: Owner::RdfFusion,
         description: "GRAPH with an empty group returns a solution if no graph matches",
         kinds: &[FailureKind::WrongResult],
-        message: r"^(oxigraph|query|server)\n",
+        message: r"^(oxigraph|query|server|quads|update)\n",
         case: &[r"(?i)\bGRAPH\s+\S+\s*\{\s*\}"],
+        not_in_case: &[],
     },
     KnownIssue {
         id: "oxigraph-path-alternative-duplicates",
@@ -50,17 +53,124 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
                       the specification, an alternative is a UNION (e.g., :p|:p returns two solutions \
                       per triple)",
         kinds: &[FailureKind::WrongResult],
-        message: r"^(oxigraph|query|server)\n(unexpected [^\n]*(\n|$))+",
+        message: r"^(oxigraph|query|server|quads|update)\n(unexpected [^\n]*(\n|$))+",
         case: &[r"[^|]\|[^|]"],
+        not_in_case: &[],
     },
     KnownIssue {
-        id: "oxigraph-zero-length-path-literal",
+        id: "oxigraph-zero-length-path-constant",
         owner: Owner::Oxigraph,
-        description: "Oxigraph does not return the zero-length path of a constant literal. According \
-                      to the specification, constants always have a zero-length path",
+        description: "Oxigraph does not return the zero-length path of a constant that is not part \
+                      of the graph. According to the specification, constants always have a \
+                      zero-length path",
         kinds: &[FailureKind::WrongResult],
-        message: r"^(oxigraph|query|server)\n",
-        case: &[r#"[?*]\s*\)*\s+("|'|[-+.]?\d|true|false)"#],
+        message: r"^(oxigraph|query|server|quads|update)\n",
+        case: &[
+            r#"([?*]\s*\)*\s+(:|<|"|'|[-+.]?\d|true|false))|((:\w+|>|"\S*|\d|true|false)\s+[(^]*\s*[:<][^{}]*[*?]\s*\)*\s)"#,
+        ],
+        not_in_case: &[],
+    },
+    KnownIssue {
+        id: "oxigraph-construct-where-group-by",
+        owner: Owner::Oxigraph,
+        description: "Oxigraph rejects CONSTRUCT WHERE with GROUP BY",
+        kinds: &[FailureKind::Acceptance],
+        message: r"SELECT \* is not authorized with GROUP BY",
+        case: &[r"(?i)CONSTRUCT[^{}]*WHERE"],
+        not_in_case: &[],
+    },
+    KnownIssue {
+        id: "graph-aggregate-without-graph",
+        owner: Owner::RdfFusion,
+        description: "GRAPH with an aggregate without GROUP BY returns a solution if no graph \
+                      matches",
+        kinds: &[FailureKind::WrongResult],
+        message: r"^(oxigraph|query|server|quads|update)\n",
+        case: &[
+            r"(?is)\bGRAPH\b.*\bSELECT\b.*\b(COUNT|SUM|AVG|MIN|MAX|SAMPLE|GROUP_CONCAT)\b",
+        ],
+        not_in_case: &[r"(?i)GROUP\s+BY"],
+    },
+    KnownIssue {
+        id: "oxigraph-count-error",
+        owner: Owner::Oxigraph,
+        description: "Oxigraph does not bind the result of a COUNT if the expression raises an \
+                      error. According to the specification, COUNT ignores errors",
+        kinds: &[FailureKind::WrongResult],
+        message: r#"^(oxigraph|query|server|quads|update)\n(?s).*unexpected [^\n]*"0"\^\^<[^>]*integer>"#,
+        case: &[r"(?i)\bCOUNT\s*\(\s*(DISTINCT\s*)?[^?*\s]"],
+        not_in_case: &[],
+    },
+    KnownIssue {
+        id: "oxigraph-boolean-order",
+        owner: Owner::Oxigraph,
+        description: "Oxigraph does not support <, >, <=, and >= for xsd:boolean",
+        kinds: &[FailureKind::WrongResult],
+        message: r"^(oxigraph|query|server|quads|update)\n(?s).*unexpected",
+        case: &[
+            r"[^<\s]\s+[<>]=?\s",
+            r"(?i)true|false|sameTerm|BOUND|\bIS|CONTAINS|STRSTARTS|STRENDS|REGEX|LANGMATCHES|EXISTS|!",
+        ],
+        not_in_case: &[],
+    },
+    KnownIssue {
+        id: "oxigraph-blank-node-scope",
+        owner: Owner::Oxigraph,
+        description: "Oxigraph accepts blank node labels that are used in several basic graph \
+                      patterns if the patterns are separated by VALUES",
+        kinds: &[FailureKind::Acceptance],
+        message: r"Blank node label",
+        case: &[r"(?i)VALUES"],
+        not_in_case: &[],
+    },
+    KnownIssue {
+        id: "comparison-of-iris",
+        owner: Owner::Disputed,
+        description: "RDF Fusion supports <, >, <=, and >= for IRIs. The specification does not \
+                      define these operators but allows additional ones",
+        kinds: &[FailureKind::WrongResult],
+        message: r"^(oxigraph|query|server|quads|update)\n",
+        case: &[r"[^<\s]\s+[<>]=?\s"],
+        not_in_case: &["\""],
+    },
+    KnownIssue {
+        id: "equality-of-incompatible-literals",
+        owner: Owner::Disputed,
+        description: "Comparing two literals with incompatible data types (e.g., \"a\" = 1) is an \
+                      error in SPARQL 1.1. Oxigraph returns false",
+        kinds: &[FailureKind::WrongResult],
+        message: r"^(oxigraph|query|server|quads|update)\n",
+        case: &[r"(?i)[^!<>]=|\bIN\b"],
+        not_in_case: &[],
+    },
+    KnownIssue {
+        id: "min-max-of-incomparable-terms",
+        owner: Owner::Disputed,
+        description: "The specification does not define the MIN and MAX of terms that are \
+                      incomparable (e.g., a string and a date)",
+        kinds: &[FailureKind::WrongResult],
+        message: r"^(oxigraph|query|server|quads|update)\n",
+        case: &[r"(?i)\b(MIN|MAX)\b"],
+        not_in_case: &[],
+    },
+    KnownIssue {
+        id: "order-by-variable-that-is-not-grouped",
+        owner: Owner::Disputed,
+        description: "RDF Fusion rejects an ORDER BY with a variable that is neither grouped nor \
+                      aggregated. The specification can be read as using a sample of the values",
+        kinds: &[FailureKind::Acceptance],
+        message: r"in ORDER BY is not grouped or aggregated",
+        case: &[],
+        not_in_case: &[],
+    },
+    KnownIssue {
+        id: "graph-variable-assigned-in-pattern",
+        owner: Owner::RdfFusion,
+        description: "A BIND to the variable of the enclosing GRAPH is rejected",
+        kinds: &[FailureKind::Acceptance],
+        message: r"already exists in schema",
+        case: &[r"(?i)\bGRAPH\s*[?$]"],
+        not_in_case: &[],
     },
     KnownIssue {
         id: "oxigraph-group-by-alias",
@@ -68,8 +178,9 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         description: "Oxigraph rejects the projection of a variable that is introduced by GROUP BY \
                       (expression AS ?variable)",
         kinds: &[FailureKind::Acceptance],
-        message: r"The SELECT contains a variable that is unbound",
+        message: r"^invalid\n",
         case: &[r"(?i)GROUP\s+BY[^{}]*\bAS\b"],
+        not_in_case: &[],
     },
     KnownIssue {
         id: "sparql-12-repeated-unary-operators",
@@ -79,17 +190,26 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         kinds: &[FailureKind::Acceptance],
         message: r"^invalid\n",
         case: &[r"[-+!]\s*[-+!]"],
+        not_in_case: &[],
     },
 ];
 
 /// Returns the known issue that is the reason for a failure of a (minimized) case.
 pub fn find_known_issue(case: &Case, failure: &Failure) -> Option<&'static KnownIssue> {
     let message = format!("{}\n{}", failure.check, failure.message);
-    let text = case.to_string();
+    // Only the last step of a sequence of updates is relevant.
+    let text = match failure.message.split_once("\nafter Update(") {
+        Some((_, step)) => step.replace("\\\"", "\""),
+        None => case.to_string(),
+    };
     KNOWN_ISSUES.iter().find(|issue| {
         issue.kinds.contains(&failure.kind)
             && matches(issue.message, &message)
             && issue.case.iter().all(|pattern| matches(pattern, &text))
+            && !issue
+                .not_in_case
+                .iter()
+                .any(|pattern| matches(pattern, &text))
     })
 }
 
@@ -107,7 +227,12 @@ mod tests {
     fn patterns_are_valid_and_ids_are_unique() {
         for (i, issue) in KNOWN_ISSUES.iter().enumerate() {
             assert!(KNOWN_ISSUES[..i].iter().all(|other| other.id != issue.id));
-            for pattern in issue.case.iter().chain([&issue.message]) {
+            for pattern in issue
+                .case
+                .iter()
+                .chain(issue.not_in_case)
+                .chain([&issue.message])
+            {
                 Regex::new(pattern).expect(issue.id);
             }
         }

@@ -79,7 +79,11 @@ impl<F: FnMut(&Case) -> bool> Minimizer<F> {
     }
 
     fn minimize_part(&mut self, index: usize) {
-        match self.case.parts().swap_remove(index) {
+        // The number of parts can depend on the content of other parts.
+        let Some(part) = self.case.parts().into_iter().nth(index) else {
+            return;
+        };
+        match part {
             Part::Items(items) => {
                 self.remove_ranges(items, &|items| Part::Items(items.to_vec()), index);
             }
