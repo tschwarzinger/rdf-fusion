@@ -455,34 +455,7 @@ impl SparqlPrettyPrintable for GraphPatternElement<'_> {
             }
             GraphPatternElement::Filter(e) => {
                 write!(f, "FILTER ")?;
-                let already_has_parens = matches!(
-                    e.value,
-                    Expression::Function(_)
-                        | Expression::Exists(_)
-                        | Expression::NotExists(_)
-                        | Expression::Equal(..)
-                        | Expression::NotEqual(..)
-                        | Expression::Less(..)
-                        | Expression::LessOrEqual(..)
-                        | Expression::Greater(..)
-                        | Expression::GreaterOrEqual(..)
-                        | Expression::And(..)
-                        | Expression::Or(..)
-                        | Expression::Add(..)
-                        | Expression::Subtract(..)
-                        | Expression::Multiply(..)
-                        | Expression::Divide(..)
-                        | Expression::In(..)
-                        | Expression::NotIn(..)
-                );
-                if !already_has_parens {
-                    write!(f, "(")?;
-                }
-                e.pretty_print(f)?;
-                if !already_has_parens {
-                    write!(f, ")")?;
-                }
-                Ok(())
+                render_constraint(f, e)
             }
             GraphPatternElement::Bind(e, var) => {
                 write!(f, "BIND(")?;
@@ -653,6 +626,38 @@ impl SparqlPrettyPrintable for Expression<'_> {
                 write!(f, ")")
             }
         }
+    }
+}
+
+/// Renders a `Constraint`. Adds parentheses to expressions that require them.
+fn render_constraint(
+    f: &mut Formatter<'_>,
+    expression: &Spanned<Expression<'_>>,
+) -> fmt::Result {
+    let requires_parentheses = matches!(
+        expression.value,
+        Expression::Not(_)
+            | Expression::UnaryPlus(_)
+            | Expression::UnaryMinus(_)
+            | Expression::Iri(_)
+            | Expression::Literal(_)
+            | Expression::Var(_)
+    );
+    if requires_parentheses {
+        write!(f, "({})", pretty_printable(expression))
+    } else {
+        expression.pretty_print(f)
+    }
+}
+
+/// Renders a variable or a `Constraint`.
+fn render_variable_or_constraint(
+    f: &mut Formatter<'_>,
+    expression: &Spanned<Expression<'_>>,
+) -> fmt::Result {
+    match &expression.value {
+        Expression::Var(var) => var.pretty_print(f),
+        _ => render_constraint(f, expression),
     }
 }
 
@@ -1124,7 +1129,7 @@ impl SparqlPrettyPrintable for OrderCondition<'_> {
         match self {
             OrderCondition::Asc(e) => write!(f, "ASC({})", pretty_printable(&e)),
             OrderCondition::Desc(e) => write!(f, "DESC({})", pretty_printable(&e)),
-            OrderCondition::Plain(e) => e.pretty_print(f),
+            OrderCondition::Plain(e) => render_variable_or_constraint(f, e),
         }
     }
 }
@@ -1163,7 +1168,10 @@ fn render_solution_modifier(
                     pretty_printable(&expr),
                     pretty_printable(&v)
                 )?,
-                None => write!(f, " {}", pretty_printable(&expr))?,
+                None => {
+                    write!(f, " ")?;
+                    render_variable_or_constraint(f, expr)?;
+                }
             }
         }
         written = true;
@@ -1175,7 +1183,8 @@ fn render_solution_modifier(
         }
         write!(f, " HAVING")?;
         for expr in &modifier.having_clause {
-            write!(f, " {}", pretty_printable(&expr))?;
+            write!(f, " ")?;
+            render_constraint(f, expr)?;
         }
         written = true;
     }

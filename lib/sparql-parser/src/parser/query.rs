@@ -330,7 +330,7 @@ impl<'a> SparqlParser<'a> {
         let having_clause = if self.parse_keyword("HAVING") {
             let mut conditions = Vec::new();
             while !self.at_clause_boundary() {
-                conditions.push(self.parse_expr()?);
+                conditions.push(self.parse_constraint()?);
             }
             if conditions.is_empty() {
                 return self.expected("a condition after `HAVING`");
@@ -385,8 +385,7 @@ impl<'a> SparqlParser<'a> {
             self.expect_operator(")")?;
             Ok((expr, var))
         } else {
-            let expr = self.parse_expr()?;
-            Ok((expr, None))
+            Ok((self.parse_variable_or_constraint()?, None))
         }
     }
 
@@ -404,8 +403,27 @@ impl<'a> SparqlParser<'a> {
         } else if self.peek_operator("(") {
             Ok(OrderCondition::Plain(self.parse_bracketted_expression()?))
         } else {
-            Ok(OrderCondition::Plain(self.parse_expr()?))
+            Ok(OrderCondition::Plain(self.parse_variable_or_constraint()?))
         }
+    }
+
+    /// Parses a variable or a `Constraint`. Operators must be within brackets.
+    fn parse_variable_or_constraint(
+        &mut self,
+    ) -> Result<Spanned<Expression<'a>>, SparqlSyntaxError> {
+        let start = self.current_span().start;
+        if matches!(
+            self.peek().map(|t| t.value),
+            Some(Token::Var1(_) | Token::Var2(_))
+        ) {
+            let var = self.parse_var()?;
+            let end = self.previous().map(|token| token.span.end).unwrap_or(start);
+            return Ok(Spanned {
+                value: Expression::Var(var),
+                span: Span::new(start, end),
+            });
+        }
+        self.parse_constraint()
     }
 
     /// Parses a `BrackettedExpression` (`'(' Expression ')'`).
@@ -500,6 +518,19 @@ mod tests {
             once, twice,
             "\npretty-printed output is not a stable round-trip for `{input}`:\n  once:  {once}\n  twice: {twice}"
         );
+    }
+
+    #[test]
+    fn modifier_conditions_require_brackets() {
+        for modifier in ["GROUP BY", "HAVING", "ORDER BY"] {
+            for condition in ["<a>", "?a + 1", "\"a\"", "STR(?a) = \"a\"", "?a ?b <a>"] {
+                let query = format!("SELECT * {{}} {modifier} {condition}");
+                let mut parser = SparqlParser::new(&query, default_registry());
+                assert!(parser.parse_query().is_err() || !parser.at_end(), "{query}");
+            }
+            assert_round_trip(&format!("SELECT * {{}} {modifier} (?a + 1) STR(?a)"));
+        }
+        assert_round_trip("SELECT * {} GROUP BY ?a ?b ORDER BY ?a DESC(?b) (<f>)");
     }
 
     #[test]

@@ -285,7 +285,9 @@ impl<'a> SparqlParser<'a> {
     /// ```text
     /// Constraint ::= BrackettedExpression | BuiltInCall | FunctionCall
     /// ```
-    fn parse_constraint(&mut self) -> Result<Spanned<Expression<'a>>, SparqlSyntaxError> {
+    pub(super) fn parse_constraint(
+        &mut self,
+    ) -> Result<Spanned<Expression<'a>>, SparqlSyntaxError> {
         let start = self.current_span().start;
         let expression = if self.consume_operator("(") {
             let inner = self.parse_expr()?;
