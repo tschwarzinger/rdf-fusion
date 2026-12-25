@@ -65,6 +65,7 @@
         :duration_data_types
         :group_by_duration
         :compare_durations
+        :exists_with_different_encodings
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -465,3 +466,10 @@
          [ qt:query  <compare_durations.rq> ;
            qt:data   <compare_durations.ttl> ] ;
     mf:result  <compare_durations.srx> .
+
+:exists_with_different_encodings rdf:type mf:QueryEvaluationTest ;
+    mf:name "Several EXISTS of which one uses the lexical form of a variable" ;
+    mf:action
+         [ qt:query  <exists_with_different_encodings.rq> ;
+           qt:data   <exists_with_different_encodings.ttl> ] ;
+    mf:result  <exists_with_different_encodings.srx> .

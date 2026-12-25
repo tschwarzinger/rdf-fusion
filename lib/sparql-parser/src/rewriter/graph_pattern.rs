@@ -2,6 +2,8 @@ use crate::ast;
 use crate::rewriter::{ExpressionRewriter, RewriterContext};
 use crate::span::{Span, Spanned};
 use crate::{DiagnosticsGroup, SparqlParseError, SparqlSyntaxError};
+use datafusion_common::arrow::datatypes::DataType;
+use datafusion_common::tree_node::{TreeNode, TreeNodeRecursion};
 use datafusion_common::{Column, DFSchema};
 use datafusion_expr::utils::conjunction;
 use datafusion_expr::{Expr, LogicalPlan, SortExpr, or};
@@ -20,7 +22,7 @@ use rdf_fusion_logical::{
     RdfFusionLogicalPlanBuilderContext,
 };
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -308,20 +310,37 @@ impl GraphPatternRewriter {
             .collect::<Vec<_>>();
         let plan = plan.decode_for_exprs(&filter_columns)?;
 
+        let Some(filter) = self.rewrite_filters(&plan, filters)? else {
+            return Ok(plan);
+        };
+        // If an `EXISTS` pattern requires a decoded column, all patterns must use the decoded column.
+        let conflicts = columns_with_different_encodings(&filter);
+        if conflicts.is_empty() {
+            return Ok(plan.filter(filter)?);
+        }
+        let plan = plan.decode_for_exprs(&conflicts)?;
+        match self.rewrite_filters(&plan, filters)? {
+            Some(filter) => Ok(plan.filter(filter)?),
+            None => Ok(plan),
+        }
+    }
+
+    /// Returns the conjunction of the `filters` for the solutions of `plan`.
+    fn rewrite_filters(
+        &self,
+        plan: &RdfFusionLogicalPlanBuilder,
+        filters: &[&ast::Expression<'_>],
+    ) -> Result<Option<Expr>, SparqlParseError> {
         let expr_builder_ctx = self
             .builder_context
             .expr_builder_context_with_schema(plan.schema());
         let expr_rewriter =
             ExpressionRewriter::new(self, expr_builder_ctx).with_input(plan.clone());
-        let actual_filters = filters
+        let filters = filters
             .iter()
             .map(|exp| expr_rewriter.rewrite_scalar_expr_to_boolean(exp))
             .collect::<Result<Vec<_>, _>>()?;
-        if let Some(filter) = conjunction(actual_filters) {
-            Ok(plan.filter(filter)?)
-        } else {
-            Ok(plan)
-        }
+        Ok(conjunction(filters))
     }
 
     /// Evaluates a graph pattern but DEFERS the application of FILTER expressions.
@@ -2097,6 +2116,33 @@ impl BlankNodeState {
         }
         Ok(())
     }
+}
+
+/// Returns the outer columns that the subqueries of `expr` use with several data types.
+fn columns_with_different_encodings(expr: &Expr) -> Vec<Expr> {
+    let mut data_types = BTreeMap::<Column, HashSet<DataType>>::new();
+    expr.apply(|expr| {
+        let subquery = match expr {
+            Expr::Exists(exists) => &exists.subquery,
+            Expr::ScalarSubquery(subquery) => subquery,
+            _ => return Ok(TreeNodeRecursion::Continue),
+        };
+        for column in &subquery.outer_ref_columns {
+            if let Expr::OuterReferenceColumn(field, column) = column {
+                data_types
+                    .entry(column.clone())
+                    .or_default()
+                    .insert(field.data_type().clone());
+            }
+        }
+        Ok(TreeNodeRecursion::Continue)
+    })
+    .expect("The closure does not return errors");
+    data_types
+        .into_iter()
+        .filter(|(_, data_types)| data_types.len() > 1)
+        .map(|(column, _)| Expr::Column(column))
+        .collect()
 }
 
 fn compute_default_active_graph(dataset: &QueryDataset) -> ActiveGraph {
