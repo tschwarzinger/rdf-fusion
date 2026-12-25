@@ -34,7 +34,53 @@ pub struct KnownIssue {
 }
 
 /// The known issues.
-pub const KNOWN_ISSUES: &[KnownIssue] = &[];
+pub const KNOWN_ISSUES: &[KnownIssue] = &[
+    KnownIssue {
+        id: "graph-empty-group",
+        owner: Owner::RdfFusion,
+        description: "GRAPH with an empty group returns a solution if no graph matches",
+        kinds: &[FailureKind::WrongResult],
+        message: r"^(oxigraph|query|server)\n",
+        case: &[r"(?i)\bGRAPH\s+\S+\s*\{\s*\}"],
+    },
+    KnownIssue {
+        id: "oxigraph-path-alternative-duplicates",
+        owner: Owner::Oxigraph,
+        description: "Oxigraph removes duplicates of alternatives in property paths. According to \
+                      the specification, an alternative is a UNION (e.g., :p|:p returns two solutions \
+                      per triple)",
+        kinds: &[FailureKind::WrongResult],
+        message: r"^(oxigraph|query|server)\n(unexpected [^\n]*(\n|$))+",
+        case: &[r"[^|]\|[^|]"],
+    },
+    KnownIssue {
+        id: "oxigraph-zero-length-path-literal",
+        owner: Owner::Oxigraph,
+        description: "Oxigraph does not return the zero-length path of a constant literal. According \
+                      to the specification, constants always have a zero-length path",
+        kinds: &[FailureKind::WrongResult],
+        message: r"^(oxigraph|query|server)\n",
+        case: &[r#"[?*]\s*\)*\s+("|'|[-+.]?\d|true|false)"#],
+    },
+    KnownIssue {
+        id: "oxigraph-group-by-alias",
+        owner: Owner::Oxigraph,
+        description: "Oxigraph rejects the projection of a variable that is introduced by GROUP BY \
+                      (expression AS ?variable)",
+        kinds: &[FailureKind::Acceptance],
+        message: r"The SELECT contains a variable that is unbound",
+        case: &[r"(?i)GROUP\s+BY[^{}]*\bAS\b"],
+    },
+    KnownIssue {
+        id: "sparql-12-repeated-unary-operators",
+        owner: Owner::Disputed,
+        description: "RDF Fusion accepts repeated unary operators such as !!?x. The grammar of SPARQL \
+                      1.1 does not allow them, but the one of SPARQL 1.2 does",
+        kinds: &[FailureKind::Acceptance],
+        message: r"^invalid\n",
+        case: &[r"[-+!]\s*[-+!]"],
+    },
+];
 
 /// Returns the known issue that is the reason for a failure of a (minimized) case.
 pub fn find_known_issue(case: &Case, failure: &Failure) -> Option<&'static KnownIssue> {

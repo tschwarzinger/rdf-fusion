@@ -39,7 +39,9 @@ pub fn convert_error(error: &QueryEvaluationError) -> EvaluationError {
     let message = error.to_string();
     match error {
         _ if message.contains("not implemented")
-            || message.contains("not yet implemented") =>
+            || message.contains("not yet implemented")
+            || message.contains("elements are not supported")
+            || message.contains("operators are not supported") =>
         {
             EvaluationError::Unsupported(message)
         }
