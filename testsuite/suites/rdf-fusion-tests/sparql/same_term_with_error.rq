@@ -1,0 +1,2 @@
+PREFIX : <http://example.org/>
+SELECT * { ?a :p ?b . ?c :q ?d FILTER(!COALESCE(sameTerm(?b, 1 <= "a"), false)) FILTER(COALESCE(sameTerm(?b, ?unbound), true)) FILTER(COALESCE(STRSTARTS(?unbound != sameTerm(:p, ?b), 1), true)) }

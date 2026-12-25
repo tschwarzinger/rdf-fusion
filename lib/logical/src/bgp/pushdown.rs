@@ -1,10 +1,12 @@
 use crate::bgp::BgpNode;
 use crate::encoding::object_id::DecodeObjectIdsNode;
 use crate::quad_pattern::QuadPatternNode;
-use datafusion::common::Result as DFResult;
 use datafusion::common::tree_node::{Transformed, TreeNode, TreeNodeRecursion};
+use datafusion::common::{Column, Result as DFResult};
 use datafusion::logical_expr::utils::{expr_to_columns, split_conjunction};
-use datafusion::logical_expr::{Expr, Extension, LogicalPlan, UserDefinedLogicalNode};
+use datafusion::logical_expr::{
+    BinaryExpr, Expr, Extension, LogicalPlan, UserDefinedLogicalNode,
+};
 use datafusion::optimizer::{OptimizerConfig, OptimizerRule};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -180,7 +182,7 @@ fn pushdown_filter(plan: &LogicalPlan) -> DFResult<Option<LogicalPlan>> {
     let mut remaining = Vec::new();
 
     for p in predicates {
-        if contains_subquery(p) {
+        if contains_subquery(p) || !is_supported_filter(p, &bgp.columns_to_decode) {
             remaining.push((*p).clone());
         } else {
             pushable.push((*p).clone());
@@ -272,8 +274,7 @@ fn pushdown_projection(plan: &LogicalPlan) -> DFResult<Option<LogicalPlan>> {
     }
     for ((qualifier, name), count) in column_counts {
         if count > 1 {
-            required_columns
-                .insert(datafusion::common::Column::new(qualifier.cloned(), name));
+            required_columns.insert(Column::new(qualifier.cloned(), name));
         }
     }
 
@@ -462,6 +463,49 @@ fn contains_subquery(expr: &Expr) -> bool {
     })
     .unwrap();
     has_subquery
+}
+
+/// Returns whether `expr` can be part of a [BgpNode].
+///
+/// DataFusion simplifies the filters of a [BgpNode] with the schemas of its inputs. There, the
+/// `columns_to_decode` are not decoded yet. If an operand of an expression is simplified to `NULL`,
+/// DataFusion computes the type of the other operand. This fails if it compares an object id with a
+/// term. Hence, these comparisons are only supported if there is no operand that can be `NULL`.
+fn is_supported_filter(expr: &Expr, columns_to_decode: &[Column]) -> bool {
+    let compares_decoded_column = expr
+        .exists(|expr| {
+            Ok(match expr {
+                Expr::BinaryExpr(BinaryExpr { left, right, .. }) => {
+                    is_one_of(left, columns_to_decode)
+                        || is_one_of(right, columns_to_decode)
+                }
+                _ => false,
+            })
+        })
+        .expect("The closure does not return errors");
+    !compares_decoded_column || only_compares_with_constants(expr, columns_to_decode)
+}
+
+/// Returns whether `expr` is a logical combination of comparisons between a column and a constant.
+fn only_compares_with_constants(expr: &Expr, columns: &[Column]) -> bool {
+    let is_constant =
+        |expr: &Expr| matches!(expr, Expr::Literal(value, _) if !value.is_null());
+    match expr {
+        Expr::Not(inner) => only_compares_with_constants(inner, columns),
+        Expr::BinaryExpr(BinaryExpr { left, op, right }) if op.is_logic_operator() => {
+            only_compares_with_constants(left, columns)
+                && only_compares_with_constants(right, columns)
+        }
+        Expr::BinaryExpr(BinaryExpr { left, right, .. }) => {
+            (is_one_of(left, columns) && is_constant(right))
+                || (is_constant(left) && is_one_of(right, columns))
+        }
+        _ => false,
+    }
+}
+
+fn is_one_of(expr: &Expr, columns: &[Column]) -> bool {
+    matches!(expr, Expr::Column(column) if columns.contains(column))
 }
 
 #[cfg(test)]

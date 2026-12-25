@@ -58,6 +58,7 @@
         :optional_same_term
         :filter_constant_variable_above_aggregate
         :count_distinct_constant_without_solutions
+        :same_term_with_error
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -402,3 +403,10 @@
          [ qt:query  <count_distinct_constant_without_solutions.rq> ;
            qt:data   <count_distinct_constant_without_solutions.ttl> ] ;
     mf:result  <count_distinct_constant_without_solutions.srx> .
+
+:same_term_with_error rdf:type mf:QueryEvaluationTest ;
+    mf:name "sameTerm with errors and unbound variables above a basic graph pattern" ;
+    mf:action
+         [ qt:query  <same_term_with_error.rq> ;
+           qt:data   <same_term_with_error.ttl> ] ;
+    mf:result  <same_term_with_error.srx> .
