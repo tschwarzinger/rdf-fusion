@@ -4,4 +4,5 @@ expression: snapshot
 ---
 Variant: Select
 Distinct:
-  QuadPattern: triple_pattern=[?x ?y ?z]
+  Projection: x, y, z
+    QuadPattern: triple_pattern=[?x ?y ?z]

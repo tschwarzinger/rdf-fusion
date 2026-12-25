@@ -1,0 +1,20 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+Projection: v2
+  Extend: variable=?v2, expression=Struct({term_type:,value:,data_type:,language_tag:})
+    Union
+      Projection: x, z, p, Struct({term_type:,value:,data_type:,language_tag:}) AS o, Struct({term_type:,value:,data_type:,language_tag:}) AS _:b0, Struct({term_type:,value:,data_type:,language_tag:}) AS y
+        SparqlJoin: Inner 
+          QuadPattern: triple_pattern=[?x <http://example.org/p> ?z]
+          Projection: p
+            BasicGraphPattern: 
+              QuadPattern: triple_pattern=[?s <http://example.org/p> "1"^^<http://www.w3.org/2001/XMLSchema#integer>]
+              QuadPattern: triple_pattern=[?y <http://example.org/p> ?p]
+      Projection: Struct({term_type:,value:,data_type:,language_tag:}) AS x, z, p, o, _:b0, y
+        BasicGraphPattern: 
+          QuadPattern: triple_pattern=[?o <http://example.org/p> ?p]
+          QuadPattern: triple_pattern=[_:b0 <http://example.org/p> ?y]
+          QuadPattern: triple_pattern=[?y <http://example.org/p> ?z]

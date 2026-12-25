@@ -1,0 +1,10 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+Projection: ENC_PT(a) AS a, ENC_PT(b) AS b, ENC_PT(c) AS c
+  Extend: variable=?c, expression=SHA1(Union 3:{value:a,language:en})
+    Extend: variable=?b, expression=MD5(Union 3:{value:a,language:en})
+      Extend: variable=?a, expression=MD5(Union 3:{value:a,language:})
+        EmptyRelation: rows=1

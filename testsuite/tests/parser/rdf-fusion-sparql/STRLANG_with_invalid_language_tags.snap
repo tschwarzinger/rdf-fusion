@@ -1,0 +1,10 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+Projection: ENC_PT(x) AS x, ENC_PT(y) AS y, ENC_PT(z) AS z
+  Extend: variable=?z, expression=STRLANG(Union 3:{value:a,language:}, Union 3:{value:de,language:})
+    Extend: variable=?y, expression=STRLANG(Union 3:{value:a,language:}, Union 3:{value:a b,language:})
+      Extend: variable=?x, expression=STRLANG(Union 3:{value:a,language:}, Union 3:{value:,language:})
+        EmptyRelation: rows=1

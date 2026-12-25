@@ -1,0 +1,18 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+Extend: variable=?z, expression=Struct({term_type:2,value:1,data_type:http://www.w3.org/2001/XMLSchema#integer,language_tag:})
+  Extend: variable=?y, expression=Struct({term_type:2,value:1,data_type:http://www.w3.org/2001/XMLSchema#integer,language_tag:})
+    Extend: variable=?x, expression=Struct({term_type:2,value:1,data_type:http://www.w3.org/2001/XMLSchema#integer,language_tag:})
+      SparqlJoin: Inner 
+        Filter: (<subquery>) > Int64(0)
+          Subquery:
+            Aggregate: groupBy=[[]], aggr=[[count(Int64(1))]]
+              QuadPattern: triple_pattern=[?x <http://example.org/q> ?v]
+          Minus:
+            QuadPattern: triple_pattern=[<http://example.org/a> <http://example.org/p> ?o]
+            QuadPattern: triple_pattern=[?y <http://example.org/q> ?o]
+        Projection: o
+          QuadPattern: triple_pattern=[?o <http://example.org/p> ?z]

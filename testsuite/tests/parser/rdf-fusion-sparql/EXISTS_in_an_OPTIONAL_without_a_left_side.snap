@@ -1,0 +1,35 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+Projection: x, y
+  Union
+    Projection: __placeholder__, x, y
+      Projection: __placeholder__, x, y
+        Filter: EXISTS (<subquery>)
+          Subquery:
+            Filter: outer_ref(x) = __inner__x
+              Projection: x AS __inner__x
+                QuadPattern: triple_pattern=[?x <http://example.org/p> "1"^^<http://www.w3.org/2001/XMLSchema#integer>]
+          SparqlJoin: Inner 
+            Projection: __placeholder__, __placeholder__ AS __lhs____placeholder__
+              Projection: Struct({term_type:,value:,data_type:,language_tag:}) AS __placeholder__
+                EmptyRelation: rows=1
+            QuadPattern: triple_pattern=[?x <http://example.org/p> ?y]
+    Projection: __placeholder__, Struct({term_type:,value:,data_type:,language_tag:}) AS x, Struct({term_type:,value:,data_type:,language_tag:}) AS y
+      LeftAnti Join: __placeholder__ = __matched__.__lhs____placeholder__
+        Projection: Struct({term_type:,value:,data_type:,language_tag:}) AS __placeholder__
+          EmptyRelation: rows=1
+        SubqueryAlias: __matched__
+          Projection: __lhs____placeholder__
+            Filter: EXISTS (<subquery>)
+              Subquery:
+                Filter: outer_ref(x) = __inner__x
+                  Projection: x AS __inner__x
+                    QuadPattern: triple_pattern=[?x <http://example.org/p> "1"^^<http://www.w3.org/2001/XMLSchema#integer>]
+              SparqlJoin: Inner 
+                Projection: __placeholder__, __placeholder__ AS __lhs____placeholder__
+                  Projection: Struct({term_type:,value:,data_type:,language_tag:}) AS __placeholder__
+                    EmptyRelation: rows=1
+                QuadPattern: triple_pattern=[?x <http://example.org/p> ?y]

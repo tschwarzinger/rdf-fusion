@@ -4,6 +4,7 @@ expression: snapshot
 ---
 Variant: Select
 Limit: skip=2, fetch=None
-  DistinctOn: on_expr=[[AS_SORTABLE_BYTES(ENC_TF(v))]], select_expr=[[v]], sort_expr=[[AS_SORTABLE_BYTES(ENC_TF(v)) ASC NULLS FIRST]]
-    Projection: v
-      QuadPattern: triple_pattern=[_:-b0 <http://example.org/ns#num> ?v]
+  Sort: AS_SORTABLE_BYTES(ENC_TF(v)) ASC NULLS FIRST
+    Distinct:
+      Projection: v
+        QuadPattern: triple_pattern=[_:-b0 <http://example.org/ns#num> ?v]

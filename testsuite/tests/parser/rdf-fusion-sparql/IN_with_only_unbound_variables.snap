@@ -1,0 +1,14 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+Projection: x
+  Filter: EBV(ENC_TF(COALESCE(ENC_PT(BOOLEAN_AS_TERM(EBV(EQ(y, Union 0:NULL)))), Struct({term_type:2,value:true,data_type:http://www.w3.org/2001/XMLSchema#boolean,language_tag:}))))
+    Union
+      Projection: x, Union(NULL) AS y
+        Extend: variable=?x, expression=Struct({term_type:2,value:1,data_type:http://www.w3.org/2001/XMLSchema#integer,language_tag:})
+          EmptyRelation: rows=1
+      Projection: Struct({term_type:,value:,data_type:,language_tag:}) AS x, y
+        Extend: variable=?y, expression=CONCAT()
+          EmptyRelation: rows=1

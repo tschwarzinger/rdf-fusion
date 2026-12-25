@@ -1,0 +1,133 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+Projection: s AS s, ENC_PT(union) AS union, ENC_PT(optional) AS optional, ENC_PT(bind) AS bind
+  Projection: s, union, optional, bind
+    Projection: s, x, union, optional, bind
+      Extend: variable=?bind, expression=BOOLEAN_AS_TERM(__exists_4)
+        Projection: s, x, union, optional, __exists_4.mark AS __exists_4
+          LeftMark Join:  Filter: x = __exists_4.__inner__x
+            Projection: s, x, union, optional
+              Extend: variable=?optional, expression=BOOLEAN_AS_TERM(__exists_3)
+                Projection: s, x, union, __exists_3.mark AS __exists_3
+                  LeftMark Join:  Filter: x = __exists_3.__inner__x
+                    Projection: s, x, union
+                      Extend: variable=?union, expression=BOOLEAN_AS_TERM(__exists_2)
+                        Projection: s, x, __exists_2.mark AS __exists_2
+                          LeftMark Join:  Filter: s = __exists_2.__inner__s AND IS_COMPATIBLE(x, __exists_2.__inner__x)
+                            QuadPattern: triple_pattern=[?s <http://example.org/takes> ?x]
+                            SubqueryAlias: __exists_2
+                              Projection: s AS __inner__s, c AS __inner__c, x AS __inner__x
+                                Union
+                                  Projection: s, c, Struct({term_type:,value:,data_type:,language_tag:}) AS x
+                                    Filter: EBV(EQ(ENC_TF(c), ENC_TF(s)))
+                                      SparqlJoin: Inner 
+                                        Distinct:
+                                          Projection: s
+                                            QuadPattern: triple_pattern=[?s <http://example.org/takes> ?x]
+                                        QuadPattern: triple_pattern=[?c <http://example.org/is> <http://example.org/C>]
+                                  Projection: s, c, x
+                                    Filter: NOT EBV(EQ(ENC_TF(c), ENC_TF(x)))
+                                      SparqlJoin: Inner 
+                                        Distinct:
+                                          Projection: x
+                                            QuadPattern: triple_pattern=[?s <http://example.org/takes> ?x]
+                                        QuadPattern: triple_pattern=[?s <http://example.org/takes> ?c]
+                    SubqueryAlias: __exists_3
+                      Projection: x AS __inner__x, c AS __inner__c, d AS __inner__d
+                        Filter: NOT EBV(BOUND(d)) AND c = Struct({term_type:0,value:http://example.org/c1,data_type:,language_tag:})
+                          SparqlJoin: Left EBV(EQ(ENC_TF(x), ENC_TF(c)))
+                            SparqlJoin: Inner 
+                              Distinct:
+                                Projection: x
+                                  Projection: s, x, union
+                                    Extend: variable=?union, expression=BOOLEAN_AS_TERM(__exists_2)
+                                      Projection: s, x, __exists_2.mark AS __exists_2
+                                        LeftMark Join:  Filter: s = __exists_2.__inner__s AND IS_COMPATIBLE(x, __exists_2.__inner__x)
+                                          QuadPattern: triple_pattern=[?s <http://example.org/takes> ?x]
+                                          SubqueryAlias: __exists_2
+                                            Projection: s AS __inner__s, c AS __inner__c, x AS __inner__x
+                                              Union
+                                                Projection: s, c, Struct({term_type:,value:,data_type:,language_tag:}) AS x
+                                                  Filter: EBV(EQ(ENC_TF(c), ENC_TF(s)))
+                                                    SparqlJoin: Inner 
+                                                      Distinct:
+                                                        Projection: s
+                                                          QuadPattern: triple_pattern=[?s <http://example.org/takes> ?x]
+                                                      QuadPattern: triple_pattern=[?c <http://example.org/is> <http://example.org/C>]
+                                                Projection: s, c, x
+                                                  Filter: NOT EBV(EQ(ENC_TF(c), ENC_TF(x)))
+                                                    SparqlJoin: Inner 
+                                                      Distinct:
+                                                        Projection: x
+                                                          QuadPattern: triple_pattern=[?s <http://example.org/takes> ?x]
+                                                      QuadPattern: triple_pattern=[?s <http://example.org/takes> ?c]
+                              QuadPattern: triple_pattern=[?c <http://example.org/is> <http://example.org/C>]
+                            QuadPattern: triple_pattern=[?c <http://example.org/is> ?d]
+            SubqueryAlias: __exists_4
+              Projection: x AS __inner__x, c AS __inner__c, d AS __inner__d
+                Filter: EBV(EQ(ENC_TF(d), ENC_TF(STR(c))))
+                  Extend: variable=?d, expression=STR(x)
+                    SparqlJoin: Inner 
+                      Distinct:
+                        Projection: x
+                          Projection: s, x, union, optional
+                            Extend: variable=?optional, expression=BOOLEAN_AS_TERM(__exists_3)
+                              Projection: s, x, union, __exists_3.mark AS __exists_3
+                                LeftMark Join:  Filter: x = __exists_3.__inner__x
+                                  Projection: s, x, union
+                                    Extend: variable=?union, expression=BOOLEAN_AS_TERM(__exists_2)
+                                      Projection: s, x, __exists_2.mark AS __exists_2
+                                        LeftMark Join:  Filter: s = __exists_2.__inner__s AND IS_COMPATIBLE(x, __exists_2.__inner__x)
+                                          QuadPattern: triple_pattern=[?s <http://example.org/takes> ?x]
+                                          SubqueryAlias: __exists_2
+                                            Projection: s AS __inner__s, c AS __inner__c, x AS __inner__x
+                                              Union
+                                                Projection: s, c, Struct({term_type:,value:,data_type:,language_tag:}) AS x
+                                                  Filter: EBV(EQ(ENC_TF(c), ENC_TF(s)))
+                                                    SparqlJoin: Inner 
+                                                      Distinct:
+                                                        Projection: s
+                                                          QuadPattern: triple_pattern=[?s <http://example.org/takes> ?x]
+                                                      QuadPattern: triple_pattern=[?c <http://example.org/is> <http://example.org/C>]
+                                                Projection: s, c, x
+                                                  Filter: NOT EBV(EQ(ENC_TF(c), ENC_TF(x)))
+                                                    SparqlJoin: Inner 
+                                                      Distinct:
+                                                        Projection: x
+                                                          QuadPattern: triple_pattern=[?s <http://example.org/takes> ?x]
+                                                      QuadPattern: triple_pattern=[?s <http://example.org/takes> ?c]
+                                  SubqueryAlias: __exists_3
+                                    Projection: x AS __inner__x, c AS __inner__c, d AS __inner__d
+                                      Filter: NOT EBV(BOUND(d)) AND c = Struct({term_type:0,value:http://example.org/c1,data_type:,language_tag:})
+                                        SparqlJoin: Left EBV(EQ(ENC_TF(x), ENC_TF(c)))
+                                          SparqlJoin: Inner 
+                                            Distinct:
+                                              Projection: x
+                                                Projection: s, x, union
+                                                  Extend: variable=?union, expression=BOOLEAN_AS_TERM(__exists_2)
+                                                    Projection: s, x, __exists_2.mark AS __exists_2
+                                                      LeftMark Join:  Filter: s = __exists_2.__inner__s AND IS_COMPATIBLE(x, __exists_2.__inner__x)
+                                                        QuadPattern: triple_pattern=[?s <http://example.org/takes> ?x]
+                                                        SubqueryAlias: __exists_2
+                                                          Projection: s AS __inner__s, c AS __inner__c, x AS __inner__x
+                                                            Union
+                                                              Projection: s, c, Struct({term_type:,value:,data_type:,language_tag:}) AS x
+                                                                Filter: EBV(EQ(ENC_TF(c), ENC_TF(s)))
+                                                                  SparqlJoin: Inner 
+                                                                    Distinct:
+                                                                      Projection: s
+                                                                        QuadPattern: triple_pattern=[?s <http://example.org/takes> ?x]
+                                                                    QuadPattern: triple_pattern=[?c <http://example.org/is> <http://example.org/C>]
+                                                              Projection: s, c, x
+                                                                Filter: NOT EBV(EQ(ENC_TF(c), ENC_TF(x)))
+                                                                  SparqlJoin: Inner 
+                                                                    Distinct:
+                                                                      Projection: x
+                                                                        QuadPattern: triple_pattern=[?s <http://example.org/takes> ?x]
+                                                                    QuadPattern: triple_pattern=[?s <http://example.org/takes> ?c]
+                                            QuadPattern: triple_pattern=[?c <http://example.org/is> <http://example.org/C>]
+                                          QuadPattern: triple_pattern=[?c <http://example.org/is> ?d]
+                      QuadPattern: triple_pattern=[?c <http://example.org/is> <http://example.org/C>]

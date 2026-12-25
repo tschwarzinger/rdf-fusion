@@ -1,0 +1,8 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+Projection: s
+  Filter: EBV(isLITERAL(ENC_TF(o))) AND EBV(GT(STRLEN(ENC_TF(STR(o))), Union 5:4:20))
+    QuadPattern: triple_pattern=[?s <http://example.org/p> ?o]

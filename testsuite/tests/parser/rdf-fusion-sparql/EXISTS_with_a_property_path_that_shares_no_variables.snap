@@ -1,0 +1,11 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+Projection: x
+  Filter: (<subquery>) > Int64(0)
+    Subquery:
+      Aggregate: groupBy=[[]], aggr=[[count(Int64(1))]]
+        PropertyPath: ?z (<http://example.org/p>)? ?w
+    QuadPattern: triple_pattern=[?x <http://example.org/p> ?y]

@@ -1,0 +1,11 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+Projection: ENC_PT(a) AS a, ENC_PT(b) AS b, ENC_PT(c) AS c, ENC_PT(d) AS d
+  Extend: variable=?d, expression=SUBSTR(Union 3:{value:abc,language:}, Union 5:4:2, Union 5:4:-1)
+    Extend: variable=?c, expression=SUBSTR(Union 3:{value:abc,language:}, Union 5:4:0, Union 5:4:2)
+      Extend: variable=?b, expression=SUBSTR(Union 3:{value:abc,language:}, Union 5:2:1.500000000000000000)
+        Extend: variable=?a, expression=SUBSTR(Union 3:{value:abc,language:}, Union 5:4:1, Union 0:NULL)
+          EmptyRelation: rows=1

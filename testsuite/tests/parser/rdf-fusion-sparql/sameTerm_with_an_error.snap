@@ -1,0 +1,10 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+Projection: a AS a, b AS b, ENC_PT(c) AS c
+  Extend: variable=?c, expression=BOOLEAN_AS_TERM(Struct({term_type:2,value:a,data_type:http://www.w3.org/2001/XMLSchema#string,language_tag:}) = ENC_PT(UCASE(Union 3:{value:a,language:})))
+    Extend: variable=?b, expression=COALESCE(ENC_PT(BOOLEAN_AS_TERM(Struct({term_type:,value:,data_type:,language_tag:}) = Struct({term_type:,value:,data_type:,language_tag:}))), Struct({term_type:2,value:1,data_type:http://www.w3.org/2001/XMLSchema#integer,language_tag:}))
+      Extend: variable=?a, expression=COALESCE(ENC_PT(BOOLEAN_AS_TERM(STR(Struct({term_type:,value:,data_type:,language_tag:})) = Struct({term_type:2,value:1,data_type:http://www.w3.org/2001/XMLSchema#integer,language_tag:}))), Struct({term_type:2,value:1,data_type:http://www.w3.org/2001/XMLSchema#integer,language_tag:}))
+        EmptyRelation: rows=1

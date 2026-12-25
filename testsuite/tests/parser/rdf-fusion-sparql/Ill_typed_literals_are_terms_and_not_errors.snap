@@ -1,0 +1,13 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+Projection: ENC_PT(literal) AS literal, ENC_PT(numeric) AS numeric, ENC_PT(equal) AS equal, ENC_PT(if) AS if, ENC_PT(add) AS add
+  Projection: literal, numeric, equal, if, add
+    Extend: variable=?add, expression=ADD(ENC_TF(x), Union 5:4:1)
+      Extend: variable=?if, expression=IF(ENC_TF(x), Union 5:4:1, Union 5:4:2)
+        Extend: variable=?equal, expression=EQ(ENC_TF(x), ENC_TF(x))
+          Extend: variable=?numeric, expression=isNUMERIC(ENC_TF(x))
+            Extend: variable=?literal, expression=isLITERAL(ENC_TF(x))
+              Values: (Struct({term_type:2,value:abc,data_type:http://www.w3.org/2001/XMLSchema#integer,language_tag:}))

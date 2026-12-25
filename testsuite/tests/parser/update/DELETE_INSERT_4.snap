@@ -11,23 +11,23 @@ SparqlJoin: Inner
   Distinct:
     Projection: Var_B
       Union
+        Projection: Var_B, Var_B1, Var_B2, Struct({term_type:,value:,data_type:,language_tag:}) AS Var_Bg
+          Union
+            Projection: Var_B, Var_B1, Var_B2
+              QuadPattern: triple_pattern=[?Var_B ?Var_B1 ?Var_B2]
+            Projection: Var_B, Var_B1, Var_B2
+              Union
+                Projection: Var_B1, Var_B, Var_B2
+                  QuadPattern: triple_pattern=[?Var_B1 ?Var_B ?Var_B2]
+                Projection: Var_B1, Var_B, Var_B2
+                  QuadPattern: triple_pattern=[?Var_B1 ?Var_B2 ?Var_B]
         Projection: Var_B, Var_B1, Var_B2, Var_Bg
           Union
-            Projection: Var_B, Var_B1, Var_B2, Var_Bg
+            Projection: Var_Bg, Var_B, Var_B1, Var_B2
+              QuadPattern: graph_variable=?Var_Bg triple_pattern=[?Var_B ?Var_B1 ?Var_B2], active_graph: Any Named Graph 
+            Projection: Var_Bg, Var_B, Var_B1, Var_B2
               Union
-                Projection: Var_B, Var_B1, Var_B2, Struct({term_type:,value:,data_type:,language_tag:}) AS Var_Bg
-                  Union
-                    Projection: Var_B, Var_B1, Var_B2
-                      Union
-                        Projection: Var_B, Var_B1, Var_B2
-                          QuadPattern: triple_pattern=[?Var_B ?Var_B1 ?Var_B2]
-                        Projection: Var_B, Var_B1, Var_B2
-                          QuadPattern: triple_pattern=[?Var_B1 ?Var_B ?Var_B2]
-                    Projection: Var_B, Var_B1, Var_B2
-                      QuadPattern: triple_pattern=[?Var_B1 ?Var_B2 ?Var_B]
-                Projection: Var_B, Var_B1, Var_B2, Var_Bg
-                  QuadPattern: graph_variable=?Var_Bg triple_pattern=[?Var_B ?Var_B1 ?Var_B2], active_graph: Any Named Graph 
-            Projection: Var_B, Var_B1, Var_B2, Var_Bg
-              QuadPattern: graph_variable=?Var_Bg triple_pattern=[?Var_B1 ?Var_B ?Var_B2], active_graph: Any Named Graph 
-        Projection: Var_B, Var_B1, Var_B2, Var_Bg
-          QuadPattern: graph_variable=?Var_Bg triple_pattern=[?Var_B1 ?Var_B2 ?Var_B], active_graph: Any Named Graph
+                Projection: Var_Bg, Var_B1, Var_B, Var_B2
+                  QuadPattern: graph_variable=?Var_Bg triple_pattern=[?Var_B1 ?Var_B ?Var_B2], active_graph: Any Named Graph 
+                Projection: Var_Bg, Var_B1, Var_B, Var_B2
+                  QuadPattern: graph_variable=?Var_Bg triple_pattern=[?Var_B1 ?Var_B2 ?Var_B], active_graph: Any Named Graph

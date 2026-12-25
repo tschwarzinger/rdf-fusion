@@ -2,8 +2,8 @@
 source: testsuite/tests/parser/mod.rs
 expression: error_string
 ---
-error: Variable ?p is projected in SELECT * but not grouped or aggregated
+error: SELECT * cannot be used with GROUP BY
   ┌─ :2:8
   │
 2 │ SELECT * { ?s ?p ?o } GROUP BY ?s
-  │        ^ Variable ?p is projected in SELECT * but not grouped or aggregated
+  │        ^ SELECT * cannot be used with GROUP BY

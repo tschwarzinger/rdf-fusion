@@ -1,0 +1,13 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+Projection: ENC_PT(c) AS c
+  Filter: (<subquery>) = Int64(0)
+    Subquery:
+      Aggregate: groupBy=[[]], aggr=[[count(Int64(1))]]
+        QuadPattern: triple_pattern=[?x <http://example.org/p> ?y]
+    Limit: skip=0, fetch=1
+      Aggregate: groupBy=[[]], aggr=[[COUNT(Struct({term_type:2,value:1,data_type:http://www.w3.org/2001/XMLSchema#integer,language_tag:})) AS c]]
+        QuadPattern: triple_pattern=[?a <http://example.org/q> ?b]

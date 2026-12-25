@@ -4,8 +4,9 @@ expression: snapshot
 ---
 Variant: Select
 Distinct:
-  Union
-    Projection: s, o
-      QuadPattern: triple_pattern=[?s <http://example/p> ?o]
-    Projection: s, o
-      QuadPattern: triple_pattern=[?s <http://example/q> ?o]
+  Projection: s, o
+    Union
+      Projection: s, o
+        QuadPattern: triple_pattern=[?s <http://example/p> ?o]
+      Projection: s, o
+        QuadPattern: triple_pattern=[?s <http://example/q> ?o]

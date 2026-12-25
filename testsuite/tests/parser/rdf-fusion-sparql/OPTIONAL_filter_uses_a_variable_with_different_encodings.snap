@@ -1,0 +1,12 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+Projection: x, z
+  SparqlJoin: Left EBV(EQ(CONCAT(ENC_TF(z)), Union 3:{value:a,language:}))
+    Projection: v, ENC_PT(z) AS z
+      Extend: variable=?z, expression=CONCAT(ENC_TF(v), Union 3:{value:a,language:})
+        Values: (Struct({term_type:2,value:,data_type:http://www.w3.org/2001/XMLSchema#string,language_tag:}))
+    Projection: x, z AS z
+      QuadPattern: triple_pattern=[?x <http://example.org/p> ?z]

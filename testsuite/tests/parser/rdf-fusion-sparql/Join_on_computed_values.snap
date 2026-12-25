@@ -1,0 +1,12 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+SparqlJoin: Inner 
+  Projection: ENC_PT(x) AS x
+    Extend: variable=?x, expression=ADD(Union 5:4:1, Union 5:4:1)
+      EmptyRelation: rows=1
+  Projection: ENC_PT(x) AS x
+    Extend: variable=?x, expression=ADD(Union 5:4:1, Union 5:4:1)
+      EmptyRelation: rows=1

@@ -1,0 +1,12 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+Projection: ENC_PT(a) AS a, ENC_PT(b) AS b, ENC_PT(c) AS c, ENC_PT(d) AS d, ENC_PT(e) AS e
+  Extend: variable=?e, expression=EQ(Union 5:4:1, Union 3:{value:x,language:})
+    Extend: variable=?d, expression=BOOLEAN_AS_TERM(EBV(EQ(Union 2:http://example.org/a, Union 5:4:1)) OR EBV(EQ(Union 2:http://example.org/a, Union 3:{value:x,language:})))
+      Extend: variable=?c, expression=EQ(BNODE(), Union 2:http://example.org/a)
+        Extend: variable=?b, expression=BOOLEAN_AS_TERM(NOT EBV(EQ(Union 2:http://example.org/a, Union 3:{value:x,language:})))
+          Extend: variable=?a, expression=EQ(Union 2:http://example.org/a, Union 5:4:1)
+            EmptyRelation: rows=1

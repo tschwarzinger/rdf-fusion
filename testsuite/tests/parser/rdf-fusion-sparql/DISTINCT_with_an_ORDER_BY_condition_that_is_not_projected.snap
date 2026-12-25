@@ -1,0 +1,11 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+Limit: skip=0, fetch=1
+  Projection: p
+    Sort: __sort_0 DESC NULLS FIRST
+      Aggregate: groupBy=[[p]], aggr=[[first_value(__sort_0) ORDER BY [__sort_0 DESC NULLS FIRST] AS __sort_0]]
+        Projection: p, AS_SORTABLE_BYTES(ENC_TF(s)) AS __sort_0
+          QuadPattern: triple_pattern=[?s ?p ?o]

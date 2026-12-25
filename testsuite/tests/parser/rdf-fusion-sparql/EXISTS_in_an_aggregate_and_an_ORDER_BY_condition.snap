@@ -1,0 +1,22 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+Projection: ENC_PT(c) AS c, ENC_PT(m) AS m
+  Aggregate: groupBy=[[]], aggr=[[COUNT(Struct({term_type:2,value:1,data_type:http://www.w3.org/2001/XMLSchema#integer,language_tag:})) AS c, MAX(BOOLEAN_AS_TERM(__exists_1)) AS m]]
+    Projection: x, __exists_1.mark AS __exists_1
+      LeftMark Join:  Filter: x = __exists_1.__inner__x
+        Limit: skip=0, fetch=1
+          Projection: x
+            Projection: x, y
+              Sort: AS_SORTABLE_BYTES(BOOLEAN_AS_TERM(__exists_2)) ASC NULLS FIRST
+                Projection: x, y, __exists_2.mark AS __exists_2
+                  LeftMark Join:  Filter: x = __exists_2.__inner__x
+                    QuadPattern: triple_pattern=[?x <http://example.org/p> ?y]
+                    SubqueryAlias: __exists_2
+                      Projection: x AS __inner__x, v AS __inner__v
+                        QuadPattern: triple_pattern=[?x <http://example.org/q> ?v]
+        SubqueryAlias: __exists_1
+          Projection: x AS __inner__x, v AS __inner__v
+            QuadPattern: triple_pattern=[?x <http://example.org/q> ?v]

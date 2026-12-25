@@ -1,0 +1,36 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+Projection: o, p
+  Union
+    Projection: o, s, p
+      Projection: o, s, p
+        Filter: EXISTS (<subquery>)
+          Subquery:
+            Filter: outer_ref(s) = __inner__s
+              Projection: x AS __inner__x, s AS __inner__s
+                QuadPattern: triple_pattern=[?x <http://example.org/p> ?s]
+          SparqlJoin: Inner 
+            Projection: o, s, o AS __lhs__o, s AS __lhs__s
+              QuadPattern: triple_pattern=[?o <http://example.org/p> ?s]
+            SparqlJoin: Inner 
+              QuadPattern: triple_pattern=[?p <http://example.org/p> ?p]
+              Values: (Struct({term_type:0,value:http://example.org/a,data_type:,language_tag:}))
+    Projection: o, s, Struct({term_type:,value:,data_type:,language_tag:}) AS p
+      LeftAnti Join: o = __matched__.__lhs__o, s = __matched__.__lhs__s
+        QuadPattern: triple_pattern=[?o <http://example.org/p> ?s]
+        SubqueryAlias: __matched__
+          Projection: __lhs__o, __lhs__s
+            Filter: EXISTS (<subquery>)
+              Subquery:
+                Filter: outer_ref(s) = __inner__s
+                  Projection: x AS __inner__x, s AS __inner__s
+                    QuadPattern: triple_pattern=[?x <http://example.org/p> ?s]
+              SparqlJoin: Inner 
+                Projection: o, s, o AS __lhs__o, s AS __lhs__s
+                  QuadPattern: triple_pattern=[?o <http://example.org/p> ?s]
+                SparqlJoin: Inner 
+                  QuadPattern: triple_pattern=[?p <http://example.org/p> ?p]
+                  Values: (Struct({term_type:0,value:http://example.org/a,data_type:,language_tag:}))

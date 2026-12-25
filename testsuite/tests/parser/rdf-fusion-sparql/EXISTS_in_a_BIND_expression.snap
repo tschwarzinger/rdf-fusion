@@ -1,0 +1,22 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+Projection: x AS x, ENC_PT(e) AS e, ENC_PT(n) AS n
+  Projection: x, e, n
+    Projection: x, y, e, n
+      Extend: variable=?n, expression=BOOLEAN_AS_TERM(NOT __exists_3)
+        Projection: x, y, e, __exists_3.mark AS __exists_3
+          LeftMark Join:  Filter: x = __exists_3.__inner__x
+            Projection: x, y, e
+              Extend: variable=?e, expression=BOOLEAN_AS_TERM(__exists_2)
+                Projection: x, y, __exists_2.mark AS __exists_2
+                  LeftMark Join:  Filter: x = __exists_2.__inner__x
+                    QuadPattern: triple_pattern=[?x <http://example.org/p> ?y]
+                    SubqueryAlias: __exists_2
+                      Projection: x AS __inner__x, v AS __inner__v
+                        QuadPattern: triple_pattern=[?x <http://example.org/q> ?v]
+            SubqueryAlias: __exists_3
+              Projection: x AS __inner__x, v AS __inner__v
+                QuadPattern: triple_pattern=[?x <http://example.org/q> ?v]

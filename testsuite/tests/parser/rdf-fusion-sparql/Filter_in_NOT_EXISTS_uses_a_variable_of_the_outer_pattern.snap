@@ -1,0 +1,11 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+Filter: NOT EXISTS (<subquery>)
+  Subquery:
+    Filter: EBV(GT(ENC_TF(__inner__larger), ENC_TF(outer_ref(y))))
+      Projection: z AS __inner__z, larger AS __inner__larger
+        QuadPattern: triple_pattern=[?z <http://example.org/p> ?larger]
+  QuadPattern: triple_pattern=[?x <http://example.org/p> ?y]

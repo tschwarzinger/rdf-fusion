@@ -3,13 +3,14 @@ source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
 Variant: Select
-Projection: s AS s, p AS p, o AS o, ENC_PT(z) AS z
-  SparqlJoin: Inner 
-    QuadPattern: triple_pattern=[?s ?p ?o]
-    Union
-      Projection: z
+SparqlJoin: Inner 
+  QuadPattern: triple_pattern=[?s ?p ?o]
+  Union
+    Projection: z
+      Projection: ENC_PT(z) AS z
         Extend: variable=?z, expression=ADD(Union 0:NULL, Union 5:4:1)
           EmptyRelation: rows=1
-      Projection: z
+    Projection: z
+      Projection: ENC_PT(z) AS z
         Extend: variable=?z, expression=ADD(Union 0:NULL, Union 5:4:2)
           EmptyRelation: rows=1

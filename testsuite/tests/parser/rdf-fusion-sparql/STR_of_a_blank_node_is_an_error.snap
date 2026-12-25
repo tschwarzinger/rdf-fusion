@@ -1,0 +1,10 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+Projection: a, b
+  Extend: variable=?b, expression=COALESCE(ENC_PT(STR(<guid>)), Struct({term_type:2,value:1,data_type:http://www.w3.org/2001/XMLSchema#integer,language_tag:}))
+    Extend: variable=?a, expression=COALESCE(STR(x), Struct({term_type:2,value:1,data_type:http://www.w3.org/2001/XMLSchema#integer,language_tag:}))
+      Aggregate: groupBy=[[x]], aggr=[[MAX(ENC_TF(x)) AS <guid>]]
+        QuadPattern: triple_pattern=[?x <http://example.org/p> ?y]

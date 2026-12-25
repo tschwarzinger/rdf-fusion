@@ -4,11 +4,11 @@ expression: snapshot
 ---
 Variant: Select
 Union
-  Projection: s, p, o, a, b, c, Struct({term_type:,value:,data_type:,language_tag:}) AS r, Struct({term_type:,value:,data_type:,language_tag:}) AS t
+  Projection: s, p, o, Struct({term_type:,value:,data_type:,language_tag:}) AS a, Struct({term_type:,value:,data_type:,language_tag:}) AS b, Struct({term_type:,value:,data_type:,language_tag:}) AS c, Struct({term_type:,value:,data_type:,language_tag:}) AS r, Struct({term_type:,value:,data_type:,language_tag:}) AS t
+    QuadPattern: triple_pattern=[?s ?p ?o]
+  Projection: s, Struct({term_type:,value:,data_type:,language_tag:}) AS p, Struct({term_type:,value:,data_type:,language_tag:}) AS o, a, b, c, r, t
     Union
-      Projection: s, p, o, Struct({term_type:,value:,data_type:,language_tag:}) AS a, Struct({term_type:,value:,data_type:,language_tag:}) AS b, Struct({term_type:,value:,data_type:,language_tag:}) AS c
-        QuadPattern: triple_pattern=[?s ?p ?o]
-      Projection: Struct({term_type:,value:,data_type:,language_tag:}) AS s, Struct({term_type:,value:,data_type:,language_tag:}) AS p, Struct({term_type:,value:,data_type:,language_tag:}) AS o, a, b, c
+      Projection: a, b, c, Struct({term_type:,value:,data_type:,language_tag:}) AS r, Struct({term_type:,value:,data_type:,language_tag:}) AS s, Struct({term_type:,value:,data_type:,language_tag:}) AS t
         QuadPattern: triple_pattern=[?a ?b ?c]
-  Projection: s, Struct({term_type:,value:,data_type:,language_tag:}) AS p, Struct({term_type:,value:,data_type:,language_tag:}) AS o, Struct({term_type:,value:,data_type:,language_tag:}) AS a, Struct({term_type:,value:,data_type:,language_tag:}) AS b, Struct({term_type:,value:,data_type:,language_tag:}) AS c, r, t
-    QuadPattern: triple_pattern=[?r ?s ?t]
+      Projection: Struct({term_type:,value:,data_type:,language_tag:}) AS a, Struct({term_type:,value:,data_type:,language_tag:}) AS b, Struct({term_type:,value:,data_type:,language_tag:}) AS c, r, s, t
+        QuadPattern: triple_pattern=[?r ?s ?t]
