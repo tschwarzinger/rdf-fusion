@@ -433,7 +433,8 @@ impl GroupsAccumulator for SparqlMinMaxGroupsAccumulator {
         opt_filter: Option<&BooleanArray>,
     ) -> DFResult<Vec<ArrayRef>> {
         let executed_once = match opt_filter {
-            Some(filter) => prep_null_mask_filter(filter),
+            Some(filter) if filter.nulls().is_some() => prep_null_mask_filter(filter),
+            Some(filter) => filter.clone(),
             None => BooleanArray::from(vec![true; values[0].len()]),
         };
         Ok(vec![Arc::new(executed_once), Arc::clone(&values[0])])
