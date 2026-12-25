@@ -12,6 +12,7 @@ mod transaction;
 #[cfg(test)]
 mod tests;
 
+pub use scan::MemoryQuadScanExec;
 pub use snapshot::MemoryQuadStorageSnapshot;
 pub use transaction::MemoryQuadStorageTransaction;
 

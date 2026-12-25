@@ -12,6 +12,7 @@ members = [
   "lib/logical",
   "lib/sparql-parser",
   "lib/physical",
+  "lib/proto",
   "lib/storage",
   "lib/storage-deltalake",
   "lib/storage-parquet",
@@ -72,12 +73,19 @@ datafusion = "55.3"
 datafusion-common = "55.3"
 datafusion-expr = "55.3"
 datafusion-datasource = "55.3"
+datafusion-proto = { version = "55.3", features = ["recursive_protection"] }
+datafusion-proto-common = "55.3"
 deltalake = { version = "1.1", features = ["datafusion", "datafusion-ext"] }
 reqwest = { version = "0.12", default-features = false, features = [
   "stream",
   "rustls-tls-native-roots",
 ] }
 tokio = { version = "1.54", features = ["rt", "sync", "macros"] }
+
+# Must be the version used by `datafusion-proto`, as we embed its messages.
+prost = "0.14"
+# Already used by DataFusion for its recursion protection
+stacker = "0.1"
 
 # Logging / Tracing
 
@@ -138,6 +146,7 @@ rdf-fusion-encoding = { version = "=0.4.0-dev", path = "lib/encoding" }
 rdf-fusion-execution = { version = "=0.4.0-dev", path = "lib/execution" }
 rdf-fusion-functions = { version = "=0.4.0-dev", path = "lib/functions" }
 rdf-fusion-logical = { version = "=0.4.0-dev", path = "lib/logical" }
+rdf-fusion-proto = { version = "=0.4.0-dev", path = "lib/proto" }
 rdf-fusion-physical = { version = "=0.4.0-dev", path = "lib/physical" }
 rdf-fusion-storage = { version = "=0.4.0-dev", path = "lib/storage" }
 rdf-fusion-storage-deltalake = { version = "=0.4.0-dev", path = "lib/storage-deltalake" }

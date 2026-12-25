@@ -1,5 +1,6 @@
 use crate::test::{Test, TestOutcome};
 use crate::w3c::files::{W3CTestRuntime, guess_rdf_format};
+use crate::w3c::proto::check_proto_round_trip;
 use crate::w3c::utils::{W3CTestUtils, are_query_results_isomorphic, results_diff};
 use crate::w3c::{StoreConfig, StoreFactory, default_registry};
 use anyhow::{Context, bail, ensure};
@@ -192,6 +193,9 @@ impl W3CSparqlEvaluationTest {
             explanation.optimized_logical_plan,
             displayable(explanation.execution_plan.as_ref()).indent(false),
         );
-        Ok(())
+
+        check_proto_round_trip(&store, &explanation)
+            .await
+            .context("Protobuf round trip failed")
     }
 }

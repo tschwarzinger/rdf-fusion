@@ -2,6 +2,7 @@ pub mod custom_functions;
 pub mod evaluation;
 pub mod files;
 pub mod manifest;
+mod proto;
 mod protocol;
 pub mod report;
 mod syntax;

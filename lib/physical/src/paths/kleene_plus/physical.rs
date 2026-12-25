@@ -82,6 +82,11 @@ impl KleenePlusClosureExec {
             metrics: ExecutionPlanMetricsSet::new(),
         })
     }
+
+    /// Returns whether paths can cross graphs.
+    pub fn allow_cross_graph_paths(&self) -> bool {
+        self.allow_cross_graph_paths
+    }
 }
 
 impl ExecutionPlan for KleenePlusClosureExec {

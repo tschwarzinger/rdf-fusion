@@ -2493,6 +2493,7 @@ dependencies = [
  "datafusion-proto-models",
  "object_store",
  "prost",
+ "recursive",
 ]
 
 [[package]]
@@ -5000,6 +5001,7 @@ dependencies = [
  "rdf-fusion-functions",
  "rdf-fusion-logical",
  "rdf-fusion-physical",
+ "rdf-fusion-proto",
  "rdf-fusion-sparql-parser",
  "rdf-fusion-storage",
  "rdf-fusion-storage-deltalake",
@@ -5228,6 +5230,28 @@ dependencies = [
  "rdf-fusion-extensions",
  "rdf-fusion-logical",
  "tokio",
+]
+
+[[package]]
+name = "rdf-fusion-proto"
+version = "0.4.0-dev"
+dependencies = [
+ "datafusion",
+ "datafusion-proto",
+ "datafusion-proto-common",
+ "prost",
+ "rdf-fusion-common",
+ "rdf-fusion-encoding",
+ "rdf-fusion-execution",
+ "rdf-fusion-extensions",
+ "rdf-fusion-functions",
+ "rdf-fusion-logical",
+ "rdf-fusion-physical",
+ "rdf-fusion-storage",
+ "rdf-fusion-storage-parquet",
+ "stacker",
+ "tokio",
+ "url",
 ]
 
 [[package]]

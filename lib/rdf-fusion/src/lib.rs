@@ -388,6 +388,8 @@
 //! - [rdf-fusion-common](https://docs.rs/rdf-fusion-common/): Provides a model for RDF and SPARQL.
 //! - [rdf-fusion-physical](https://docs.rs/rdf-fusion-physical/): The physical plan operators and
 //!   rewriting rules used by RDF Fusion.
+//! - [rdf-fusion-proto](https://docs.rs/rdf-fusion-proto/): Protobuf serialization of logical and
+//!   physical plans.
 //! - [rdf-fusion](https://docs.rs/rdf-fusion/): This crate. The primary entry point for RDF Fusion.
 //! - [rdf-fusion-storage](https://docs.rs/rdf-fusion-storage/): Shared building blocks of the
 //!   storage layer implementations (e.g., reading RDF files).
@@ -431,6 +433,10 @@ pub mod logical {
 
 pub mod pyhsical {
     pub use rdf_fusion_physical::*;
+}
+
+pub mod proto {
+    pub use rdf_fusion_proto::*;
 }
 
 pub mod storage {

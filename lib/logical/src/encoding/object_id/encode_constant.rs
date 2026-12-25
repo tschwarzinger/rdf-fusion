@@ -77,8 +77,19 @@ impl ScalarUDFImpl for EncodeObjectIdConstantUdf {
 
 /// Creates a logical `ENCODE_OID(scalar)` placeholder expression with return type `object_id_type`.
 pub fn encode_object_id_constant(object_id_type: DataType, scalar: ScalarValue) -> Expr {
+    encode_object_id_constant_udf(object_id_type).call(vec![lit(scalar)])
+}
+
+/// Creates the `ENCODE_OID` placeholder function with return type `object_id_type`.
+pub fn encode_object_id_constant_udf(object_id_type: DataType) -> ScalarUDF {
     ScalarUDF::new_from_impl(EncodeObjectIdConstantUdf::new(object_id_type))
-        .call(vec![lit(scalar)])
+}
+
+/// If `udf` is the `ENCODE_OID` placeholder function, returns its object id type.
+pub fn encode_object_id_constant_type(udf: &ScalarUDF) -> Option<&DataType> {
+    (udf.inner().as_ref() as &dyn Any)
+        .downcast_ref::<EncodeObjectIdConstantUdf>()
+        .map(|udf| &udf.object_id_type)
 }
 
 /// If `expr` is an `ENCODE_OID(<literal>)` placeholder, returns the inner `PlainTerm` scalar.

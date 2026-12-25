@@ -169,6 +169,16 @@ impl DecodeObjectIdsExec {
             metrics: ExecutionPlanMetricsSet::new(),
         })
     }
+
+    /// Returns the projections that are applied to the input.
+    pub fn projections(&self) -> &[ObjectIdDecodingExecProjection] {
+        &self.projections
+    }
+
+    /// Returns the function that decodes the object ids.
+    pub fn decoding_udf(&self) -> &Arc<ScalarUDF> {
+        &self.decoding_udf
+    }
 }
 
 impl DisplayAs for DecodeObjectIdsExec {

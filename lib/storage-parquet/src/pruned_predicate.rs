@@ -22,11 +22,16 @@ use std::sync::Arc;
 /// for filtering rows. Further filters that are pushed into the scan during execution (e.g., the
 /// dynamic filter of a join) are not hidden and are therefore still used for pruning.
 #[derive(Debug, Clone, Eq)]
-pub(crate) struct PrunedPredicateExpr {
+pub struct PrunedPredicateExpr {
     inner: Arc<dyn PhysicalExpr>,
 }
 
 impl PrunedPredicateExpr {
+    /// Hides `inner` from the pruning. The files of the scan must already be pruned with it.
+    pub fn new(inner: Arc<dyn PhysicalExpr>) -> Self {
+        Self { inner }
+    }
+
     /// Wraps every conjunct of the `predicate` separately, such that the Parquet source can
     /// still evaluate (and order) the conjuncts individually while filtering rows.
     pub(crate) fn wrap_conjuncts(

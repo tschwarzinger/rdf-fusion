@@ -63,6 +63,11 @@ impl EncodeAsObjectIdNode {
             output_schema: Arc::new(df_schema),
         })
     }
+
+    /// Returns the type of the produced object ids.
+    pub fn object_id_type(&self) -> ObjectIdDataType {
+        self.object_id_type
+    }
 }
 
 impl UserDefinedLogicalNodeCore for EncodeAsObjectIdNode {

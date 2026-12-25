@@ -23,6 +23,7 @@ use rdf_fusion_encoding::typed_family::{
 };
 use rdf_fusion_encoding::{EncodingArray, EncodingScalar, TermEncoding};
 use rdf_fusion_extensions::functions::BuiltinName;
+use std::any::Any;
 use std::sync::Arc;
 
 pub fn group_concat_typed_family(encoding: TypedFamilyEncodingRef) -> AggregateUDF {
@@ -112,11 +113,7 @@ impl AggregateUDFImpl for SparqlGroupConcat {
             };
 
             Ok(Expr::AggregateFunction(AggregateFunction::new_udf(
-                AggregateUDF::new_from_impl(SparqlGroupConcatWithSeparator::new(
-                    Arc::clone(&encoding),
-                    separator,
-                ))
-                .into(),
+                group_concat_with_separator(Arc::clone(&encoding), separator).into(),
                 vec![function.params.args[0].clone()],
                 function.params.distinct,
                 function.params.filter.clone(),
@@ -125,6 +122,24 @@ impl AggregateUDFImpl for SparqlGroupConcat {
             )))
         }))
     }
+}
+
+/// Creates the `GROUP_CONCAT` aggregate function for a fixed `separator`.
+///
+/// The optimizer replaces the registered `GROUP_CONCAT` function (which has the separator as its
+/// second argument) with this function.
+pub fn group_concat_with_separator(
+    encoding: TypedFamilyEncodingRef,
+    separator: String,
+) -> AggregateUDF {
+    AggregateUDF::new_from_impl(SparqlGroupConcatWithSeparator::new(encoding, separator))
+}
+
+/// If `udaf` has been created by [`group_concat_with_separator`], returns its separator.
+pub fn group_concat_separator(udaf: &AggregateUDF) -> Option<&str> {
+    (udaf.inner().as_ref() as &dyn Any)
+        .downcast_ref::<SparqlGroupConcatWithSeparator>()
+        .map(|udaf| udaf.separator.as_str())
 }
 
 #[derive(Debug, PartialEq, Eq)]

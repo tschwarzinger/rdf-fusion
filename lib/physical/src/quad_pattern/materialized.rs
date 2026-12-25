@@ -4,7 +4,7 @@ use datafusion::arrow::datatypes::SchemaRef;
 use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::common::stats::Precision;
 use datafusion::common::tree_node::TreeNodeRecursion;
-use datafusion::common::{ColumnStatistics, Result as DFResult, Statistics};
+use datafusion::common::{ColumnStatistics, Result as DFResult, Statistics, plan_err};
 use datafusion::execution::TaskContext;
 use datafusion::physical_expr::{EquivalenceProperties, Partitioning, PhysicalExpr};
 use datafusion::physical_plan::coop::make_cooperative;
@@ -52,6 +52,25 @@ impl MaterializedQuadPatternExec {
         Ok(Self::new(source, batch))
     }
 
+    /// Creates a [`MaterializedQuadPatternExec`] from the `batch` that `source` has produced.
+    ///
+    /// The batch must have the schema of the source. An empty result must be passed as [`None`].
+    pub fn try_from_batch(
+        source: Arc<dyn ExecutionPlan>,
+        batch: Option<RecordBatch>,
+    ) -> DFResult<Self> {
+        if let Some(batch) = &batch
+            && batch.schema() != source.schema()
+        {
+            return plan_err!(
+                "The schema of the materialized results does not match the scan. Scan: {:?}. Results: {:?}",
+                source.schema(),
+                batch.schema()
+            );
+        }
+        Ok(Self::new(source, batch))
+    }
+
     fn new(source: Arc<dyn ExecutionPlan>, batch: Option<RecordBatch>) -> Self {
         let schema = source.schema();
         let statistics = Arc::new(compute_statistics(&schema, batch.as_ref()));
@@ -76,6 +95,11 @@ impl MaterializedQuadPatternExec {
             statistics,
             properties: Arc::new(properties),
         }
+    }
+
+    /// Returns the scan that has been executed.
+    pub fn source(&self) -> &Arc<dyn ExecutionPlan> {
+        &self.source
     }
 
     /// Returns the materialized results. `None` if the scan produced no rows.

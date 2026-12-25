@@ -19,6 +19,18 @@ impl BlankNodeRenamer {
         }
     }
 
+    /// Creates a new [`BlankNodeRenamer`] with the given `seed`.
+    ///
+    /// Renamers with the same seed rename blank nodes consistently.
+    pub fn from_seed(seed: impl Into<String>) -> Self {
+        Self { seed: seed.into() }
+    }
+
+    /// Returns the seed.
+    pub fn seed(&self) -> &str {
+        &self.seed
+    }
+
     /// Returns the renamed blank node.
     pub fn rename(&self, blank_node: &BlankNode) -> BlankNode {
         self.rename_label(blank_node.as_str())

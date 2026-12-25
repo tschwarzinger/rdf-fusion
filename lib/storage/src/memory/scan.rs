@@ -224,9 +224,11 @@ pub(super) fn plan_quad_pattern_scan(
 
     let equalities = repeated_variables(pattern);
     if equalities.is_empty() {
-        let scan = MemoryQuadScan::new(pattern, columns);
         return Ok(Arc::new(MemoryQuadScanExec::new(
-            snapshot, scan, batch_size,
+            snapshot,
+            pattern.clone(),
+            columns,
+            batch_size,
         )));
     }
 
@@ -234,8 +236,12 @@ pub(super) fn plan_quad_pattern_scan(
         .into_iter()
         .map(|component| (component, component.column_name().to_owned()))
         .collect();
-    let scan = MemoryQuadScan::new(pattern, all_components);
-    let scan = Arc::new(MemoryQuadScanExec::new(snapshot, scan, batch_size));
+    let scan = Arc::new(MemoryQuadScanExec::new(
+        snapshot,
+        pattern.clone(),
+        all_components,
+        batch_size,
+    ));
 
     let column = |component: QuadComponent| -> Arc<dyn PhysicalExpr> {
         Arc::new(Column::new(
@@ -304,14 +310,16 @@ fn matching_quads<'a>(
         .filter(|quad| !scan.named_graphs_only || !quad.graph_name.is_default_graph())
 }
 
-/// Scans the quads of a snapshot that match a [`QuadPattern`] (see [`MemoryQuadScan`]).
+/// Scans the quads of a snapshot that match a [`QuadPattern`] (see `MemoryQuadScan`).
 ///
 /// The quads are looked up in the indexes of the snapshot and converted to Arrow (in the plain
 /// term encoding) during execution, one batch at a time. Only the columns of the pattern's
 /// variables are created.
 #[derive(Debug)]
-pub(super) struct MemoryQuadScanExec {
+pub struct MemoryQuadScanExec {
     snapshot: MemoryQuadStorageSnapshot,
+    /// The pattern from which [`Self::scan`] is derived.
+    pattern: QuadPattern,
     scan: MemoryQuadScan,
     /// The dynamic filters of joins above the scan (see [`MemoryQuadScan::apply_dynamic_filters`]).
     ///
@@ -328,11 +336,17 @@ pub(super) struct MemoryQuadScanExec {
 }
 
 impl MemoryQuadScanExec {
+    /// Creates a new [`MemoryQuadScanExec`] that produces the given `columns` (the component and
+    /// the name of the column) of the quads in `snapshot` that match `pattern`.
+    ///
+    /// Repeated variables in `pattern` are not checked by the scan.
     pub fn new(
         snapshot: MemoryQuadStorageSnapshot,
-        scan: MemoryQuadScan,
+        pattern: QuadPattern,
+        columns: Vec<(QuadComponent, String)>,
         batch_size: usize,
     ) -> Self {
+        let scan = MemoryQuadScan::new(&pattern, columns);
         let schema = scan.schema();
         let statistics = Arc::new(scan.statistics(&schema));
         let properties = PlanProperties::new(
@@ -344,6 +358,7 @@ impl MemoryQuadScanExec {
         .with_scheduling_type(SchedulingType::Cooperative);
         Self {
             snapshot,
+            pattern,
             scan,
             dynamic_filters: Mutex::new(Vec::new()),
             batch_size: batch_size.max(1),
@@ -355,8 +370,33 @@ impl MemoryQuadScanExec {
 }
 
 impl MemoryQuadScanExec {
+    /// Returns the scanned quad pattern.
+    pub fn pattern(&self) -> &QuadPattern {
+        &self.pattern
+    }
+
+    /// Returns the produced columns: the component and the name of the column.
+    pub fn columns(&self) -> &[(QuadComponent, String)] {
+        &self.scan.columns
+    }
+
+    /// Returns the maximum number of rows of the produced batches.
+    pub fn batch_size(&self) -> usize {
+        self.batch_size
+    }
+
+    /// Adds dynamic filters that refer to the columns of this scan. The filters are only used to
+    /// skip quads, so the operator that provides a filter must still check every row.
+    pub fn with_dynamic_filters(
+        mut self,
+        filters: Vec<Arc<DynamicFilterPhysicalExpr>>,
+    ) -> Self {
+        self.dynamic_filters = Mutex::new(filters);
+        self
+    }
+
     /// Returns the dynamic filters that have been pushed into the scan.
-    fn dynamic_filters(&self) -> Vec<Arc<DynamicFilterPhysicalExpr>> {
+    pub fn dynamic_filters(&self) -> Vec<Arc<DynamicFilterPhysicalExpr>> {
         self.dynamic_filters
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -411,7 +451,7 @@ impl ExecutionPlan for MemoryQuadScanExec {
     }
 
     /// Keeps the dynamic filters of joins above the scan, which restrict the index lookups during
-    /// execution (see [`MemoryQuadScan::apply_dynamic_filters`]).
+    /// execution (see `MemoryQuadScan::apply_dynamic_filters`).
     ///
     /// The filters are only used to skip quads that cannot match. Hence, all filters are reported
     /// as not pushed down, and the join still checks every row.
@@ -455,6 +495,7 @@ impl ExecutionPlan for MemoryQuadScanExec {
     fn reset_state(self: Arc<Self>) -> DFResult<Arc<dyn ExecutionPlan>> {
         Ok(Arc::new(Self {
             snapshot: self.snapshot.clone(),
+            pattern: self.pattern.clone(),
             scan: self.scan.clone(),
             dynamic_filters: Mutex::new(Vec::new()),
             batch_size: self.batch_size,

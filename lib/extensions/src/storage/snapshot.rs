@@ -5,11 +5,15 @@ use datafusion::physical_plan::ExecutionPlan;
 use datafusion::physical_planner::ExtensionPlanner;
 use rdf_fusion_common::QuadPattern;
 use rdf_fusion_common::StorageError;
+use std::any::Any;
 use std::sync::Arc;
 
 /// Represents a snapshot of a [`QuadStorage`](crate::storage::QuadStorage).
+///
+/// Snapshots are [`Any`], such that a snapshot can be downcast to the type of a specific storage
+/// (e.g., to bind a deserialized scan to its storage).
 #[async_trait]
-pub trait QuadStorageSnapshot: Send + Sync {
+pub trait QuadStorageSnapshot: Any + Send + Sync {
     /// Returns a list of planners that support planning logical nodes requiring access to the
     /// storage layer.
     ///

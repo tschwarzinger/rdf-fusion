@@ -39,6 +39,11 @@ impl SortedDistinctExec {
             sort_exprs,
         }
     }
+
+    /// Returns the ordering that is required from the input.
+    pub fn sort_exprs(&self) -> &LexRequirement {
+        &self.sort_exprs
+    }
 }
 
 impl DisplayAs for SortedDistinctExec {

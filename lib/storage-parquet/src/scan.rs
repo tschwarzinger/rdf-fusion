@@ -114,6 +114,24 @@ impl ParquetQuadScanExec {
         })
     }
 
+    /// Creates a [`ParquetQuadScanExec`] that scans the `pattern` with an already planned `inner`
+    /// scan. The resulting scan never switches to another quad table.
+    ///
+    /// The scan does not apply the `pattern` itself. If the `inner` scan omits conjuncts that have
+    /// been proven by eager pruning, its files must have the access plans of the pruning attached.
+    pub fn from_planned_scan(
+        quad_pattern: QuadPattern,
+        inner: Arc<DataSourceExec>,
+    ) -> Self {
+        Self {
+            quad_pattern,
+            inner,
+            planning_metrics: ExecutionPlanMetricsSet::new(),
+            quad_table_switch: None,
+            pushdowns: Vec::new(),
+        }
+    }
+
     /// Returns the scanned quad pattern.
     pub fn quad_pattern(&self) -> &QuadPattern {
         &self.quad_pattern
@@ -258,7 +276,8 @@ impl ParquetQuadScanExec {
 }
 
 /// The number of rows of each row group of a file. Attached to the files by eager pruning.
-pub(crate) struct RowGroupRows(pub(crate) Vec<usize>);
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RowGroupRows(pub Vec<usize>);
 
 /// Splits the selected row groups of the `files` into up to `n` groups, preserving their order and
 /// balancing the number of selected rows per group. Never splits within a row group. Returns

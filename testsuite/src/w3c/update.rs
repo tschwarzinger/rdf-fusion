@@ -1,15 +1,19 @@
 use crate::test::{Test, TestOutcome};
 use crate::w3c::files::{W3CTestRuntime, guess_rdf_format};
+use crate::w3c::proto::check_proto_round_trip;
 use crate::w3c::report::dataset_diff;
 use crate::w3c::{StoreConfig, StoreFactory};
 use anyhow::{Context, ensure};
 use futures::StreamExt;
 use rdf_fusion::common::dataset::CanonicalizationAlgorithm;
 use rdf_fusion::common::{Dataset, GraphName};
+use rdf_fusion::execution::sparql::QueryOptions;
 use rdf_fusion::storage::rdf_files::RdfFileSourceConfig;
 use rdf_fusion_sparql_parser::ast::pretty_printable;
 use rdf_fusion_sparql_parser::parser::SparqlParser;
 use std::sync::Arc;
+
+const ALL_QUADS_QUERY: &str = "SELECT * { { ?s ?p ?o } UNION { GRAPH ?g { ?s ?p ?o } } }";
 
 pub struct W3CSparqlUpdateEvaluationTest {
     pub id: String,
@@ -151,6 +155,12 @@ impl W3CSparqlUpdateEvaluationTest {
             dataset_diff(&result_store_dataset, &store_dataset),
             pretty_printable(&update),
         );
-        Ok(())
+        // Scans can have a different plan if quads have been removed.
+        let (_, explanation) = store
+            .explain_query_opt(ALL_QUADS_QUERY, QueryOptions::default())
+            .await?;
+        check_proto_round_trip(&store, &explanation)
+            .await
+            .context("Protobuf round trip failed")
     }
 }
