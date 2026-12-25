@@ -5035,6 +5035,7 @@ dependencies = [
  "futures",
  "insta",
  "object_store",
+ "oxrdfio",
  "rand 0.10.4",
  "rdf-fusion-common",
  "rdf-fusion-compute",

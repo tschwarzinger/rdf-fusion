@@ -48,6 +48,7 @@ use datafusion::physical_optimizer::filter_pushdown::FilterPushdown;
 use datafusion::physical_plan::filter::FilterExec;
 use datafusion::physical_plan::{ExecutionPlan, execute_stream};
 use futures::StreamExt;
+use oxrdfio::RdfParseError;
 use rdf_fusion_common::quads::COL_GRAPH;
 use rdf_fusion_common::{CorruptionError, RdfDumpFormat, RdfInputSource, StorageError};
 use rdf_fusion_common::{
@@ -70,6 +71,7 @@ use rdf_fusion_extensions::storage::{
 };
 use rdf_fusion_sparql_parser::{parse_query, parse_update};
 use rdf_fusion_storage::rdf_files::{ParseRdfFileNode, RdfFileScanOptions};
+use std::error::Error;
 use std::sync::{Arc, LazyLock};
 use tokio::io::AsyncRead;
 use url::Url;
@@ -522,9 +524,9 @@ impl Store {
             .begin_transaction(&self.context.session_context().state())
             .await?;
 
-        transaction.insert(df).await?;
+        transaction.insert(df).await.map_err(into_loader_error)?;
 
-        transaction.commit().await?;
+        transaction.commit().await.map_err(into_loader_error)?;
 
         Ok(())
     }
@@ -1002,6 +1004,23 @@ impl From<RdfFusionContext> for Store {
     }
 }
 
+/// Creates a [`LoaderError`] from an `error` that was raised while loading a file.
+///
+/// The storages parse the file while inserting its quads. Therefore, they also return the syntax
+/// errors of the file.
+fn into_loader_error(error: StorageError) -> LoaderError {
+    let mut source: Option<&(dyn Error + 'static)> = Some(&error);
+    while let Some(current) = source {
+        if let Some(RdfParseError::Syntax(syntax_error)) =
+            current.downcast_ref::<RdfParseError>()
+        {
+            return LoaderError::Parsing(syntax_error.to_string().into());
+        }
+        source = current.source();
+    }
+    LoaderError::Storage(error)
+}
+
 #[cfg(test)]
 #[allow(clippy::panic_in_result_fn)]
 mod tests {
@@ -1014,8 +1033,7 @@ mod tests {
     use std::collections::HashSet;
 
     #[tokio::test]
-    async fn test_load_from_url_parses_in_parallel()
-    -> Result<(), Box<dyn std::error::Error>> {
+    async fn test_load_from_url_parses_in_parallel() -> Result<(), Box<dyn Error>> {
         let mut options = rdf_fusion_common::config::RdfFusionOptions::default();
         // Split even the small test file into chunks.
         options.storage.rdf_files.parallel_parsing_min_chunk_size = 1024;

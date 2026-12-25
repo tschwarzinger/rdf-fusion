@@ -8,6 +8,7 @@ use futures::StreamExt;
 use insta::assert_snapshot;
 use rdf_fusion::common::vocab::{rdf, xsd};
 use rdf_fusion::common::{GraphNameRef, LiteralRef, NamedNodeRef, QuadRef};
+use rdf_fusion::error::LoaderError;
 use rdf_fusion::execution::results::QueryResults;
 use rdf_fusion::storage::delta::DeltaQuadsStorage;
 use rdf_fusion::store::{RdfDumpOptions, Store};
@@ -456,5 +457,31 @@ async fn test_insert_data_creates_new_blank_nodes() -> Result<(), Box<dyn Error>
         2,
     )
     .await;
+    Ok(())
+}
+
+/// Creates an empty store that uses the Delta Lake storage.
+async fn delta_store(encoding: QuadStorageEncodingName) -> Result<Store, Box<dyn Error>> {
+    let storage = DeltaQuadsStorage::new_in_memory(encoding, vec![]).await;
+    Ok(RdfFusionContextBuilder::new()
+        .with_storage(Arc::new(storage))
+        .try_into()?)
+}
+
+#[tokio::test]
+async fn test_load_document_with_syntax_error() -> Result<(), Box<dyn Error>> {
+    for store in [
+        Store::new_in_memory(),
+        delta_store(QuadStorageEncodingName::ObjectId).await?,
+    ] {
+        let result = store
+            .load_from_reader(
+                "<http://example.com/s> .".as_bytes(),
+                RdfFileScanOptions::with_format(RdfFormat::Turtle),
+            )
+            .await;
+        assert!(matches!(result, Err(LoaderError::Parsing(_))));
+        assert!(store.is_empty().await?);
+    }
     Ok(())
 }

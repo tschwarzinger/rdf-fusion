@@ -22,6 +22,7 @@ rdf-fusion-encoding.workspace = true
 rdf-fusion-functions.workspace = true
 rdf-fusion-common.workspace = true
 futures.workspace = true
+oxrdfio.workspace = true
 object_store.workspace = true
 rdf-fusion-execution.workspace = true
 rdf-fusion-sparql-parser.workspace = true
