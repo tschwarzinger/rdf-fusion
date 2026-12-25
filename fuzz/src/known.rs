@@ -94,7 +94,7 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         owner: Owner::Oxigraph,
         description: "Oxigraph rejects white space before the empty argument list of COALESCE and CONCAT",
         kinds: &[FailureKind::Acceptance],
-        message: r"expected ENCODE_FOR_URI",
+        message: r"expected (ENCODE_FOR_URI|<unreported>)",
         case: &[r"(?i)(COALESCE|CONCAT)\s+\(\s*\)"],
         not_in_case: &[],
     },

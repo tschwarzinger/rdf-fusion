@@ -8,6 +8,7 @@ const CAUGHT_IN: &[&str] = &[
     "fetch_metadata",
     "validate_footer",
     "stream::catch_unwind::CatchUnwind",
+    "future::future::catch_unwind",
 ];
 
 /// Records the panics of all threads.
