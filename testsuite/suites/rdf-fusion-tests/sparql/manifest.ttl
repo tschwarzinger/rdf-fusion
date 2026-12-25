@@ -45,6 +45,7 @@
         :optional_filter_mixed_encodings
         :exists_filter_with_outer_variable
         :exists_filter_with_optional_outer_variable
+        :path_double_inverse
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -298,3 +299,10 @@
          [ qt:query  <exists_filter_with_optional_outer_variable.rq> ;
            qt:data   <exists_filter_with_optional_outer_variable.ttl> ] ;
     mf:result  <exists_filter_with_optional_outer_variable.srx> .
+
+:path_double_inverse rdf:type mf:QueryEvaluationTest ;
+    mf:name "Inverse of an inverse negated property set in a sequence" ;
+    mf:action
+         [ qt:query  <path_double_inverse.rq> ;
+           qt:data   <path_double_inverse.ttl> ] ;
+    mf:result  <path_double_inverse.srx> .

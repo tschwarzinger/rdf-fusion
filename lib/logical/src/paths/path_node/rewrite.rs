@@ -49,13 +49,16 @@ impl<'a> PropertyPathLowering<'a> {
     ) -> DFResult<LogicalPlan> {
         // A constant end of the path is used as the seed of the evaluation. If only the end of the
         // path is constant, the inverse path is evaluated from the end.
+        //
+        // The path must always be normalized. DataFusion merges the projections of two consecutive
+        // reversals (e.g., `^!^:p`) into a single reversal, which returns wrong results.
         let (seed, end, path, inverted) =
             match (constant_term(node.subject()), constant_term(node.object())) {
                 (Some(start), end) => {
                     (Some(start), end, normalize_path(node.path()), false)
                 }
                 (None, Some(end)) => (Some(end), None, invert_path(node.path()), true),
-                (None, None) => (None, None, node.path().clone(), false),
+                (None, None) => (None, None, normalize_path(node.path()), false),
             };
 
         let inf = PropertyPathLoweringInformation {
