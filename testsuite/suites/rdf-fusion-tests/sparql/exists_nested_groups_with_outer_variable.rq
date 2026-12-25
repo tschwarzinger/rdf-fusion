@@ -1,0 +1,8 @@
+PREFIX : <http://example.org/>
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+SELECT ?s ?union ?optional ?bind {
+  ?s :takes ?x .
+  BIND(EXISTS { { ?c :is :C FILTER(?c = ?s) } UNION { ?s :takes ?c FILTER(?c != ?x) } } AS ?union)
+  BIND(EXISTS { ?c :is :C OPTIONAL { ?c :is ?d FILTER(?x = ?c) } FILTER(!BOUND(?d)) FILTER(?c = :c1) } AS ?optional)
+  BIND(EXISTS { ?c :is :C BIND(STR(?x) AS ?d) FILTER(?d = STR(?c)) } AS ?bind)
+}

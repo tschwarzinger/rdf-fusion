@@ -51,6 +51,8 @@
         :join_computed_values
         :optional_exists_mixed_encodings
         :optional_false_aggregate
+        :exists_nested_with_outer_variable
+        :exists_nested_groups_with_outer_variable
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -346,3 +348,17 @@
          [ qt:query  <optional_false_aggregate.rq> ;
            qt:data   <optional_false_aggregate.ttl> ] ;
     mf:result  <optional_false_aggregate.srx> .
+
+:exists_nested_with_outer_variable rdf:type mf:QueryEvaluationTest ;
+    mf:name "Nested NOT EXISTS uses a variable of the outermost pattern" ;
+    mf:action
+         [ qt:query  <exists_nested_with_outer_variable.rq> ;
+           qt:data   <exists_nested_with_outer_variable.ttl> ] ;
+    mf:result  <exists_nested_with_outer_variable.srx> .
+
+:exists_nested_groups_with_outer_variable rdf:type mf:QueryEvaluationTest ;
+    mf:name "Nested groups in EXISTS use a variable of the outer pattern" ;
+    mf:action
+         [ qt:query  <exists_nested_groups_with_outer_variable.rq> ;
+           qt:data   <exists_nested_groups_with_outer_variable.ttl> ] ;
+    mf:result  <exists_nested_groups_with_outer_variable.srx> .

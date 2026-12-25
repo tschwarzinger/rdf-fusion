@@ -1,0 +1,3 @@
+PREFIX : <http://example.org/>
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+SELECT DISTINCT ?s { ?s :takes ?x FILTER NOT EXISTS { ?c :is :C FILTER NOT EXISTS { ?s :takes ?c } } }

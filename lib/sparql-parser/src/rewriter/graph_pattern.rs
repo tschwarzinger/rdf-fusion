@@ -1,6 +1,6 @@
 use crate::ast;
 use crate::rewriter::{ExpressionRewriter, RewriterContext};
-use crate::span::Span;
+use crate::span::{Span, Spanned};
 use crate::{DiagnosticsGroup, SparqlParseError, SparqlSyntaxError};
 use datafusion_common::{Column, DFSchema};
 use datafusion_expr::utils::conjunction;
@@ -20,7 +20,7 @@ use rdf_fusion_logical::{
     RdfFusionLogicalPlanBuilderContext,
 };
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -30,6 +30,18 @@ pub struct GraphPatternRewriter {
     planner_context: RewriterContext,
     graph_context: RefCell<GraphContext>,
     blank_node_state: Rc<RefCell<BlankNodeState>>,
+    /// The plan of the outer solutions if the rewriter is within an `EXISTS` pattern.
+    outer_solutions: RefCell<Option<RdfFusionLogicalPlanBuilder>>,
+}
+
+/// The filters of a group that are evaluated on the plan of the group.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GroupFilters {
+    All,
+    /// All other filters are evaluated together with the outer solution of an `EXISTS` pattern.
+    WithExists,
+    /// The filters are evaluated by the left join of an `OPTIONAL`.
+    None,
 }
 
 /// The result from analyzing a `SELECT`.
@@ -67,6 +79,7 @@ impl GraphPatternRewriter {
             planner_context,
             graph_context: RefCell::new(graph_context),
             blank_node_state,
+            outer_solutions: RefCell::new(None),
         }
     }
 
@@ -114,7 +127,8 @@ impl GraphPatternRewriter {
         &self,
         pattern: &ast::GraphPattern,
     ) -> Result<RdfFusionLogicalPlanBuilder, SparqlParseError> {
-        let (plan, deferred_filters) = self.rewrite_pattern_internal(pattern)?;
+        let (plan, deferred_filters) =
+            self.rewrite_pattern_internal(pattern, GroupFilters::All)?;
         self.apply_filters(plan, &deferred_filters)
     }
 
@@ -124,25 +138,34 @@ impl GraphPatternRewriter {
     /// filters can use variables that are only bound outside the pattern. The conjunction of these
     /// filters is returned separately, as they cannot be evaluated by the returned plan.
     ///
-    /// This is only supported for the filters of the outermost group. Other expressions treat the
-    /// outer variables as unbound if the pattern does not bind them.
+    /// All other expressions (e.g., the filters of nested groups) obtain the outer variables from
+    /// `input` (see [`Self::create_outer_bindings`]).
     pub(super) fn rewrite_exists_pattern(
         &self,
         pattern: &ast::GraphPattern,
         outer: RdfFusionExprBuilderContext<'_>,
+        input: Option<&RdfFusionLogicalPlanBuilder>,
     ) -> Result<(LogicalPlan, Option<Expr>), SparqlParseError> {
-        let (plan, filters) = self.rewrite_pattern_internal(pattern)?;
+        let previous = self.outer_solutions.replace(input.cloned());
+        let result = self.rewrite_exists_pattern_inner(pattern, outer);
+        self.outer_solutions.replace(previous);
+        result
+    }
+
+    fn rewrite_exists_pattern_inner(
+        &self,
+        pattern: &ast::GraphPattern,
+        outer: RdfFusionExprBuilderContext<'_>,
+    ) -> Result<(LogicalPlan, Option<Expr>), SparqlParseError> {
+        let (plan, filters) =
+            self.rewrite_pattern_internal(pattern, GroupFilters::WithExists)?;
 
         let is_correlated = |filter: &&ast::Expression<'_>| {
-            let mut variables = HashSet::new();
-            let mut collector = ExistsFilterVariables {
-                set: &mut variables,
-                has_exists: false,
-            };
-            collector.visit_expression(filter);
+            let mut used = UsedVariables::default();
+            used.visit_expression(filter);
             // The optimizer does not support nested correlated expressions.
-            !collector.has_exists
-                && variables.into_iter().any(|variable| {
+            !used.has_exists
+                && used.variables.into_iter().any(|variable| {
                     outer.schema().has_column_with_unqualified_name(variable)
                         && plan
                             .schema()
@@ -165,6 +188,99 @@ impl GraphPatternRewriter {
             .map(|filter| expr_rewriter.rewrite_scalar_expr_to_boolean(filter))
             .collect::<Result<Vec<_>, _>>()?;
         Ok((plan, conjunction(correlated)))
+    }
+
+    /// Creates a plan with the outer variables that are used by the expressions of a group within
+    /// an `EXISTS` pattern.
+    ///
+    /// Joining the group with this plan has the same effect as substituting the variables for each
+    /// outer solution. Returns `None` if the expressions do not require outer variables.
+    ///
+    /// Note that this does not distinguish the outer solutions if a variable is only bound in some
+    /// of them.
+    fn create_outer_bindings<'a>(
+        &self,
+        elements: &'a [Spanned<ast::GraphPatternElement<'a>>],
+        filters: GroupFilters,
+    ) -> Result<Option<RdfFusionLogicalPlanBuilder>, SparqlParseError> {
+        let outer_solutions = self.outer_solutions.borrow();
+        let Some(outer_solutions) = outer_solutions.as_ref() else {
+            return Ok(None);
+        };
+
+        let mut required = BTreeSet::new();
+        let mut bound = HashSet::new();
+        for element in elements {
+            match &element.value {
+                ast::GraphPatternElement::Bind(expr, _) => {
+                    let mut used = UsedVariables::default();
+                    used.visit_expression(&expr.value);
+                    required.extend(used.variables.difference(&bound).copied());
+                }
+                triples @ ast::GraphPatternElement::Triples(_) => {
+                    InScopeCollection { set: &mut bound }.visit_element(triples);
+                }
+                _ => {}
+            }
+        }
+        for element in elements {
+            match &element.value {
+                ast::GraphPatternElement::Filter(expr) => {
+                    let mut used = UsedVariables::default();
+                    used.visit_expression(&expr.value);
+                    let is_evaluated = match filters {
+                        GroupFilters::All => true,
+                        GroupFilters::WithExists => used.has_exists,
+                        GroupFilters::None => false,
+                    };
+                    if is_evaluated {
+                        required.extend(used.variables.difference(&bound).copied());
+                    }
+                }
+                ast::GraphPatternElement::Optional(pattern) => {
+                    let ast::GraphPattern::Group(elements) = pattern.as_ref() else {
+                        continue;
+                    };
+                    let mut bound = bound.clone();
+                    let mut used = UsedVariables::default();
+                    for element in elements {
+                        match &element.value {
+                            ast::GraphPatternElement::Filter(expr) => {
+                                used.visit_expression(&expr.value);
+                            }
+                            triples @ ast::GraphPatternElement::Triples(_) => {
+                                InScopeCollection { set: &mut bound }
+                                    .visit_element(triples);
+                            }
+                            _ => {}
+                        }
+                    }
+                    required.extend(used.variables.difference(&bound).copied());
+                }
+                _ => {}
+            }
+        }
+        for element in elements {
+            if let ast::GraphPatternElement::Bind(_, variable) = &element.value {
+                required.remove(variable.value);
+            }
+        }
+
+        let variables = required
+            .into_iter()
+            .filter(|variable| {
+                outer_solutions
+                    .schema()
+                    .has_column_with_unqualified_name(variable)
+            })
+            .map(Variable::new_unchecked)
+            .collect::<Vec<_>>();
+        if variables.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(
+            outer_solutions.clone().project(&variables)?.distinct()?,
+        ))
     }
 
     /// Applies the `filters` to `plan`.
@@ -195,7 +311,8 @@ impl GraphPatternRewriter {
         let expr_builder_ctx = self
             .builder_context
             .expr_builder_context_with_schema(plan.schema());
-        let expr_rewriter = ExpressionRewriter::new(self, expr_builder_ctx);
+        let expr_rewriter =
+            ExpressionRewriter::new(self, expr_builder_ctx).with_input(plan.clone());
         let actual_filters = filters
             .iter()
             .map(|exp| expr_rewriter.rewrite_scalar_expr_to_boolean(exp))
@@ -214,6 +331,7 @@ impl GraphPatternRewriter {
     fn rewrite_pattern_internal<'a>(
         &self,
         pattern: &'a ast::GraphPattern,
+        filters: GroupFilters,
     ) -> Result<
         (RdfFusionLogicalPlanBuilder, Vec<&'a ast::Expression<'a>>),
         SparqlParseError,
@@ -264,6 +382,7 @@ impl GraphPatternRewriter {
                 //    collection of pending triple patterns, automatically flushing accumulated
                 //    basic graph patterns whenever a non-BGP element is encountered.
                 let mut bgp = BgpBuilder::new(self);
+                bgp.plan = self.create_outer_bindings(elements, filters)?;
                 for element in elements {
                     let bgp_starting = matches!(
                         element.value,
@@ -286,13 +405,20 @@ impl GraphPatternRewriter {
                         }
                         ast::GraphPatternElement::Optional(optional_pattern) => {
                             // OPTIONAL explicitly consumes its internal filters as join conditions
-                            let (right_plan, opt_filters) =
-                                self.rewrite_pattern_internal(optional_pattern.as_ref())?;
+                            let (right_plan, opt_filters) = self
+                                .rewrite_pattern_internal(
+                                    optional_pattern.as_ref(),
+                                    GroupFilters::None,
+                                )?;
                             bgp.with_optional(right_plan, opt_filters)?;
                         }
                         ast::GraphPatternElement::Minus(minus_pattern) => {
+                            // Additional variables would change the domain of the solutions.
+                            let outer_solutions = self.outer_solutions.take();
                             let right_plan =
-                                self.rewrite_graph_pattern(minus_pattern.as_ref())?;
+                                self.rewrite_graph_pattern(minus_pattern.as_ref());
+                            self.outer_solutions.replace(outer_solutions);
+                            let right_plan = right_plan?;
                             bgp.with_minus(right_plan)?;
                         }
                         ast::GraphPatternElement::Bind(expr, var) => {
@@ -449,7 +575,8 @@ impl GraphPatternRewriter {
             let expr_builder_context = self
                 .builder_context
                 .expr_builder_context_with_schema(&schema);
-            let expr_rewriter = ExpressionRewriter::new(self, expr_builder_context);
+            let expr_rewriter = ExpressionRewriter::new(self, expr_builder_context)
+                .with_input(plan.clone());
             let rewritten = expr_rewriter.rewrite_scalar_expr(&expr.value)?;
 
             let var_name = if let Some(v) = var {
@@ -600,7 +727,8 @@ impl GraphPatternRewriter {
             let expr_builder_context = self
                 .builder_context
                 .expr_builder_context_with_schema(&schema);
-            let expr_rewriter = ExpressionRewriter::new(self, expr_builder_context);
+            let expr_rewriter = ExpressionRewriter::new(self, expr_builder_context)
+                .with_input(plan.clone());
             let (rewritten, _) =
                 expr_rewriter.rewrite_expr_with_aggregates(expr_ast, None)?;
 
@@ -748,7 +876,8 @@ impl GraphPatternRewriter {
                 let expr_builder_context = self
                     .builder_context
                     .expr_builder_context_with_schema(&schema);
-                let expr_rewriter = ExpressionRewriter::new(self, expr_builder_context);
+                let expr_rewriter = ExpressionRewriter::new(self, expr_builder_context)
+                    .with_input(plan.clone());
                 let rewritten = expr_rewriter.rewrite_scalar_expr(expr_ast)?;
                 if rewritten
                     != Expr::Column(Column::new_unqualified(ext.var_name.as_str()))
@@ -907,7 +1036,18 @@ impl GraphPatternRewriter {
         let expr_builder_context = self
             .builder_context
             .expr_builder_context_with_schema(&schema);
-        let expr_rewriter = ExpressionRewriter::new(self, expr_builder_context);
+        let mut expr_rewriter = ExpressionRewriter::new(self, expr_builder_context);
+        let mut used = UsedVariables::default();
+        for filter in &filters {
+            used.visit_expression(filter);
+        }
+        if used.has_exists {
+            expr_rewriter = expr_rewriter.with_input(left.clone().join(
+                right.clone().build()?,
+                SparqlJoinType::Inner,
+                None,
+            )?);
+        }
 
         let mut combined_expr: Option<Expr> = None;
         for filter_expr in filters {
@@ -1043,8 +1183,8 @@ impl GraphPatternRewriter {
             [pattern] => self.rewrite_graph_pattern(pattern),
             _ => {
                 let (left, right) = patterns.split_at(patterns.len() / 2);
-                let right = self.rewrite_union(right)?.build()?;
-                Ok(self.rewrite_union(left)?.union(right)?)
+                let left = self.rewrite_union(left)?;
+                Ok(left.union(self.rewrite_union(right)?.build()?)?)
             }
         }
     }
@@ -1858,7 +1998,8 @@ impl<'r> BgpBuilder<'r> {
             .rewriter
             .builder_context
             .expr_builder_context_with_schema(&schema);
-        let expr_rewriter = ExpressionRewriter::new(self.rewriter, expr_ctx);
+        let expr_rewriter =
+            ExpressionRewriter::new(self.rewriter, expr_ctx).with_input(p.clone());
         let df_expr = expr_rewriter.rewrite_scalar_expr(expr)?;
         self.plan = Some(p.extend(Variable::new_unchecked(var.value), df_expr)?);
         Ok(())
@@ -2210,25 +2351,24 @@ impl<'a, 'm> GraphPatternVisitor<'a> for FilterVariableCollection<'a, 'm> {
     }
 }
 
-/// Collects the variables that are used by an expression outside of nested `EXISTS` patterns.
-struct ExistsFilterVariables<'a, 'm> {
-    set: &'m mut HashSet<&'a str>,
+/// Collects the variables that are used by an expression.
+#[derive(Default)]
+struct UsedVariables<'a> {
+    variables: HashSet<&'a str>,
     /// Whether the expression contains an `EXISTS` pattern.
     has_exists: bool,
 }
 
-impl<'a, 'm> GraphPatternVisitor<'a> for ExistsFilterVariables<'a, 'm> {
+impl<'a> GraphPatternVisitor<'a> for UsedVariables<'a> {
     fn visit_expression(&mut self, expr: &'a ast::Expression<'a>) {
-        match expr {
-            ast::Expression::Exists(_) | ast::Expression::NotExists(_) => {
-                self.has_exists = true;
-            }
-            _ => walk_expression(self, expr),
+        if let ast::Expression::Exists(_) | ast::Expression::NotExists(_) = expr {
+            self.has_exists = true;
         }
+        walk_expression(self, expr);
     }
 
     fn visit_var(&mut self, var: &'a ast::Var<'a>) {
-        self.set.insert(var.value);
+        self.variables.insert(var.value);
     }
 }
 

@@ -1,0 +1,1 @@
+@prefix : <http://example.org/> . :s1 :takes :c1 , :c2 . :s2 :takes :c1 . :c1 :is :C . :c2 :is :C .

@@ -9,12 +9,16 @@ use rdf_fusion_common::TermRef;
 use rdf_fusion_common::vocab::xsd;
 use rdf_fusion_common::{Variable, VariableRef};
 use rdf_fusion_extensions::functions::BuiltinName as CommonBuiltinName;
-use rdf_fusion_logical::{RdfFusionExprBuilder, RdfFusionExprBuilderContext};
+use rdf_fusion_logical::{
+    RdfFusionExprBuilder, RdfFusionExprBuilderContext, RdfFusionLogicalPlanBuilder,
+};
 use std::ops::Not;
 
 pub struct ExpressionRewriter<'rewriter> {
     graph_rewriter: &'rewriter GraphPatternRewriter,
     pub expr_builder_root: RdfFusionExprBuilderContext<'rewriter>,
+    /// The plan of the solutions for which the expression is evaluated.
+    input: Option<RdfFusionLogicalPlanBuilder>,
 }
 
 impl<'rewriter> ExpressionRewriter<'rewriter> {
@@ -25,7 +29,17 @@ impl<'rewriter> ExpressionRewriter<'rewriter> {
         Self {
             graph_rewriter,
             expr_builder_root,
+            input: None,
         }
+    }
+
+    /// Sets the plan of the solutions for which the expression is evaluated.
+    ///
+    /// Without this plan, the nested groups of `EXISTS` patterns cannot use the variables of the
+    /// solution.
+    pub fn with_input(mut self, input: RdfFusionLogicalPlanBuilder) -> Self {
+        self.input = Some(input);
+        self
     }
 
     pub fn rewrite_expr_with_aggregates(
@@ -451,9 +465,11 @@ impl<'rewriter> ExpressionRewriter<'rewriter> {
         &self,
         inner: &ast::GraphPattern,
     ) -> Result<RdfFusionExprBuilder<'rewriter>, SparqlParseError> {
-        let (plan, filter) = self
-            .graph_rewriter
-            .rewrite_exists_pattern(inner, self.expr_builder_root)?;
+        let (plan, filter) = self.graph_rewriter.rewrite_exists_pattern(
+            inner,
+            self.expr_builder_root,
+            self.input.as_ref(),
+        )?;
         Ok(self
             .expr_builder_root
             .exists_with_filter(plan, filter, false)?)
@@ -463,9 +479,11 @@ impl<'rewriter> ExpressionRewriter<'rewriter> {
         &self,
         inner: &ast::GraphPattern,
     ) -> Result<RdfFusionExprBuilder<'rewriter>, SparqlParseError> {
-        let (plan, filter) = self
-            .graph_rewriter
-            .rewrite_exists_pattern(inner, self.expr_builder_root)?;
+        let (plan, filter) = self.graph_rewriter.rewrite_exists_pattern(
+            inner,
+            self.expr_builder_root,
+            self.input.as_ref(),
+        )?;
         Ok(self
             .expr_builder_root
             .exists_with_filter(plan, filter, true)?)
