@@ -16,6 +16,7 @@ datafusion.workspace = true
 rdf-fusion-encoding.workspace = true
 rdf-fusion-common.workspace = true
 thiserror.workspace = true
+twox-hash.workspace = true
 futures.workspace = true
 
 [lints]

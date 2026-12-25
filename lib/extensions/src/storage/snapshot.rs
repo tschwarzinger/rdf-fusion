@@ -1,10 +1,11 @@
 use crate::RdfFusionContextView;
+use crate::storage::statistics::QuadStatistics;
 use async_trait::async_trait;
 use datafusion::execution::SessionState;
 use datafusion::physical_plan::ExecutionPlan;
 use datafusion::physical_planner::ExtensionPlanner;
-use rdf_fusion_common::QuadPattern;
 use rdf_fusion_common::StorageError;
+use rdf_fusion_common::{QuadComponent, QuadPattern};
 use std::sync::Arc;
 
 /// Represents a snapshot of a [`QuadStorage`](crate::storage::QuadStorage).
@@ -47,6 +48,23 @@ pub trait QuadStorageSnapshot: Send + Sync {
         &self,
         state: &SessionState,
     ) -> Result<Arc<dyn ExecutionPlan>, StorageError>;
+
+    /// Returns statistics about the quads in the storage, which are used for estimating
+    /// cardinalities. Returns [`None`] if they are not available.
+    ///
+    /// Implementations should cache the statistics, as this method is called while planning.
+    async fn statistics(
+        &self,
+        _state: &SessionState,
+    ) -> Result<Option<Arc<QuadStatistics>>, StorageError> {
+        Ok(None)
+    }
+
+    /// Returns the orders in which the storage can efficiently look up quads by a prefix of the
+    /// components. They are used for estimating the cost of scans.
+    fn sort_orders(&self) -> Vec<Vec<QuadComponent>> {
+        vec![]
+    }
 
     /// Returns the number of quads in the storage.
     async fn len(&self, state: &SessionState) -> Result<usize, StorageError>;

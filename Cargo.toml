@@ -60,6 +60,7 @@ sysinfo = { version = "0.38", default-features = false, features = ["system"] }
 thiserror = "2.0"
 time = "0.3"
 tokio-util = { version = "0.7", features = ["io"] }
+twox-hash = { version = "2.1", default-features = false, features = ["std", "xxhash64"] }
 url = "2.5"
 uuid = "1.29"
 quick_cache = "0.7"

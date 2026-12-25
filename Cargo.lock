@@ -5169,6 +5169,7 @@ dependencies = [
  "rdf-fusion-common",
  "rdf-fusion-encoding",
  "thiserror 2.0.21",
+ "twox-hash",
 ]
 
 [[package]]
@@ -5228,6 +5229,7 @@ dependencies = [
  "rdf-fusion-extensions",
  "rdf-fusion-logical",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -5303,6 +5305,7 @@ dependencies = [
  "tokio",
  "tracing",
  "url",
+ "uuid",
 ]
 
 [[package]]

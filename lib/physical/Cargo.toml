@@ -18,6 +18,7 @@ rdf-fusion-common.workspace = true
 rdf-fusion-extensions.workspace = true
 rdf-fusion-logical.workspace = true
 itertools.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
 criterion = { workspace = true, features = ["async_tokio"] }
