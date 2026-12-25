@@ -1,0 +1,1 @@
+PREFIX : <http://example.org/> SELECT ?s { ?s :p ?o } GROUP BY ?s HAVING(COUNT(*) > 1 && NOT EXISTS { ?s :q ?o })

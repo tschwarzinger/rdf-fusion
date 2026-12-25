@@ -600,11 +600,24 @@ async fn test_order_by_with_many_solutions() -> Result<(), Box<dyn Error>> {
 #[tokio::test]
 async fn test_invalid_queries_are_rejected() -> Result<(), Box<dyn Error>> {
     let store = Store::new_in_memory();
-    #[expect(clippy::single_element_loop)]
-    for (query, expected) in [(
-        "PREFIX : <p://:> SELECT * { ?s :p ?o }",
-        "Invalid IRI 'p://:p'",
-    )] {
+    for (query, expected) in [
+        (
+            "PREFIX : <p://:> SELECT * { ?s :p ?o }",
+            "Invalid IRI 'p://:p'",
+        ),
+        (
+            "SELECT ?s { ?s ?p ?o } GROUP BY ?s HAVING(?o > 1)",
+            "Variable ?o in HAVING is not grouped or aggregated",
+        ),
+        (
+            "SELECT (SUM(?o) AS ?sum) { ?s ?p ?o } HAVING(?o > 1)",
+            "Variable ?o in HAVING is not grouped or aggregated",
+        ),
+        (
+            "SELECT (COUNT(SUM(?o)) AS ?x) { ?s ?p ?o }",
+            "Aggregates are not allowed",
+        ),
+    ] {
         let Err(error) = store.query(query).await else {
             panic!("{query} was accepted.");
         };

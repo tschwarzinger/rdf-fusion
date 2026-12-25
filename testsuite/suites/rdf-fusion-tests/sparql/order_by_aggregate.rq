@@ -1,0 +1,1 @@
+PREFIX : <http://example.org/> SELECT ?s { ?s :p ?o } GROUP BY ?s ORDER BY DESC(COUNT(?o)) LIMIT 1

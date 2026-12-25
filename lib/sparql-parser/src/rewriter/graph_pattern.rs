@@ -1,5 +1,5 @@
 use crate::ast;
-use crate::rewriter::{ExpressionRewriter, RewriterContext};
+use crate::rewriter::{ExpressionRewriter, PlannedAggregate, RewriterContext};
 use crate::span::{Span, Spanned};
 use crate::{DiagnosticsGroup, SparqlParseError, SparqlSyntaxError};
 use datafusion_common::arrow::datatypes::DataType;
@@ -49,7 +49,6 @@ enum GroupFilters {
 /// The result from analyzing a `SELECT`.
 struct SelectInformation<'a, 'b> {
     expr_ast: Option<&'b ast::Expression<'a>>,
-    rewritten: Option<Expr>,
     var_name: Variable,
     var_span: Span,
 }
@@ -520,28 +519,46 @@ impl GraphPatternRewriter {
         plan = new_plan;
 
         let pre_group_schema = Arc::clone(plan.decoded_schema());
-        let mut all_aggregates = Vec::new();
 
-        let having_exprs =
-            self.extract_having(&pre_group_schema, modifier, &mut all_aggregates)?;
+        let select_extensions = select_clause
+            .map(|select| self.extract_select(&pre_group_schema, select, values_clause))
+            .transpose()?;
 
-        let select_extensions = if let Some(select) = select_clause {
-            Some(self.extract_select(
-                &pre_group_schema,
-                select,
-                values_clause,
-                &mut all_aggregates,
-            )?)
-        } else {
-            None
-        };
-
-        let has_grouping = !group_vars.is_empty() || !all_aggregates.is_empty();
-        if has_grouping {
-            plan = plan.group(&group_vars, &all_aggregates)?;
+        // The aggregates are planned first. All other parts of the expressions are evaluated for the
+        // grouped solutions.
+        let mut aggregates = Vec::new();
+        for having in &modifier.having_clause {
+            collect_aggregates(self, &having.value, None, &mut aggregates);
+        }
+        for extension in select_extensions.iter().flatten() {
+            if let Some(expr) = extension.expr_ast {
+                let alias = Some(&extension.var_name);
+                collect_aggregates(self, expr, alias, &mut aggregates);
+            }
+        }
+        for condition in &modifier.order_clause {
+            collect_aggregates(self, condition.expression(), None, &mut aggregates);
         }
 
-        plan = self.apply_having(plan, having_exprs)?;
+        let has_grouping = !group_vars.is_empty() || !aggregates.is_empty();
+        if has_grouping {
+            let expr_builder_context = self
+                .builder_context
+                .expr_builder_context_with_schema(&pre_group_schema);
+            let expr_rewriter = ExpressionRewriter::new(self, expr_builder_context)
+                .with_input(plan.clone());
+            let aggregate_exprs = aggregates
+                .iter()
+                .map(|aggregate| {
+                    let expr = expr_rewriter.rewrite_aggregate(aggregate.ast)?.build()?;
+                    Ok((aggregate.variable.clone(), expr))
+                })
+                .collect::<Result<Vec<_>, SparqlParseError>>()?;
+            plan = plan.group(&group_vars, &aggregate_exprs)?;
+            self.check_having_variables(&plan, modifier, select_extensions.as_deref())?;
+        }
+
+        plan = self.apply_having(plan, modifier, &aggregates)?;
 
         if let Some(values) = values_clause {
             let values_plan = self.rewrite_values_clause(values)?;
@@ -559,6 +576,7 @@ impl GraphPatternRewriter {
                 modifier,
                 select_extensions.unwrap(),
                 has_grouping,
+                &aggregates,
             )?;
             plan = new_plan;
             final_project_vars = Some(project_vars);
@@ -570,7 +588,8 @@ impl GraphPatternRewriter {
                 ast::SelectionOption::Distinct | ast::SelectionOption::Reduced
             )
         });
-        let (new_plan, sort_exprs) = self.apply_order_by(plan, modifier, has_distinct)?;
+        let (new_plan, sort_exprs) =
+            self.apply_order_by(plan, modifier, has_distinct, &aggregates)?;
         plan = new_plan;
 
         if let Some(project_vars) = &final_project_vars {
@@ -622,24 +641,35 @@ impl GraphPatternRewriter {
         Ok((plan, group_vars))
     }
 
-    fn extract_having<'a>(
+    /// Checks that `HAVING` only uses variables that have a single value for each group.
+    fn check_having_variables(
         &self,
-        schema: &DFSchema,
-        modifier: &ast::SolutionModifier<'a>,
-        all_aggregates: &mut Vec<(Variable, Expr)>,
-    ) -> Result<Vec<Expr>, SparqlParseError> {
-        let expr_builder_context = self
-            .builder_context
-            .expr_builder_context_with_schema(schema);
-        let expr_rewriter = ExpressionRewriter::new(self, expr_builder_context);
-        let mut having_exprs = Vec::new();
-        for having_expr in &modifier.having_clause {
-            let (rewritten, aggs) =
-                expr_rewriter.rewrite_expr_with_aggregates(&having_expr.value, None)?;
-            having_exprs.push(rewritten);
-            all_aggregates.extend(aggs);
+        plan: &RdfFusionLogicalPlanBuilder,
+        modifier: &ast::SolutionModifier<'_>,
+        extensions: Option<&[SelectInformation<'_, '_>]>,
+    ) -> Result<(), SparqlParseError> {
+        for having in &modifier.having_clause {
+            let mut variables = std::collections::HashMap::new();
+            collect_non_aggregate_expr_variables(self, &having.value, &mut variables);
+            let mut variables = variables.into_iter().collect::<Vec<_>>();
+            variables.sort_unstable_by_key(|(name, _)| *name);
+            for (name, span) in variables {
+                let is_grouped = plan.schema().has_column_with_unqualified_name(name);
+                let is_projected = extensions
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|e| e.var_name.as_str() == name);
+                if !is_grouped && !is_projected {
+                    return Err(SparqlParseError::new(
+                        span,
+                        format!(
+                            "Variable ?{name} in HAVING is not grouped or aggregated"
+                        ),
+                    ));
+                }
+            }
         }
-        Ok(having_exprs)
+        Ok(())
     }
 
     fn extract_select<'a, 'b>(
@@ -647,12 +677,7 @@ impl GraphPatternRewriter {
         schema: &DFSchema,
         select_clause: &'b ast::SelectClause<'a>,
         values_clause: Option<&ast::ValuesClause<'a>>,
-        all_aggregates: &mut Vec<(Variable, Expr)>,
     ) -> Result<Vec<SelectInformation<'a, 'b>>, SparqlParseError> {
-        let expr_builder_context = self
-            .builder_context
-            .expr_builder_context_with_schema(schema);
-        let expr_rewriter = ExpressionRewriter::new(self, expr_builder_context);
         let mut select_explicit_vars = Vec::new();
         let values_vars: HashSet<&str> = values_clause
             .map(|v| v.variables.iter().map(|var| var.value).collect())
@@ -666,9 +691,8 @@ impl GraphPatternRewriter {
                 let var_ast = &select_var.variable;
                 let var_name = Variable::new_unchecked(var_ast.value);
                 let var_span = var_ast.span;
-                let mut rewritten = None;
 
-                if let Some(expr_ast) = expr_opt {
+                if expr_opt.is_some() {
                     if let Some(&prev_span) = assigned_vars.get(var_ast.value) {
                         return Err(SparqlParseError::new_with_info(
                             var_span,
@@ -696,20 +720,10 @@ impl GraphPatternRewriter {
                         ));
                     }
                     assigned_vars.insert(var_ast.value, var_span);
-
-                    if expr_has_aggregates(self, &expr_ast.value) {
-                        let (expr, aggs) = expr_rewriter.rewrite_expr_with_aggregates(
-                            &expr_ast.value,
-                            Some(var_name.clone()),
-                        )?;
-                        all_aggregates.extend(aggs);
-                        rewritten = Some(expr);
-                    }
                 }
 
                 select_explicit_vars.push(SelectInformation {
                     expr_ast: expr_opt.as_ref().map(|e| &e.value),
-                    rewritten,
                     var_name,
                     var_span,
                 });
@@ -721,13 +735,18 @@ impl GraphPatternRewriter {
     fn apply_having(
         &self,
         mut plan: RdfFusionLogicalPlanBuilder,
-        having_exprs: Vec<Expr>,
+        modifier: &ast::SolutionModifier<'_>,
+        aggregates: &[PlannedAggregate<'_>],
     ) -> Result<RdfFusionLogicalPlanBuilder, SparqlParseError> {
-        for expr in having_exprs {
+        for having in &modifier.having_clause {
             let schema = Arc::clone(plan.decoded_schema());
             let expr_builder_context = self
                 .builder_context
                 .expr_builder_context_with_schema(&schema);
+            let expr = ExpressionRewriter::new(self, expr_builder_context)
+                .with_input(plan.clone())
+                .with_aggregates(aggregates)
+                .rewrite_scalar_expr(&having.value)?;
             let builder = expr_builder_context.try_create_builder(expr)?;
             plan = plan.filter(builder.build_effective_boolean_value()?)?;
         }
@@ -739,23 +758,21 @@ impl GraphPatternRewriter {
         mut plan: RdfFusionLogicalPlanBuilder,
         modifier: &ast::SolutionModifier<'_>,
         has_distinct: bool,
+        aggregates: &[PlannedAggregate<'_>],
     ) -> Result<(RdfFusionLogicalPlanBuilder, Vec<SortExpr>), SparqlParseError> {
         let mut sort_exprs = Vec::new();
         for condition in &modifier.order_clause {
-            let (expr_ast, asc) = match condition {
-                ast::OrderCondition::Asc(e) => (&e.value, true),
-                ast::OrderCondition::Desc(e) => (&e.value, false),
-                ast::OrderCondition::Plain(e) => (&e.value, true),
-            };
+            let expr_ast = condition.expression();
+            let asc = !matches!(condition, ast::OrderCondition::Desc(_));
 
             let schema = Arc::clone(plan.decoded_schema());
             let expr_builder_context = self
                 .builder_context
                 .expr_builder_context_with_schema(&schema);
             let expr_rewriter = ExpressionRewriter::new(self, expr_builder_context)
-                .with_input(plan.clone());
-            let (rewritten, _) =
-                expr_rewriter.rewrite_expr_with_aggregates(expr_ast, None)?;
+                .with_input(plan.clone())
+                .with_aggregates(aggregates);
+            let rewritten = expr_rewriter.rewrite_scalar_expr(expr_ast)?;
 
             let expr_builder_context = self
                 .builder_context
@@ -783,6 +800,7 @@ impl GraphPatternRewriter {
         modifier: &ast::SolutionModifier<'a>,
         extensions: Vec<SelectInformation<'a, 'b>>,
         has_grouping: bool,
+        aggregates: &[PlannedAggregate<'_>],
     ) -> Result<(RdfFusionLogicalPlanBuilder, Vec<Variable>), SparqlParseError> {
         let mut project_vars = Vec::new();
         let is_star = matches!(select_clause.bindings.value, ast::SelectVariables::Star);
@@ -863,11 +881,7 @@ impl GraphPatternRewriter {
             let select_extension_vars: HashSet<&str> =
                 extensions.iter().map(|e| e.var_name.as_str()).collect();
             for condition in &modifier.order_clause {
-                let expr_ast = match condition {
-                    ast::OrderCondition::Asc(e)
-                    | ast::OrderCondition::Desc(e)
-                    | ast::OrderCondition::Plain(e) => &e.value,
-                };
+                let expr_ast = condition.expression();
                 let mut non_agg_vars = std::collections::HashMap::new();
                 collect_non_aggregate_expr_variables(self, expr_ast, &mut non_agg_vars);
                 let mut sorted_vars: Vec<(&str, Span)> =
@@ -890,19 +904,14 @@ impl GraphPatternRewriter {
             let var_in_schema = plan
                 .schema()
                 .has_column_with_unqualified_name(ext.var_name.as_str());
-            if let Some(rewritten) = ext.rewritten {
-                if rewritten
-                    != Expr::Column(Column::new_unqualified(ext.var_name.as_str()))
-                {
-                    plan = plan.extend(ext.var_name.clone(), rewritten)?;
-                }
-            } else if let Some(expr_ast) = ext.expr_ast {
+            if let Some(expr_ast) = ext.expr_ast {
                 let schema = Arc::clone(plan.decoded_schema());
                 let expr_builder_context = self
                     .builder_context
                     .expr_builder_context_with_schema(&schema);
                 let expr_rewriter = ExpressionRewriter::new(self, expr_builder_context)
-                    .with_input(plan.clone());
+                    .with_input(plan.clone())
+                    .with_aggregates(aggregates);
                 let rewritten = expr_rewriter.rewrite_scalar_expr(expr_ast)?;
                 if rewritten
                     != Expr::Column(Column::new_unqualified(ext.var_name.as_str()))
@@ -2472,6 +2481,14 @@ struct NonAggregateExprCollection<'a, 'm, 'r> {
 }
 
 impl<'a, 'm, 'r> GraphPatternVisitor<'a> for NonAggregateExprCollection<'a, 'm, 'r> {
+    fn visit_expression(&mut self, expr: &'a ast::Expression<'a>) {
+        match expr {
+            // Variables that are not part of the solution are local to the pattern.
+            ast::Expression::Exists(_) | ast::Expression::NotExists(_) => {}
+            _ => walk_expression(self, expr),
+        }
+    }
+
     fn visit_aggregate(&mut self, _agg: &'a ast::Aggregate<'a>) {}
 
     fn visit_function(&mut self, func: &'a ast::Function<'a>) {
@@ -2535,47 +2552,46 @@ fn collect_non_aggregate_expr_variables<'a>(
     visitor.visit_expression(expr);
 }
 
-struct AggregateCheckVisitor<'a> {
-    rewriter: &'a GraphPatternRewriter,
-    has_aggregate: bool,
+/// Collects the aggregates of an expression without those in `EXISTS` patterns.
+struct AggregateCollection<'a, 'r> {
+    rewriter: &'r GraphPatternRewriter,
+    aggregates: &'r mut Vec<PlannedAggregate<'a>>,
 }
 
-impl<'a> GraphPatternVisitor<'a> for AggregateCheckVisitor<'a> {
-    fn visit_aggregate(&mut self, _agg: &'a ast::Aggregate<'a>) {
-        self.has_aggregate = true;
+impl<'a> GraphPatternVisitor<'a> for AggregateCollection<'a, '_> {
+    fn visit_expression(&mut self, expr: &'a ast::Expression<'a>) {
+        match expr {
+            ast::Expression::Exists(_) | ast::Expression::NotExists(_) => {}
+            _ => walk_expression(self, expr),
+        }
     }
 
-    fn visit_function(&mut self, func: &'a ast::Function<'a>) {
-        if let ast::FunctionName::Iri(iri) = &func.name
-            && let Ok(named_node) = self.rewriter.planner_context.resolve_iri(iri)
-        {
-            let fn_name =
-                rdf_fusion_extensions::functions::FunctionName::Custom(named_node);
-            if self
-                .rewriter
-                .builder_context
-                .registry()
-                .udaf(&fn_name)
-                .is_ok()
-            {
-                self.has_aggregate = true;
-                return;
-            }
-        }
-        for arg in &func.args {
-            self.visit_function_arg(arg);
-        }
+    fn visit_aggregate(&mut self, agg: &'a ast::Aggregate<'a>) {
+        let variable = Variable::new_unchecked(self.rewriter.next_aggregate_alias());
+        self.aggregates
+            .push(PlannedAggregate { ast: agg, variable });
     }
 }
 
-fn expr_has_aggregates<'a>(
+/// Adds the aggregates of the expression to `aggregates`.
+///
+/// If the entire expression is an aggregate, its result is stored in `alias`.
+fn collect_aggregates<'a>(
     rewriter: &GraphPatternRewriter,
     expr: &'a ast::Expression<'a>,
-) -> bool {
-    let mut visitor = AggregateCheckVisitor {
+    alias: Option<&Variable>,
+    aggregates: &mut Vec<PlannedAggregate<'a>>,
+) {
+    if let (ast::Expression::Aggregate(ast), Some(alias)) = (expr, alias) {
+        aggregates.push(PlannedAggregate {
+            ast,
+            variable: alias.clone(),
+        });
+        return;
+    }
+    let mut visitor = AggregateCollection {
         rewriter,
-        has_aggregate: false,
+        aggregates,
     };
     visitor.visit_expression(expr);
-    visitor.has_aggregate
 }

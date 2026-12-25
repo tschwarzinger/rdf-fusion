@@ -2,8 +2,7 @@ use crate::SparqlParseError;
 use crate::ast;
 use crate::rewriter::GraphPatternRewriter;
 use crate::span::Spanned;
-use datafusion_common::tree_node::{Transformed, TreeNode};
-use datafusion_common::{Column, plan_datafusion_err};
+use datafusion_common::tree_node::TreeNode;
 use datafusion_expr::{Expr, Operator, lit, or};
 use rdf_fusion_common::TermRef;
 use rdf_fusion_common::vocab::xsd;
@@ -19,6 +18,14 @@ pub struct ExpressionRewriter<'rewriter> {
     pub expr_builder_root: RdfFusionExprBuilderContext<'rewriter>,
     /// The plan of the solutions for which the expression is evaluated.
     input: Option<RdfFusionLogicalPlanBuilder>,
+    /// The aggregates that `input` already contains.
+    aggregates: &'rewriter [PlannedAggregate<'rewriter>],
+}
+
+/// An aggregate whose result is a column of the grouped solutions.
+pub struct PlannedAggregate<'a> {
+    pub ast: &'a ast::Aggregate<'a>,
+    pub variable: Variable,
 }
 
 impl<'rewriter> ExpressionRewriter<'rewriter> {
@@ -30,7 +37,19 @@ impl<'rewriter> ExpressionRewriter<'rewriter> {
             graph_rewriter,
             expr_builder_root,
             input: None,
+            aggregates: &[],
         }
+    }
+
+    /// Sets the aggregates that are already part of the solutions.
+    ///
+    /// These aggregates are rewritten to the variable that contains their result.
+    pub fn with_aggregates(
+        mut self,
+        aggregates: &'rewriter [PlannedAggregate<'rewriter>],
+    ) -> Self {
+        self.aggregates = aggregates;
+        self
     }
 
     /// Sets the plan of the solutions for which the expression is evaluated.
@@ -42,49 +61,13 @@ impl<'rewriter> ExpressionRewriter<'rewriter> {
         self
     }
 
-    pub fn rewrite_expr_with_aggregates(
-        &self,
-        expression: &ast::Expression,
-        preferred_alias: Option<Variable>,
-    ) -> Result<(Expr, Vec<(Variable, Expr)>), SparqlParseError> {
-        let expr = self.rewrite_internal(expression)?.build()?;
-
-        if matches!(expr, Expr::AggregateFunction(_)) {
-            let alias = preferred_alias.unwrap_or_else(|| {
-                Variable::new_unchecked(self.graph_rewriter.next_aggregate_alias())
-            });
-            return Ok((
-                Expr::Column(Column::new_unqualified(alias.as_str())),
-                vec![(alias, expr)],
-            ));
-        }
-
-        let mut aggregates = Vec::new();
-        let transformed = expr
-            .transform_up(|e: Expr| {
-                if matches!(e, Expr::AggregateFunction(_)) {
-                    let alias = Variable::new_unchecked(
-                        self.graph_rewriter.next_aggregate_alias(),
-                    );
-                    aggregates.push((alias.clone(), e));
-                    Ok(Transformed::yes(Expr::Column(Column::new_unqualified(
-                        alias.as_str(),
-                    ))))
-                } else {
-                    Ok(Transformed::no(e))
-                }
-            })
-            .map_err(|e| plan_datafusion_err!("Error extracting aggregates: {}", e))?;
-
-        Ok((transformed.data, aggregates))
-    }
-
+    /// Rewrites an expression that must not contain aggregates, except for the already planned ones.
     pub fn rewrite_scalar_expr(
         &self,
         expression: &ast::Expression,
     ) -> Result<Expr, SparqlParseError> {
-        let (expr, aggregates) = self.rewrite_expr_with_aggregates(expression, None)?;
-        if !aggregates.is_empty() {
+        let expr = self.rewrite_expr(expression)?;
+        if expr.exists(|e| Ok(matches!(e, Expr::AggregateFunction(_))))? {
             return Err(SparqlParseError::new_without_span(
                 "Aggregates are not allowed in scalar expressions.".to_string(),
             ));
@@ -122,11 +105,7 @@ impl<'rewriter> ExpressionRewriter<'rewriter> {
                 _ => Ok(self.rewrite_scalar_expr_to_boolean(&inner.value)?.not()),
             },
             _ => {
-                let (expr, aggregates) =
-                    self.rewrite_expr_with_aggregates(expression, None)?;
-                if !aggregates.is_empty() {
-                    return Err(SparqlParseError::new_without_span("Aggregates are not allowed in scalar expressions or complex aggregate expressions are not yet supported.".to_string()));
-                }
+                let expr = self.rewrite_scalar_expr(expression)?;
                 let builder = self.expr_builder_root.try_create_builder(expr)?;
                 Ok(builder.build_effective_boolean_value()?)
             }
@@ -220,7 +199,14 @@ impl<'rewriter> ExpressionRewriter<'rewriter> {
             ast::Expression::NotExists(pattern) => {
                 self.rewrite_not_exists(pattern.as_ref())?
             }
-            ast::Expression::Aggregate(agg) => self.rewrite_aggregate(agg)?,
+            ast::Expression::Aggregate(agg) => {
+                match self.aggregates.iter().find(|a| std::ptr::eq(a.ast, agg)) {
+                    Some(planned) => {
+                        self.expr_builder_root.variable(planned.variable.as_ref())?
+                    }
+                    None => self.rewrite_aggregate(agg)?,
+                }
+            }
         };
         Ok(expr)
     }
@@ -311,7 +297,7 @@ impl<'rewriter> ExpressionRewriter<'rewriter> {
                 format!("ast::Aggregate '{name_str}' requires an expression argument"),
             ));
         };
-        self.rewrite_expr(&arg.value)
+        self.rewrite_scalar_expr(&arg.value)
     }
 
     /// Rewrites the first positional expression argument of an aggregate and wraps it

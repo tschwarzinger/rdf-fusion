@@ -1,0 +1,10 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+Limit: skip=0, fetch=1
+  Projection: s
+    Sort: AS_SORTABLE_BYTES(<guid>) DESC NULLS FIRST
+      Aggregate: groupBy=[[s]], aggr=[[COUNT(o) AS <guid>]]
+        QuadPattern: triple_pattern=[?s <http://example.org/p> ?o]

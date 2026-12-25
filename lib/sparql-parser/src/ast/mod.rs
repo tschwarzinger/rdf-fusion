@@ -168,6 +168,15 @@ pub enum OrderCondition<'a> {
     Plain(Spanned<Expression<'a>>),
 }
 
+impl<'a> OrderCondition<'a> {
+    /// Returns the expression by which the solutions are sorted.
+    pub fn expression(&self) -> &Expression<'a> {
+        match self {
+            Self::Asc(e) | Self::Desc(e) | Self::Plain(e) => &e.value,
+        }
+    }
+}
+
 /// Numeric `LIMIT` / `OFFSET`, parsed to `u64`
 /// ([`OFFSET`](https://www.w3.org/TR/sparql11-query/#rOffsetClause),
 /// [`LIMIT`](https://www.w3.org/TR/sparql11-query/#rLimitClause)). The span

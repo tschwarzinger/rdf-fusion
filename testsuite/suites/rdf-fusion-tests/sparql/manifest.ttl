@@ -78,6 +78,9 @@
         :exists_with_blank_nodes
         :cast_large_numbers_to_decimal
         :same_term_with_error_and_function
+        :exists_in_having
+        :exists_and_aggregate_in_select
+        :order_by_aggregate
         :min_max_with_nan
     ) .
 
@@ -570,6 +573,27 @@
          [ qt:query  <same_term_with_error_and_function.rq> ;
            qt:data   <same_term_with_error_and_function.ttl> ] ;
     mf:result  <same_term_with_error_and_function.srx> .
+
+:exists_in_having rdf:type mf:QueryEvaluationTest ;
+    mf:name "EXISTS in the HAVING clause of a query with aggregates" ;
+    mf:action
+         [ qt:query  <exists_in_having.rq> ;
+           qt:data   <exists_in_having.ttl> ] ;
+    mf:result  <exists_in_having.srx> .
+
+:exists_and_aggregate_in_select rdf:type mf:QueryEvaluationTest ;
+    mf:name "EXISTS and an aggregate in the same expression" ;
+    mf:action
+         [ qt:query  <exists_and_aggregate_in_select.rq> ;
+           qt:data   <exists_and_aggregate_in_select.ttl> ] ;
+    mf:result  <exists_and_aggregate_in_select.srx> .
+
+:order_by_aggregate rdf:type mf:QueryEvaluationTest ;
+    mf:name "ORDER BY with an aggregate that is not projected" ;
+    mf:action
+         [ qt:query  <order_by_aggregate.rq> ;
+           qt:data   <order_by_aggregate.ttl> ] ;
+    mf:result  <order_by_aggregate.srx> .
 
 :min_max_with_nan rdf:type mf:QueryEvaluationTest ;
     mf:name "MIN and MAX do not depend on the position of NaN" ;

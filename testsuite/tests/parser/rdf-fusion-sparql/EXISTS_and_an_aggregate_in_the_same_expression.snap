@@ -1,0 +1,16 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+Projection: s AS s, ENC_PT(result) AS result
+  Projection: s, result
+    Projection: s, <guid>, result
+      Extend: variable=?result, expression=BOOLEAN_AS_TERM(EBV(GT(<guid>, Union 5:4:1)) AND __exists_2)
+        Projection: s, <guid>, __exists_2.mark AS __exists_2
+          LeftMark Join:  Filter: s = __exists_2.__inner__s
+            Aggregate: groupBy=[[s]], aggr=[[COUNT(Struct({term_type:2,value:1,data_type:http://www.w3.org/2001/XMLSchema#integer,language_tag:})) AS <guid>]]
+              QuadPattern: triple_pattern=[?s <http://example.org/p> ?o]
+            SubqueryAlias: __exists_2
+              Projection: s AS __inner__s, o AS __inner__o
+                QuadPattern: triple_pattern=[?s <http://example.org/q> ?o]
