@@ -306,8 +306,13 @@ impl<'context> RdfFusionExprBuilderContext<'context> {
                 spans: Spans(vec![]),
             };
 
-            return self
-                .native_boolean_as_term(Expr::ScalarSubquery(subquery).gt(lit(0i64)));
+            let count = Expr::ScalarSubquery(subquery);
+            let result = if is_not {
+                count.eq(lit(0i64))
+            } else {
+                count.gt(lit(0i64))
+            };
+            return self.native_boolean_as_term(result);
         }
 
         let join_columns = compute_sparql_join_columns(
