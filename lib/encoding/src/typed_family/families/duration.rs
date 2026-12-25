@@ -16,6 +16,7 @@ use datafusion::arrow::error::ArrowError;
 use rdf_fusion_common::vocab::xsd;
 use rdf_fusion_common::{
     AResult, Decimal, Duration, LiteralRef, NamedNodeRef, TypedValueRef,
+    YearMonthDuration,
 };
 use std::collections::BTreeSet;
 use std::fmt::{Debug, Formatter};
@@ -116,7 +117,7 @@ impl TypedFamily for DurationFamily {
         let seconds = Arc::new(seconds_builder.finish()) as ArrayRef;
         let is_null = and(
             &is_null(months.as_ref()).expect("is_null should not fail"),
-            &is_null(months.as_ref()).expect("is_null should not fail"),
+            &is_null(seconds.as_ref()).expect("is_null should not fail"),
         )
         .expect("same length");
 
@@ -175,6 +176,31 @@ impl DurationFamilyArray {
         self.array.as_struct()
     }
 
+    /// Returns the months at the given index, or [`None`] for a `xsd:dayTimeDuration`.
+    ///
+    /// The value of a null is arbitrary (e.g., after grouping) and must not be used.
+    fn months_at(&self, index: usize) -> Option<i64> {
+        let months = self.months();
+        months.is_valid(index).then(|| months.value(index))
+    }
+
+    /// Returns the seconds at the given index, or [`None`] for a `xsd:yearMonthDuration`.
+    fn seconds_at(&self, index: usize) -> Option<Decimal> {
+        let seconds = self.seconds();
+        seconds
+            .is_valid(index)
+            .then(|| Decimal::from_be_bytes(seconds.value(index).to_be_bytes()))
+    }
+
+    /// Returns the duration at the given index. Missing components are zero.
+    fn duration_at(&self, index: usize) -> Duration {
+        Duration::new(
+            self.months_at(index).unwrap_or_default(),
+            self.seconds_at(index).unwrap_or_default(),
+        )
+        .expect("The components of valid durations have the same sign")
+    }
+
     /// Returns the months child array.
     pub fn months(&self) -> &Int64Array {
         self.struct_array().column(0).as_primitive()
@@ -209,33 +235,8 @@ impl FamilyArray for DurationFamilyArray {
         let rhs_nulls = other.null_buffer();
 
         let inner: FamilyComparator = Box::new(move |lhs_idx, rhs_idx| {
-            let lhs_val = Duration::new(
-                if lhs.months().is_null(lhs_idx) {
-                    0
-                } else {
-                    lhs.months().value(lhs_idx)
-                },
-                if lhs.seconds().is_null(lhs_idx) {
-                    Decimal::default()
-                } else {
-                    Decimal::from_be_bytes(lhs.seconds().value(lhs_idx).to_be_bytes())
-                },
-            )
-            .unwrap();
-            let rhs_val = Duration::new(
-                if rhs.months().is_null(rhs_idx) {
-                    0
-                } else {
-                    rhs.months().value(rhs_idx)
-                },
-                if rhs.seconds().is_null(rhs_idx) {
-                    Decimal::default()
-                } else {
-                    Decimal::from_be_bytes(rhs.seconds().value(rhs_idx).to_be_bytes())
-                },
-            )
-            .unwrap();
-            lhs_val.partial_cmp(&rhs_val)
+            lhs.duration_at(lhs_idx)
+                .partial_cmp(&rhs.duration_at(rhs_idx))
         });
 
         if lhs_nulls.null_count() > 0 || rhs_nulls.null_count() > 0 {
@@ -252,12 +253,11 @@ impl FamilyArray for DurationFamilyArray {
                 if self.array.is_null(i) {
                     None
                 } else {
-                    let val = Duration::new(
-                        self.months().value(i),
-                        Decimal::from_be_bytes(self.seconds().value(i).to_be_bytes()),
-                    )
-                    .unwrap();
-                    Some(val.to_string())
+                    Some(match self.seconds_at(i) {
+                        Some(_) => self.duration_at(i).to_string(),
+                        None => YearMonthDuration::new(self.months_at(i).unwrap_or(0))
+                            .to_string(),
+                    })
                 }
             })
             .collect::<StringArray>())
@@ -272,22 +272,16 @@ impl FamilyArray for DurationFamilyArray {
 
     fn literal_data_types(&self) -> Result<StringArray, ArrowError> {
         let len = self.inner_ref().len();
-        let months = self.months();
-        let seconds = self.seconds();
         Ok((0..len)
             .map(|i| {
                 if self.array.is_null(i) {
                     None
                 } else {
-                    let m = months.value(i);
-                    let s = seconds.value(i);
-                    if m == 0 {
-                        Some(xsd::DAY_TIME_DURATION.as_str())
-                    } else if s == 0 {
-                        Some(xsd::YEAR_MONTH_DURATION.as_str())
-                    } else {
-                        Some(xsd::DURATION.as_str())
-                    }
+                    Some(match (self.months_at(i), self.seconds_at(i)) {
+                        (None, _) => xsd::DAY_TIME_DURATION.as_str(),
+                        (_, None) => xsd::YEAR_MONTH_DURATION.as_str(),
+                        _ => xsd::DURATION.as_str(),
+                    })
                 }
             })
             .collect::<StringArray>())
@@ -315,8 +309,8 @@ impl FamilyArray for DurationFamilyArray {
                 builder.append_null();
             } else {
                 builder.append_value(duration_to_sortable_bytes(
-                    self.months().value(i),
-                    self.seconds().value(i),
+                    self.months_at(i).unwrap_or_default(),
+                    self.seconds_at(i).unwrap_or_default(),
                 ));
             }
         }
@@ -325,11 +319,12 @@ impl FamilyArray for DurationFamilyArray {
 }
 
 /// Encodes a duration such that the order of the bytes corresponds to the (partial) order of the
-/// values. The `seconds` are the inner value of a [`Decimal`].
+/// values.
 ///
 /// Durations with months and seconds are only partially ordered. Using the average length of a
 /// month results in a total order that is compatible with the partial one.
-fn duration_to_sortable_bytes(months: i64, seconds: i128) -> [u8; 32] {
+fn duration_to_sortable_bytes(months: i64, seconds: Decimal) -> [u8; 32] {
+    let seconds = i128::from_be_bytes(seconds.to_be_bytes());
     const SECONDS_PER_MONTH: i128 = 2_629_746;
     let scale = 10_i128.pow(Decimal::SCALE.unsigned_abs().into());
     let whole_seconds =

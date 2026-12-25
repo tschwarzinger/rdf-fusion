@@ -62,6 +62,8 @@
         :filters_across_disconnected_patterns
         :empty_negated_property_set
         :using_overrides_with
+        :duration_data_types
+        :group_by_duration
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -441,3 +443,17 @@
                           rdfs:label "http://example.org/g1" ] ;
            ut:graphData [ ut:graph <using_overrides_with_g2.ttl> ;
                           rdfs:label "http://example.org/g2" ] ] .
+
+:duration_data_types rdf:type mf:QueryEvaluationTest ;
+    mf:name "Data types of durations" ;
+    mf:action
+         [ qt:query  <duration_data_types.rq> ;
+           qt:data   <duration_data_types.ttl> ] ;
+    mf:result  <duration_data_types.srx> .
+
+:group_by_duration rdf:type mf:QueryEvaluationTest ;
+    mf:name "GROUP BY and MIN with durations" ;
+    mf:action
+         [ qt:query  <group_by_duration.rq> ;
+           qt:data   <group_by_duration.ttl> ] ;
+    mf:result  <group_by_duration.srx> .

@@ -1,0 +1,25 @@
+<?xml version="1.0"?>
+<sparql xmlns="http://www.w3.org/2005/sparql-results#">
+  <head>
+    <variable name="tz"/>
+    <variable name="min"/>
+  </head>
+  <results>
+    <result>
+      <binding name="tz">
+        <literal datatype="http://www.w3.org/2001/XMLSchema#dayTimeDuration">-PT2H</literal>
+      </binding>
+      <binding name="min">
+        <literal datatype="http://www.w3.org/2001/XMLSchema#dayTimeDuration">PT1H</literal>
+      </binding>
+    </result>
+    <result>
+      <binding name="tz">
+        <literal datatype="http://www.w3.org/2001/XMLSchema#dayTimeDuration">PT2H</literal>
+      </binding>
+      <binding name="min">
+        <literal datatype="http://www.w3.org/2001/XMLSchema#dayTimeDuration">PT1H</literal>
+      </binding>
+    </result>
+  </results>
+</sparql>

@@ -1,0 +1,3 @@
+PREFIX : <http://example.org/>
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+SELECT ?x (SAMPLE(IF(true, ?x, 1)) AS ?y) (SAMPLE(STR(?x)) AS ?z) { ?s :p ?x } GROUP BY ?x
