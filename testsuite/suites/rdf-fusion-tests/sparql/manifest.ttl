@@ -46,6 +46,7 @@
         :exists_filter_with_outer_variable
         :exists_filter_with_optional_outer_variable
         :path_double_inverse
+        :substr_arguments
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -306,3 +307,10 @@
          [ qt:query  <path_double_inverse.rq> ;
            qt:data   <path_double_inverse.ttl> ] ;
     mf:result  <path_double_inverse.srx> .
+
+:substr_arguments rdf:type mf:QueryEvaluationTest ;
+    mf:name "SUBSTR with invalid arguments and positions outside of the string" ;
+    mf:action
+         [ qt:query  <substr_arguments.rq> ;
+           qt:data   <substr_arguments.ttl> ] ;
+    mf:result  <substr_arguments.srx> .

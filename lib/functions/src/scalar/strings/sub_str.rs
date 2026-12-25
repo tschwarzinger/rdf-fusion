@@ -1,14 +1,13 @@
 use crate::scalar::args::ScalarSparqlFunctionArgs;
 use crate::scalar::error::SparqlUDFCreationError;
 use crate::scalar::signature::SparqlUDFTypeSignatureBuilder;
-use datafusion::arrow::array::{Array, AsArray, StringBuilder};
-use datafusion::arrow::datatypes::{DataType, Int64Type};
+use datafusion::arrow::array::{Array, StringBuilder};
+use datafusion::arrow::datatypes::DataType;
 use datafusion::common::exec_err;
 use datafusion::logical_expr::{
     ColumnarValue, ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl, Signature, Volatility,
 };
-use rdf_fusion_common::{AResult, DFResult};
-use rdf_fusion_compute::numeric::cast_numeric;
+use rdf_fusion_common::{AResult, DFResult, Integer, Numeric};
 use rdf_fusion_encoding::typed_family::{
     DowncastTypedFamilyArray, NumericFamilyArray, StringFamily, StringFamilyArray,
     TypedFamily, TypedFamilyArray, TypedFamilyEncodingRef,
@@ -112,11 +111,6 @@ impl ScalarUDFImpl for SubStrSparqlUDF {
                             DowncastTypedFamilyArray::Numeric(st_arr),
                             DowncastTypedFamilyArray::Numeric(l_arr),
                         ] => substr_impl(tf_encoding, s_arr, st_arr, Some(l_arr)),
-                        [
-                            DowncastTypedFamilyArray::String(s_arr),
-                            DowncastTypedFamilyArray::Numeric(st_arr),
-                            DowncastTypedFamilyArray::Null(_),
-                        ] => substr_impl(tf_encoding, s_arr, st_arr, None),
                         _ => tf_encoding.create_null_array(family_len),
                     }
                 })?
@@ -136,50 +130,19 @@ fn substr_impl(
 ) -> AResult<TypedFamilyArray> {
     let source = s_arr.value_array();
 
-    // Cast to Int64 to match our indexing expectations
-    let start_raw = cast_numeric(st_arr, &DataType::Int64)?;
-    let start = start_raw.as_primitive::<Int64Type>();
-
-    let length = match l_arr {
-        Some(l) => {
-            let length_raw = cast_numeric(l, &DataType::Int64)?;
-            Some(length_raw.as_primitive::<Int64Type>().clone())
-        }
-        None => None,
-    };
-
     let mut res_values = StringBuilder::with_capacity(source.len(), source.len() * 10);
 
     for i in 0..source.len() {
-        let is_length_null = length.as_ref().is_some_and(|l| l.is_null(i));
-
-        if source.is_null(i) || start.is_null(i) || is_length_null {
-            res_values.append_null();
-        } else {
-            let s_val = source.value(i);
-            // SPARQL strings are 1-indexed. Convert to 0-indexed for rust/arrow.
-            let st_val = start.value(i);
-            let rust_start = std::cmp::max(0, st_val - 1) as usize;
-
-            let len_val = length.as_ref().map(|l| l.value(i));
-
-            // Use character iteration to correctly handle multi-byte characters (like emojis)
-            let chars: Vec<char> = s_val.chars().collect();
-
-            if rust_start >= chars.len() {
-                res_values.append_value("");
-            } else {
-                let end = match len_val {
-                    Some(l) => std::cmp::min(
-                        chars.len(),
-                        rust_start + std::cmp::max(0, l) as usize,
-                    ),
-                    None => chars.len(),
-                };
-
-                let sub: String = chars[rust_start..end].iter().collect();
-                res_values.append_value(&sub);
+        let start = integer_value(st_arr, i);
+        let length = match l_arr {
+            Some(l_arr) => integer_value(l_arr, i).map(Some),
+            None => Some(None),
+        };
+        match (source.is_valid(i), start, length) {
+            (true, Some(start), Some(length)) => {
+                res_values.append_value(substr(source.value(i), start, length));
             }
+            _ => res_values.append_null(),
         }
     }
 
@@ -188,6 +151,34 @@ fn substr_impl(
         Arc::new(s_arr.language_array().clone()),
     );
     encoding.create_array_with_single_family(StringFamily::FAMILY_ID, sf_array)
+}
+
+/// Returns the value of an `xsd:integer`. The function is not defined for other numbers.
+fn integer_value(array: &NumericFamilyArray, index: usize) -> Option<i64> {
+    match array.get_numeric_opt(index)? {
+        Numeric::Int(value) => Some(Integer::from(value).into()),
+        Numeric::Integer(value) => Some(value.into()),
+        Numeric::Float(_) | Numeric::Double(_) | Numeric::Decimal(_) => None,
+    }
+}
+
+/// Returns the characters with a (one-based) position `p` where `start <= p < start + length`.
+///
+/// Note that `start` can be smaller than one.
+fn substr(value: &str, start: i64, length: Option<i64>) -> &str {
+    // Returns the byte offset of the character with the given (one-based) position.
+    let offset = |position: i64| match usize::try_from(position.saturating_sub(1)) {
+        Ok(index) => value
+            .char_indices()
+            .nth(index)
+            .map_or(value.len(), |(offset, _)| offset),
+        Err(_) => 0,
+    };
+    let start_offset = offset(start);
+    let end_offset = length.map_or(value.len(), |length| {
+        offset(start.saturating_add(length)).max(start_offset)
+    });
+    &value[start_offset..end_offset]
 }
 
 #[cfg(test)]
@@ -200,6 +191,18 @@ mod tests {
     use insta::assert_snapshot;
     use rdf_fusion_encoding::typed_family::{NumericFamilyArray, StringFamilyArray};
     use std::sync::Arc;
+
+    #[test]
+    fn substr_uses_positions_of_xpath() {
+        assert_eq!(substr("食べ物", 2, None), "べ物");
+        assert_eq!(substr("食べ物", 2, Some(1)), "べ");
+        assert_eq!(substr("abc", 0, Some(2)), "a");
+        assert_eq!(substr("abc", -1, Some(5)), "abc");
+        assert_eq!(substr("abc", 2, Some(-1)), "");
+        assert_eq!(substr("abc", 4, None), "");
+        assert_eq!(substr("abc", i64::MIN, None), "abc");
+        assert_eq!(substr("abc", 2, Some(i64::MAX)), "bc");
+    }
 
     #[tokio::test]
     async fn test_substr_typed_family() {
