@@ -396,6 +396,9 @@ impl<'a> SparqlParser<'a> {
             }
             CallKind::Scalar => {
                 let args = self.parse_scalar_args()?;
+                if let FunctionName::BuiltIn(name) = &name {
+                    check_number_of_arguments(name, args.len())?;
+                }
                 Ok(Expression::Function(Function { name, args }))
             }
             CallKind::Unknown(unknown) => {
@@ -448,7 +451,7 @@ impl<'a> SparqlParser<'a> {
     }
 
     /// Parses a scalar function argument list: a `NIL` or a parenthesized list
-    /// of comma-separated positional expressions. Arity is not validated here.
+    /// of comma-separated positional expressions.
     ///
     /// ```text
     /// ArgList ::= NIL | '(' Expression ( ',' Expression )* ')'
@@ -463,9 +466,6 @@ impl<'a> SparqlParser<'a> {
         if !self.peek_operator(")") {
             args.push(FunctionArg::Positional(self.parse_expr()?));
             while self.consume_operator(",") {
-                if self.peek_operator(")") {
-                    break;
-                }
                 args.push(FunctionArg::Positional(self.parse_expr()?));
             }
         }
@@ -688,6 +688,45 @@ impl<'a> SparqlParser<'a> {
     }
 }
 
+/// Checks the number of arguments of a built-in function.
+///
+/// The numbers are part of the grammar (see `BuiltInCall`). Functions that are not defined in the
+/// SPARQL specification are not checked.
+fn check_number_of_arguments(
+    name: &Spanned<&str>,
+    actual: usize,
+) -> Result<(), SparqlSyntaxError> {
+    let expected = match name.value.to_ascii_uppercase().as_str() {
+        "RAND" | "NOW" | "UUID" | "STRUUID" => 0..=0,
+        "BNODE" => 0..=1,
+        "STR" | "LANG" | "DATATYPE" | "BOUND" | "IRI" | "URI" | "ABS" | "CEIL"
+        | "FLOOR" | "ROUND" | "STRLEN" | "UCASE" | "LCASE" | "ENCODE_FOR_URI"
+        | "YEAR" | "MONTH" | "DAY" | "HOURS" | "MINUTES" | "SECONDS" | "TIMEZONE"
+        | "TZ" | "MD5" | "SHA1" | "SHA256" | "SHA384" | "SHA512" | "ISIRI" | "ISURI"
+        | "ISBLANK" | "ISLITERAL" | "ISNUMERIC" => 1..=1,
+        "LANGMATCHES" | "CONTAINS" | "STRSTARTS" | "STRENDS" | "STRBEFORE"
+        | "STRAFTER" | "STRLANG" | "STRDT" | "SAMETERM" => 2..=2,
+        "SUBSTR" | "REGEX" => 2..=3,
+        "REPLACE" => 3..=4,
+        "IF" => 3..=3,
+        _ => return Ok(()),
+    };
+    if expected.contains(&actual) {
+        return Ok(());
+    }
+    let expected = match (expected.start(), expected.end()) {
+        (min, max) if min == max => min.to_string(),
+        (min, max) => format!("{min} or {max}"),
+    };
+    Err(SparqlSyntaxError::single(Diagnostic::error(
+        name.span,
+        format!(
+            "{} expects {expected} argument(s), but {actual} were given",
+            name.value
+        ),
+    )))
+}
+
 #[cfg(test)]
 mod tests {
     use rdf_fusion_functions::scalar::terms::str_udf;
@@ -833,6 +872,45 @@ mod tests {
         );
         assert!(is_invalid_expr("COUNT(?a, ?b)"));
         assert!(is_invalid_expr("GROUP_CONCAT(?a, ?b; SEPARATOR = \";\")"));
+    }
+
+    #[test]
+    fn number_of_arguments() {
+        for valid in [
+            "RAND()",
+            "BNODE()",
+            "BNODE(\"a\")",
+            "strlen(?a)",
+            "SUBSTR(?a, 1)",
+            "SUBSTR(?a, 1, 2)",
+            "REPLACE(?a, ?b, ?c, ?d)",
+            "IF(?a, ?b, ?c)",
+            "COALESCE()",
+            "CONCAT(?a, ?b, ?c)",
+        ] {
+            assert!(!is_invalid_expr(valid), "{valid}");
+        }
+        for invalid in [
+            "NOW(1)",
+            "BNODE(?a, ?b)",
+            "STRLEN()",
+            "strlen(?a, ?b)",
+            "STRAFTER(?a)",
+            "STRAFTER(?a, )",
+            "SUBSTR(?a)",
+            "REGEX(?a, ?b, ?c, ?d)",
+            "REPLACE(?a, ?b)",
+            "IF(?a, ?b)",
+            "CONCAT(?a, )",
+        ] {
+            assert!(is_invalid_expr(invalid), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn numbers_out_of_range_are_an_error() {
+        assert!(is_invalid_expr("9999999999999999999"));
+        assert!(is_invalid_expr("1 + 9999999999999999999"));
     }
 
     #[test]

@@ -76,10 +76,10 @@ impl<'a> SparqlParser<'a> {
                 self.parse_iri().expect("peeked an iri token"),
             )),
             Some(v) if v.is_string() => Ok(VarOrTerm::Literal(self.parse_rdf_literal()?)),
-            Some(v) if v.is_numeric_literal() => Ok(VarOrTerm::Literal(
-                self.parse_numeric_literal()
-                    .expect("peeked a numeric literal token"),
-            )),
+            Some(v) if v.is_numeric_literal() => {
+                // Fails for numbers that are out of range.
+                Ok(VarOrTerm::Literal(self.parse_numeric_literal()?))
+            }
             Some(v) if v.is_boolean() => Ok(VarOrTerm::Literal(
                 self.parse_boolean_literal()
                     .expect("peeked a boolean literal"),
@@ -384,9 +384,7 @@ impl<'a> SparqlParser<'a> {
     pub fn parse_literal(&mut self) -> Result<Literal<'a>, SparqlSyntaxError> {
         match self.peek().map(|token| token.value) {
             Some(v) if v.is_string() => self.parse_rdf_literal(),
-            Some(v) if v.is_numeric_literal() => Ok(self
-                .parse_numeric_literal()
-                .expect("peeked a numeric literal token")),
+            Some(v) if v.is_numeric_literal() => self.parse_numeric_literal(),
             Some(v) if v.is_boolean() => Ok(self
                 .parse_boolean_literal()
                 .expect("peeked a boolean literal")),
