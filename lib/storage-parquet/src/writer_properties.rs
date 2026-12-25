@@ -71,8 +71,6 @@ pub struct RdfParquetWriterOptions {
     options: TableParquetOptions,
     /// The sorting columns that are stored in the metadata of the Parquet files.
     sorting_columns: Option<Vec<SortingColumn>>,
-    /// Whether statistics about the quads are stored in the files.
-    quad_statistics: bool,
 }
 
 impl RdfParquetWriterOptions {
@@ -267,21 +265,7 @@ impl RdfParquetWriterOptions {
         Ok(Self {
             options,
             sorting_columns,
-            quad_statistics: false,
         })
-    }
-
-    /// Sets whether
-    /// [`QuadStatistics`](rdf_fusion_extensions::storage::statistics::QuadStatistics) are stored
-    /// in the files. This requires a schema with the columns of a quad.
-    pub fn with_quad_statistics(mut self, quad_statistics: bool) -> Self {
-        self.quad_statistics = quad_statistics;
-        self
-    }
-
-    /// Whether statistics about the quads are stored in the files.
-    pub fn quad_statistics(&self) -> bool {
-        self.quad_statistics
     }
 
     /// Returns the options for DataFusion's Parquet writer (e.g., `ParquetSink`).

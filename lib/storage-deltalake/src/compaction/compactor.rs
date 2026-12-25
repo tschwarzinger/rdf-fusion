@@ -4,7 +4,7 @@ use crate::compaction::planner::{
 };
 use crate::compaction::snapshot::{CompactionFile, extract_compaction_files};
 use crate::error::DeltaQuadsStorageError;
-use crate::writer::QuadTableWriter;
+use crate::writer::create_delta_writer;
 use datafusion::arrow::datatypes::SchemaRef;
 use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::datasource::listing::PartitionedFile;
@@ -47,7 +47,7 @@ pub struct CompactionResult {
 ///
 /// Reads each input file as an already-sorted partition via DataFusion's `ParquetSource` /
 /// `DataSourceExec`, merges partitions in streaming $O(N \log k)$ time with
-/// `SortPreservingMergeExec`, writes sorted Parquet output via `QuadTableWriter` (with min/max stats
+/// `SortPreservingMergeExec`, writes sorted Parquet output via `DeltaWriter` (with min/max stats
 /// and rollover at `target_file_size`), and commits all `Add`/`Remove` actions atomically with
 /// `data_change: false`.
 pub struct SortedTableCompactor {
@@ -197,10 +197,10 @@ impl SortedTableCompactor {
             .map(String::as_str)
             .collect();
 
-        let mut writer = QuadTableWriter::try_new(
+        let mut writer = create_delta_writer(
             table,
             Arc::clone(&schema),
-            &self.state,
+            &self.state.default_table_options().parquet,
             &sort_col_refs,
         )?;
 
@@ -417,7 +417,7 @@ mod tests {
             .unwrap()
             .path;
 
-        // Small batch size ensures multiple batches reach the writer to trigger rollover.
+        // Small batch size ensures multiple batches reach DeltaWriter to trigger rollover.
         let state =
             SessionContext::new_with_config(SessionConfig::new().with_batch_size(100))
                 .state();

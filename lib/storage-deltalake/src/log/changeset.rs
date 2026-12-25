@@ -87,10 +87,6 @@ pub trait DeltaQuadsStorageLogChangeset: Send + Sync {
         state: &SessionState,
     ) -> Result<EagerChangeset, DeltaQuadsStorageError>;
 
-    /// Whether the quads of the changeset are held in memory. Otherwise, accessing the quads is
-    /// expensive.
-    fn is_in_memory(&self) -> bool;
-
     /// Returns the size of the changeset in bytes.
     fn size(&self) -> usize;
 }

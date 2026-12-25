@@ -1,6 +1,7 @@
 //! Pruning of the Parquet files of a sorted table (see [`SortedTablePruner`]).
 
 use crate::bytes_estimator::estimate_scan_statistics;
+use crate::distinct::{DistinctValues, estimate_distinct_values};
 use crate::pruning::cache::{EdgePageCache, EdgePageCacheKey};
 use crate::pruning::config::SortedPruningConfig;
 use crate::pruning::selection::{RowGroupEdges, SimpleFilter, SortedRowSelection};
@@ -56,6 +57,8 @@ pub struct PrunedFile {
     pub file: PartitionedFile,
     /// The columns whose conjuncts all selected rows match.
     pub proven: HashSet<String>,
+    /// The estimated number of distinct values of each column in the selected rows, if known.
+    pub(crate) distinct: Vec<Option<DistinctValues>>,
 }
 
 /// Prunes the Parquet files of a sorted table, one at a time.
@@ -351,6 +354,7 @@ impl<'a> SortedTablePruner<'a> {
                 column.max_value = file_column.max_value.clone().to_inexact();
             }
         }
+        let distinct = self.estimate_distinct_values(parquet_meta, &access_plan, &proven);
         // The number of rows of each row group, used for splitting the scan by the remaining row
         // groups (see `ParquetQuadScanExec::repartition_inner`).
         let row_group_rows = RowGroupRows(
@@ -366,7 +370,29 @@ impl<'a> SortedTablePruner<'a> {
                 .with_extension(row_group_rows)
                 .with_statistics(Arc::new(stats)),
             proven,
+            distinct,
         })
+    }
+
+    /// Estimates the distinct values of each column if the file is sorted and does not contain
+    /// nested columns. Otherwise, all of them are [`None`].
+    fn estimate_distinct_values(
+        &self,
+        parquet_meta: &ParquetMetaData,
+        access_plan: &ParquetAccessPlan,
+        proven: &HashSet<String>,
+    ) -> Vec<Option<DistinctValues>> {
+        let fields = self.config.schema().fields();
+        let num_leaves = parquet_meta.file_metadata().schema_descr().num_columns();
+        match (self.sort_columns)(parquet_meta) {
+            Some(sort_columns) if num_leaves == fields.len() => estimate_distinct_values(
+                parquet_meta,
+                access_plan,
+                &sort_columns,
+                |idx| proven.contains(fields[idx].name()),
+            ),
+            _ => vec![None; fields.len()],
+        }
     }
 
     /// Returns the selection of a file for the simple conjuncts of the filter, if there are any,

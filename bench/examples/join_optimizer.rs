@@ -2,12 +2,13 @@
 //!
 //! - `compare` executes the queries of a benchmark with and without the optimizer and reports the
 //!   planning and execution times. Both variants use the same storage and are executed alternately.
-//! - `q-error` compares the estimated with the actual cardinalities for all connected subsets of
-//!   the BGPs in the queries of a benchmark.
+//! - `distinct-values` compares the estimated with the actual number of distinct objects for each
+//!   predicate of the data.
 //! - `workload` executes a large set of queries with a timeout, with and without the optimizer, for
 //!   several ways of passing the keys of a hash join to the scans. Prints tab-separated values.
-//! - `load` loads the data of a benchmark with and without collecting statistics and reports the
-//!   duration and the size of the files.
+//!
+//! With `--increments`, the data is loaded in multiple steps, and the storage is optimized after each
+//! of them. Hence, its quad tables consist of the files that the compaction leaves.
 //!
 //! Execute the example from the `bench` directory after preparing the data.
 
@@ -15,25 +16,19 @@ use anyhow::Context;
 use clap::{Parser, Subcommand, ValueEnum};
 use datafusion::common::config::ConfigOptions;
 use datafusion::common::instant::Instant;
-use datafusion::common::tree_node::TreeNodeRecursion;
 use datafusion::execution::runtime_env::{RuntimeEnv, RuntimeEnvBuilder};
-use datafusion::logical_expr::utils::expr_to_columns;
-use datafusion::logical_expr::{Extension, LogicalPlan};
 use datafusion::physical_plan::display::DisplayableExecutionPlan;
-use datafusion::physical_plan::{ExecutionPlan, displayable};
+use datafusion::physical_plan::{
+    ExecutionPlan, StatisticsArgs, StatisticsContext, displayable,
+};
 use futures::StreamExt;
 use rdf_fusion::common::config::{RdfFusionOptions, RdfFusionSessionConfigExt};
-use rdf_fusion::common::sparql::{QueryVariant, RdfFusionQuery};
-use rdf_fusion::common::{NamedNodePattern, TermPattern};
+use rdf_fusion::common::{RdfFormat, Term};
 use rdf_fusion::encoding::QuadStorageEncodingName;
+use rdf_fusion::execution::RdfFusionContextBuilder;
 use rdf_fusion::execution::results::QueryResults;
 use rdf_fusion::execution::sparql::QueryOptions;
-use rdf_fusion::execution::{RdfFusionContext, RdfFusionContextBuilder};
-use rdf_fusion::logical::bgp::BgpNode;
-use rdf_fusion::logical::quad_pattern::QuadPatternNode;
-use rdf_fusion::pyhsical::bgp::cardinality::{
-    CardinalityEstimator, HashedQuadPattern, ScanRows,
-};
+use rdf_fusion::storage::rdf_files::RdfFileScanOptions;
 use rdf_fusion::store::Store;
 use rdf_fusion_bench::benchmarks::bsbm::{
     BsbmBenchmark, BusinessIntelligenceUseCase, ExploreUseCase, NumProducts,
@@ -41,13 +36,15 @@ use rdf_fusion_bench::benchmarks::bsbm::{
 use rdf_fusion_bench::benchmarks::ontology::OntologyExplorationBenchmark;
 use rdf_fusion_bench::benchmarks::skewed::SkewedBenchmark;
 use rdf_fusion_bench::benchmarks::{Benchmark, BenchmarkName};
-use rdf_fusion_bench::environment::RdfFusionBenchContext;
+use rdf_fusion_bench::environment::{BenchmarkContext, RdfFusionBenchContext};
 use rdf_fusion_bench::{BenchQuadStorageTypeArg, QuadStorageLocationArg};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::fs::File;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, BufWriter};
+use url::Url;
 
 #[global_allocator]
 static ALLOC: snmalloc_rs::SnMalloc = snmalloc_rs::SnMalloc;
@@ -64,9 +61,12 @@ struct Args {
     /// Executes the queries (`*.rq`) in this directory on the data of the benchmark instead.
     #[arg(long)]
     queries: Option<PathBuf>,
-    /// Loads this N-Triples file instead of the data of the benchmark. Requires `--queries`.
-    #[arg(long, requires = "queries")]
+    /// Loads this N-Triples file instead of the data of the benchmark.
+    #[arg(long)]
     dataset: Option<PathBuf>,
+    /// Loads the `--dataset` in this number of steps.
+    #[arg(long, default_value_t = 1, requires = "dataset")]
+    increments: usize,
     #[arg(long, default_value_t = 4)]
     partitions: usize,
     #[arg(long, default_value = "1000")]
@@ -87,13 +87,6 @@ enum Command {
         #[arg(long, default_value_t = 6)]
         memory_limit: usize,
     },
-    Load {
-        #[arg(long, value_enum, default_value = "delta")]
-        storage: StorageArg,
-        /// The number of loads per variant.
-        #[arg(long, default_value_t = 5)]
-        repetitions: usize,
-    },
     Compare {
         #[arg(long, value_enum, default_value = "delta")]
         storage: StorageArg,
@@ -104,16 +97,10 @@ enum Command {
         #[arg(long)]
         plans: bool,
     },
-    QError {
-        /// The maximum number of patterns in a subset. The entire BGP is always evaluated.
-        #[arg(long, default_value_t = 4)]
-        max_patterns: usize,
-        /// Subsets with more results are skipped.
-        #[arg(long, default_value_t = 3_000_000)]
-        max_rows: usize,
-        /// Prints all estimates with a larger error.
-        #[arg(long, default_value_t = 10.0)]
-        print_above: f64,
+    DistinctValues {
+        /// Predicates with fewer triples are ignored.
+        #[arg(long, default_value_t = 4096)]
+        min_rows: usize,
     },
 }
 
@@ -137,10 +124,8 @@ enum StorageArg {
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     let storage = match &args.command {
-        Command::Compare { storage, .. }
-        | Command::Load { storage, .. }
-        | Command::Workload { storage, .. } => *storage,
-        Command::QError { .. } => StorageArg::Parquet,
+        Command::Compare { storage, .. } | Command::Workload { storage, .. } => *storage,
+        Command::DistinctValues { .. } => StorageArg::Delta,
     };
     let (storage_type, encoding) = match storage {
         StorageArg::Delta => (
@@ -154,36 +139,26 @@ async fn main() -> anyhow::Result<()> {
     };
     // The local dictionaries are only useful for this run.
     let work_dir = tempfile::tempdir()?;
-    let create_context = |quad_statistics: bool| {
-        RdfFusionBenchContext::new_for_criterion(
-            PathBuf::from("./data"),
-            encoding,
-            args.partitions,
-        )
-        .with_storage_type(storage_type)
-        .with_storage_location(QuadStorageLocationArg::OnDisk)
-        .with_configure_engine(|mut config| {
-            let mut options: RdfFusionOptions = config.rdf_fusion_options_or_default();
-            options.storage.parquet.quad_statistics = quad_statistics;
-            options.local.work_dir = Some(work_dir.path().to_string_lossy().into_owned());
-            config.options_mut().extensions.insert(options);
-            config
-        })
-        .build()
-    };
-    if let Command::Load { repetitions, .. } = &args.command {
-        return Box::pin(load(create_context, work_dir.path(), &args, *repetitions))
-            .await;
-    }
-
-    let context = create_context(true);
+    let context = RdfFusionBenchContext::new_for_criterion(
+        PathBuf::from("./data"),
+        encoding,
+        args.partitions,
+    )
+    .with_storage_type(storage_type)
+    .with_storage_location(QuadStorageLocationArg::OnDisk)
+    .with_configure_engine(|mut config| {
+        let mut options: RdfFusionOptions = config.rdf_fusion_options_or_default();
+        options.local.work_dir = Some(work_dir.path().to_string_lossy().into_owned());
+        config.options_mut().extensions.insert(options);
+        config
+    })
+    .build();
     let (store, mut queries) = prepare(&context, &args).await?;
     if let Some(directory) = &args.queries {
         queries = read_queries(directory).await?;
     }
     queries.retain(|(name, _)| name.contains(&args.filter));
     match args.command {
-        Command::Load { .. } => unreachable!("Handled above"),
         Command::Workload {
             repetitions,
             timeout_seconds,
@@ -203,19 +178,8 @@ async fn main() -> anyhow::Result<()> {
         Command::Compare {
             repetitions, plans, ..
         } => Box::pin(compare(&store, &queries, repetitions, plans)).await?,
-        Command::QError {
-            max_patterns,
-            max_rows,
-            print_above,
-        } => {
-            Box::pin(q_error(
-                &store,
-                &queries,
-                max_patterns,
-                max_rows,
-                print_above,
-            ))
-            .await?
+        Command::DistinctValues { min_rows } => {
+            Box::pin(distinct_values(&store, min_rows)).await?
         }
     }
     tokio::fs::remove_dir_all(context.databases_dir()).await?;
@@ -237,113 +201,126 @@ async fn read_queries(directory: &Path) -> anyhow::Result<Vec<(String, String)>>
     Ok(queries)
 }
 
-async fn load(
-    create_context: impl Fn(bool) -> RdfFusionBenchContext,
-    work_dir: &Path,
-    args: &Args,
-    repetitions: usize,
-) -> anyhow::Result<()> {
-    let mut durations = [vec![], vec![]];
-    let mut sizes = [0; 2];
-    // The first load warms up the caches of the operating system.
-    for repetition in 0..=repetitions {
-        for offset in 0..2 {
-            let variant = (repetition + offset) % 2;
-            let context = create_context(variant == 1);
-            let start = Instant::now();
-            let _ = prepare(&context, args).await?;
-            if repetition > 0 {
-                durations[variant].push(start.elapsed().as_secs_f64() * 1e3);
-            }
-            sizes[variant] = parquet_size(context.databases_dir())?;
-            tokio::fs::remove_dir_all(context.databases_dir()).await?;
-            tokio::fs::remove_dir_all(work_dir).await?;
-            tokio::fs::create_dir(work_dir).await?;
-        }
-    }
-    println!("| Statistics | Load time (ms) | Size of quad tables (bytes) |");
-    println!("| --- | ---: | ---: |");
-    for ((name, durations), size) in ["off", "on"].iter().zip(durations).zip(sizes) {
-        println!("| {name} | {} | {size} |", Summary::new(durations));
-    }
-    Ok(())
-}
-
-/// Returns the size of all Parquet files of quad tables in the directory.
-fn parquet_size(path: &Path) -> anyhow::Result<u64> {
-    let mut size = 0;
-    for entry in std::fs::read_dir(path)? {
-        let entry = entry?;
-        let path = entry.path();
-        if entry.file_type()?.is_dir() {
-            size += parquet_size(&path)?;
-        } else if path.extension().is_some_and(|e| e == "parquet")
-            && ["quad-tables", "dataset"]
-                .iter()
-                .any(|name| path.components().any(|c| c.as_os_str() == *name))
-        {
-            size += entry.metadata()?.len();
-        }
-    }
-    Ok(size)
-}
-
 async fn prepare(
     context: &RdfFusionBenchContext,
     args: &Args,
 ) -> anyhow::Result<(Store, Vec<(String, String)>)> {
     let num_products = args.num_products;
     let max_query_count = None;
-    if let Some(dataset) = &args.dataset {
-        let ctx = context.create_benchmark_context(BenchmarkName::Skewed)?;
-        let dataset = dataset.canonicalize()?;
-        let store = ctx.prepare_store_from_ntriples(&dataset, false).await?;
-        return Ok((store, vec![]));
-    }
     let to_owned = |(name, text): (&str, &str)| (name.to_owned(), text.to_owned());
-    Ok(match args.benchmark {
+    let name = match args.benchmark {
+        BenchmarkArg::BsbmExplore => BenchmarkName::BsbmExplore {
+            num_products,
+            max_query_count,
+        },
+        BenchmarkArg::BsbmBi => BenchmarkName::BsbmBusinessIntelligence {
+            num_products,
+            max_query_count,
+        },
+        BenchmarkArg::Ontology => BenchmarkName::OntologyExploration,
+        BenchmarkArg::Skewed => BenchmarkName::Skewed,
+    };
+    let ctx = context.create_benchmark_context(name)?;
+    let store = match &args.dataset {
+        Some(dataset) => Some(load_incrementally(&ctx, dataset, args.increments).await?),
+        None => None,
+    };
+    let (store, queries) = match args.benchmark {
         BenchmarkArg::BsbmExplore => {
-            let ctx = context.create_benchmark_context(BenchmarkName::BsbmExplore {
-                num_products,
-                max_query_count,
-            })?;
             let benchmark =
                 BsbmBenchmark::<ExploreUseCase>::try_new(&ctx, num_products, None)?;
             let mut queries = benchmark.queries(&ctx)?;
             queries.extend(benchmark.empty_queries(&ctx).unwrap_or_default());
-            (benchmark.prepare_store(&ctx, false).await?, queries)
+            let store = match store {
+                Some(store) => store,
+                None => benchmark.prepare_store(&ctx, false).await?,
+            };
+            (store, queries)
         }
         BenchmarkArg::BsbmBi => {
-            let ctx = context.create_benchmark_context(
-                BenchmarkName::BsbmBusinessIntelligence {
-                    num_products,
-                    max_query_count,
-                },
-            )?;
             let benchmark = BsbmBenchmark::<BusinessIntelligenceUseCase>::try_new(
                 &ctx,
                 num_products,
                 None,
             )?;
-            let queries = benchmark.queries(&ctx)?;
-            (benchmark.prepare_store(&ctx, false).await?, queries)
+            let store = match store {
+                Some(store) => store,
+                None => benchmark.prepare_store(&ctx, false).await?,
+            };
+            (store, benchmark.queries(&ctx)?)
         }
         BenchmarkArg::Ontology => {
-            let ctx =
-                context.create_benchmark_context(BenchmarkName::OntologyExploration)?;
-            let benchmark = OntologyExplorationBenchmark::new(&ctx);
-            let queries = OntologyExplorationBenchmark::queries()
-                .map(to_owned)
-                .collect();
-            (benchmark.prepare_store(&ctx, false).await?, queries)
+            let store = match store {
+                Some(store) => store,
+                None => {
+                    let benchmark = OntologyExplorationBenchmark::new(&ctx);
+                    benchmark.prepare_store(&ctx, false).await?
+                }
+            };
+            let queries = OntologyExplorationBenchmark::queries();
+            (store, queries.map(to_owned).collect())
         }
         BenchmarkArg::Skewed => {
-            let ctx = context.create_benchmark_context(BenchmarkName::Skewed)?;
-            let benchmark = SkewedBenchmark::new(&ctx);
-            let queries = SkewedBenchmark::queries().map(to_owned).collect();
-            (benchmark.prepare_store(&ctx, false).await?, queries)
+            let store = match store {
+                Some(store) => store,
+                None => {
+                    SkewedBenchmark::new(&ctx)
+                        .prepare_store(&ctx, false)
+                        .await?
+                }
+            };
+            (store, SkewedBenchmark::queries().map(to_owned).collect())
         }
-    })
+    };
+    Ok((store, queries))
+}
+
+/// Loads a file in multiple steps, and optimizes the store after each step.
+async fn load_incrementally(
+    ctx: &BenchmarkContext<'_>,
+    dataset: &Path,
+    increments: usize,
+) -> anyhow::Result<Store> {
+    let dataset = &dataset.canonicalize()?;
+    if increments <= 1 {
+        return ctx.prepare_store_from_ntriples(dataset, false).await;
+    }
+    let num_lines = {
+        let mut lines = BufReader::new(File::open(dataset).await?).lines();
+        let mut count = 0;
+        while lines.next_line().await?.is_some() {
+            count += 1;
+        }
+        count
+    };
+    let part = tempfile::Builder::new().suffix(".nt").tempfile()?;
+    let mut lines = BufReader::new(File::open(dataset).await?).lines();
+    let mut store: Option<Store> = None;
+    for _ in 0..increments {
+        let mut writer = BufWriter::new(File::create(part.path()).await?);
+        for _ in 0..usize::div_ceil(num_lines, increments) {
+            let Some(line) = lines.next_line().await? else {
+                break;
+            };
+            writer.write_all(line.as_bytes()).await?;
+            writer.write_all(b"\n").await?;
+        }
+        writer.flush().await?;
+        match &store {
+            None => {
+                let part = ctx.prepare_store_from_ntriples(part.path(), false).await?;
+                store = Some(part);
+            }
+            Some(store) => {
+                let url = Url::from_file_path(part.path())
+                    .map_err(|()| anyhow::anyhow!("Invalid path"))?;
+                let options = RdfFileScanOptions::with_format(RdfFormat::NTriples);
+                store.load_from_url(url, options).await?;
+                store.optimize().await?;
+            }
+        }
+    }
+    store.context("There are no increments")
 }
 
 /// Creates a store that shares the storage and the caches of `store`.
@@ -662,340 +639,76 @@ impl std::fmt::Display for Summary {
     }
 }
 
-/// Compares the estimates with the actual cardinalities.
-async fn q_error(
-    store: &Store,
-    queries: &[(String, String)],
-    max_patterns: usize,
-    max_rows: usize,
-    print_above: f64,
-) -> anyhow::Result<()> {
-    let store = with_optimizer(store, true)?;
-    let context = store.context();
-    let state = context.session_context().state();
-    let snapshot = context.storage().snapshot().await?;
-    let statistics = snapshot
-        .statistics(&state)
-        .await?
-        .context("The storage has no statistics")?;
-    let characteristic_sets = CharacteristicSets::load(&store).await?;
-    println!(
-        "Characteristic sets: {}, statistics: {} bytes",
-        characteristic_sets.sets.len(),
-        statistics.to_bytes(usize::MAX).map_or(0, |b| b.len())
-    );
-
-    let mut seen = HashSet::new();
-    let mut errors = BTreeMap::<String, Vec<f64>>::new();
-    let mut star_errors = [vec![], vec![]];
-    let mut skipped = 0;
-    for (name, query) in queries {
-        let (_, explanation) = store
-            .explain_query_opt(query, QueryOptions::default())
-            .await?;
-        for bgp in find_bgps(&explanation.optimized_logical_plan)? {
-            for subset in connected_subsets(&bgp, max_patterns) {
-                let subset = subset
-                    .iter()
-                    .map(|idx| &bgp.patterns[*idx])
-                    .collect::<Vec<_>>();
-                let nodes = subset
-                    .iter()
-                    .filter_map(|p| quad_pattern_node(p))
-                    .collect::<Vec<_>>();
-                let columns = subset
-                    .iter()
-                    .flat_map(|p| p.schema().fields().iter().map(|f| f.name().clone()))
-                    .collect::<HashSet<_>>();
-                let filters = bgp
-                    .filters
-                    .iter()
-                    .filter(|filter| {
-                        let mut used = HashSet::new();
-                        expr_to_columns(filter, &mut used).is_ok()
-                            && used.iter().all(|c| columns.contains(&c.name))
-                    })
-                    .cloned()
-                    .collect::<Vec<_>>();
-                let key = format!("{subset:?} {filters:?}");
-                if nodes.len() != subset.len() || !seen.insert(key) {
-                    continue;
-                }
-
-                let mut hashed = Vec::new();
-                for node in &nodes {
-                    hashed.push(
-                        HashedQuadPattern::try_new(
-                            node.quad_pattern(),
-                            node.storage_encoding(),
-                        )
-                        .await?,
-                    );
-                }
-                let scan_rows = vec![ScanRows::Unknown; nodes.len()];
-                let mut estimator =
-                    CardinalityEstimator::new(&statistics, &hashed, &scan_rows, &[]);
-                for filter in &filters {
-                    estimator.add_filter(filter);
-                }
-                let estimate = estimator.join_rows((1 << nodes.len()) - 1);
-
-                let node = BgpNode::try_new(
-                    subset.into_iter().cloned().collect(),
-                    filters.clone(),
-                    None,
-                    vec![],
-                )?;
-                let Some(actual) = Box::pin(count_rows(context, node, max_rows)).await?
-                else {
-                    skipped += 1;
-                    continue;
-                };
-
-                let q = q(estimate, actual);
-                let shape = shape(&nodes, !filters.is_empty());
-                if shape == "star" {
-                    let by_sets = characteristic_sets.estimate(&nodes, &estimator);
-                    star_errors[0].push(q);
-                    star_errors[1].push(self::q(by_sets, actual));
-                }
-                if q > print_above {
-                    let patterns = nodes
-                        .iter()
-                        .map(|n| n.quad_pattern().triple_pattern.to_string())
-                        .collect::<Vec<_>>();
-                    println!(
-                        "{name} ({shape}): estimate={estimate:.1}, actual={actual}, q={q:.1}: {} {filters:?}",
-                        patterns.join(" . ")
-                    );
-                }
-                errors.entry(shape.clone()).or_default().push(q);
-                errors.entry("all".to_owned()).or_default().push(q);
-            }
-        }
-    }
-
-    println!("\n| Shape | Count | Median | p90 | p95 | Max |");
+/// Compares the estimated with the actual number of distinct objects of each predicate.
+async fn distinct_values(store: &Store, min_rows: usize) -> anyhow::Result<()> {
+    let query = "SELECT ?p (COUNT(*) AS ?n) (COUNT(DISTINCT ?o) AS ?d) WHERE { ?s ?p ?o } GROUP BY ?p ORDER BY DESC(?n)";
+    let QueryResults::Solutions(mut solutions) = store.query(query).await? else {
+        anyhow::bail!("Unexpected query result");
+    };
+    println!("| Predicate | Rows | Distinct objects | Estimate | Error | Files |");
     println!("| --- | ---: | ---: | ---: | ---: | ---: |");
-    for (shape, errors) in errors {
-        print_errors(&shape, errors);
+    let (mut errors, mut errors_of_rows) = (vec![], vec![]);
+    while let Some(solution) = solutions.next().await {
+        let solution = solution?;
+        let number = |name: &str| match solution.get(name) {
+            Some(Term::Literal(literal)) => Ok(literal.value().parse::<usize>()?),
+            other => anyhow::bail!("Unexpected term: {other:?}"),
+        };
+        let (rows, distinct) = (number("n")?, number("d")?);
+        if rows < min_rows {
+            break;
+        }
+        let predicate = solution.get("p").context("Missing predicate")?;
+        let query = format!("SELECT ?s ?o WHERE {{ ?s {predicate} ?o }}");
+        let (_, explanation) = store
+            .explain_query_opt(&query, QueryOptions::default())
+            .await?;
+        let scan = find_scan(&explanation.execution_plan).context("Missing scan")?;
+        let statistics =
+            StatisticsContext::new().compute(scan.as_ref(), &StatisticsArgs::new())?;
+        let column = scan.schema().index_of("o")?;
+        let estimate = statistics.column_statistics[column].distinct_count;
+        let estimate = estimate.get_value().copied().unwrap_or(rows);
+        let q = |estimate: usize| {
+            let (estimate, actual) = (estimate.max(1) as f64, distinct as f64);
+            (estimate / actual).max(actual / estimate)
+        };
+        errors.push(q(estimate));
+        errors_of_rows.push(q(rows));
+        let description = displayable(scan.as_ref()).one_line().to_string();
+        let files = description.matches(".parquet").count();
+        println!(
+            "| {predicate} | {rows} | {distinct} | {estimate} | {:.1} | {files} |",
+            estimate as f64 / distinct as f64
+        );
     }
-    let [sketches, sets] = star_errors;
-    if !sketches.is_empty() {
-        print_errors("star (this estimator)", sketches);
-        print_errors("star (characteristic sets)", sets);
-    }
-    println!("\nSkipped {skipped} subsets with more than {max_rows} rows");
+
+    println!("\n| Estimate | Count | Median error | p90 | Max |");
+    println!("| --- | ---: | ---: | ---: | ---: |");
+    print_errors("page sizes", errors);
+    print_errors("rows", errors_of_rows);
     Ok(())
 }
 
-fn q(estimate: f64, actual: usize) -> f64 {
-    let (estimate, actual) = (estimate.max(1.0), (actual as f64).max(1.0));
-    (estimate / actual).max(actual / estimate)
+/// Returns the first scan in the plan.
+fn find_scan(plan: &Arc<dyn ExecutionPlan>) -> Option<Arc<dyn ExecutionPlan>> {
+    if plan.name().ends_with("QuadScanExec") {
+        return Some(Arc::clone(plan));
+    }
+    plan.children().into_iter().find_map(find_scan)
 }
 
-fn print_errors(shape: &str, mut errors: Vec<f64>) {
+fn print_errors(name: &str, mut errors: Vec<f64>) {
+    if errors.is_empty() {
+        return;
+    }
     errors.sort_by(f64::total_cmp);
     let at = |share: f64| errors[((errors.len() - 1) as f64 * share).round() as usize];
     println!(
-        "| {shape} | {} | {:.2} | {:.2} | {:.2} | {:.2} |",
+        "| {name} | {} | {:.2} | {:.2} | {:.2} |",
         errors.len(),
         at(0.5),
         at(0.9),
-        at(0.95),
         at(1.0)
     );
-}
-
-async fn count_rows(
-    context: &RdfFusionContext,
-    node: BgpNode,
-    max_rows: usize,
-) -> anyhow::Result<Option<usize>> {
-    let plan = LogicalPlan::Extension(Extension {
-        node: Arc::new(node),
-    });
-    let query = RdfFusionQuery::new(plan, QueryVariant::Select);
-    let (results, _) = context
-        .execute_query(&query, QueryOptions::default())
-        .await?;
-    count(results, max_rows).await
-}
-
-fn quad_pattern_node(plan: &LogicalPlan) -> Option<&QuadPatternNode> {
-    match plan {
-        LogicalPlan::Extension(extension) => extension.node.as_any().downcast_ref(),
-        _ => None,
-    }
-}
-
-fn find_bgps(plan: &LogicalPlan) -> anyhow::Result<Vec<BgpNode>> {
-    let mut result = Vec::new();
-    plan.apply_with_subqueries(|plan| {
-        if let LogicalPlan::Extension(extension) = plan
-            && let Some(bgp) = extension.node.as_any().downcast_ref::<BgpNode>()
-        {
-            result.push(BgpNode::try_new(
-                bgp.patterns.clone(),
-                bgp.filters.clone(),
-                None,
-                vec![],
-            )?);
-        }
-        Ok(TreeNodeRecursion::Continue)
-    })?;
-    Ok(result)
-}
-
-/// Returns the subsets of the patterns that are connected by common variables.
-fn connected_subsets(bgp: &BgpNode, max_patterns: usize) -> Vec<Vec<usize>> {
-    let columns = bgp
-        .patterns
-        .iter()
-        .map(|p| {
-            let fields = p.schema().fields().iter();
-            fields.map(|f| f.name().clone()).collect::<HashSet<_>>()
-        })
-        .collect::<Vec<_>>();
-    let mut level = (0..columns.len())
-        .map(|idx| BTreeSet::from([idx]))
-        .collect::<BTreeSet<_>>();
-    let mut result = Vec::new();
-    for _ in 0..max_patterns.min(columns.len()) {
-        result.extend(level.iter().map(|s| s.iter().copied().collect::<Vec<_>>()));
-        level = level
-            .iter()
-            .flat_map(|subset| {
-                let columns = &columns;
-                (0..columns.len()).filter_map(move |idx| {
-                    let is_connected = !subset.contains(&idx)
-                        && subset
-                            .iter()
-                            .any(|i| !columns[*i].is_disjoint(&columns[idx]));
-                    is_connected.then(|| {
-                        let mut subset = subset.clone();
-                        subset.insert(idx);
-                        subset
-                    })
-                })
-            })
-            .collect();
-    }
-    if columns.len() > max_patterns {
-        result.push((0..columns.len()).collect());
-    }
-    result
-}
-
-/// Classifies a set of patterns.
-fn shape(nodes: &[&QuadPatternNode], has_filter: bool) -> String {
-    let shape = if nodes.len() == 1 {
-        "single"
-    } else if star_subject(nodes).is_some() {
-        "star"
-    } else {
-        let mut occurrences = HashMap::<String, usize>::new();
-        for node in nodes {
-            for (_, name) in node.quad_pattern().compute_projected_components() {
-                *occurrences.entry(name).or_default() += 1;
-            }
-        }
-        if nodes.len() > 2 && occurrences.values().all(|count| *count <= 2) {
-            "chain"
-        } else if nodes.len() == 2 {
-            "pair"
-        } else {
-            "mixed"
-        }
-    };
-    match has_filter {
-        true => format!("{shape} with filter"),
-        false => shape.to_owned(),
-    }
-}
-
-/// Returns the common subject if all patterns are only connected by it.
-fn star_subject(nodes: &[&QuadPatternNode]) -> Option<String> {
-    let subject = nodes[0].quad_pattern().triple_pattern.subject.clone();
-    let TermPattern::Variable(variable) = &subject else {
-        return None;
-    };
-    let mut objects = HashSet::new();
-    let is_star = nodes.iter().all(|node| {
-        let triple = &node.quad_pattern().triple_pattern;
-        let is_bound = matches!(triple.predicate, NamedNodePattern::NamedNode(_));
-        let is_free_object = match &triple.object {
-            TermPattern::Variable(object) => objects.insert(object.clone()),
-            TermPattern::BlankNode(_) => false,
-            _ => true,
-        };
-        triple.subject == subject && is_bound && is_free_object
-    });
-    is_star.then(|| variable.as_str().to_owned())
-}
-
-/// The exact characteristic sets of the data: the number of subjects, and the number of quads of
-/// each predicate, for each distinct set of predicates.
-struct CharacteristicSets {
-    sets: HashMap<BTreeSet<String>, (f64, HashMap<String, f64>)>,
-}
-
-impl CharacteristicSets {
-    async fn load(store: &Store) -> anyhow::Result<Self> {
-        let mut quads = store.stream().await?;
-        let mut subjects = HashMap::<String, HashMap<String, f64>>::new();
-        while let Some(quad) = quads.next().await {
-            let quad = quad?;
-            *subjects
-                .entry(quad.subject.to_string())
-                .or_default()
-                .entry(quad.predicate.to_string())
-                .or_default() += 1.0;
-        }
-        let mut sets = HashMap::<_, (f64, HashMap<String, f64>)>::new();
-        for predicates in subjects.into_values() {
-            let set = sets
-                .entry(predicates.keys().cloned().collect())
-                .or_default();
-            set.0 += 1.0;
-            for (predicate, count) in predicates {
-                *set.1.entry(predicate).or_default() += count;
-            }
-        }
-        Ok(Self { sets })
-    }
-
-    /// Estimates a star like Neumann and Moerkotte (2011). The selectivity of bound objects is
-    /// independent of the characteristic set.
-    fn estimate(
-        &self,
-        nodes: &[&QuadPatternNode],
-        estimator: &CardinalityEstimator<'_>,
-    ) -> f64 {
-        let predicates = nodes
-            .iter()
-            .map(|node| node.quad_pattern().triple_pattern.predicate.to_string())
-            .collect::<Vec<_>>();
-        let mut selectivity = 1.0;
-        for (idx, node) in nodes.iter().enumerate() {
-            let object = &node.quad_pattern().triple_pattern.object;
-            if !matches!(object, TermPattern::Variable(_)) {
-                let quads: f64 = self
-                    .sets
-                    .values()
-                    .filter_map(|(_, counts)| counts.get(&predicates[idx]))
-                    .sum();
-                selectivity *= estimator.pattern_rows(idx) / quads.max(1.0);
-            }
-        }
-        let mut rows = 0.0;
-        for (set, (subjects, counts)) in &self.sets {
-            if predicates.iter().all(|p| set.contains(p)) {
-                rows += predicates
-                    .iter()
-                    .fold(*subjects, |rows, p| rows * counts[p] / subjects);
-            }
-        }
-        rows * selectivity
-    }
 }

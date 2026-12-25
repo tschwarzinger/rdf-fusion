@@ -1,4 +1,3 @@
-use crate::bgp::cardinality::HashedQuadPattern;
 use crate::bgp::optimizer::{JoinTree, OptimizerInput};
 use crate::object_id::exec::{DecodeObjectIdsExec, ObjectIdDecodingExecProjection};
 use crate::quad_pattern::MaterializedQuadPatternExec;
@@ -12,7 +11,6 @@ use datafusion::common::{
     Column, DFSchema, DataFusionError, JoinSide, JoinType, NullEquality,
     Result as DFResult, ScalarValue, Statistics, plan_err,
 };
-use datafusion::execution::SessionState;
 use datafusion::logical_expr::physical_planning_context::PhysicalPlanningContext;
 use datafusion::logical_expr::utils::{expr_to_columns, split_conjunction};
 use datafusion::logical_expr::{Expr, LogicalPlan, ScalarUDF, UserDefinedLogicalNode};
@@ -44,7 +42,6 @@ use rdf_fusion_logical::quad_pattern::QuadPatternNode;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use tracing::warn;
 
 pub struct BgpPlanner {
     decoding_udf: Option<Arc<ScalarUDF>>,
@@ -163,8 +160,7 @@ impl ExtensionPlanner for BgpPlanner {
             &flat_filters,
             &bgp.columns_to_decode,
             session,
-        )
-        .await?;
+        );
 
         // 4. Build the joins
         let mut components = Vec::with_capacity(join_trees.len());
@@ -303,6 +299,8 @@ pub(super) struct PreparedPattern {
     pub(super) is_materialized: bool,
     /// The number of rows of the scan before applying filters.
     pub(super) num_rows: Precision<usize>,
+    /// The columns of the scan and the estimated number of distinct values, if known.
+    pub(super) distinct_counts: Vec<(String, Option<usize>)>,
     /// The number of bytes of the scan before applying filters.
     num_bytes: usize,
 }
@@ -492,10 +490,21 @@ impl BgpPlanner {
             if let Precision::Exact(0) = stats.num_rows {
                 return Ok(None);
             }
-            input_sizes.push((stats.num_rows, self.pattern_scan_bytes(&stats)?));
+            let distinct_counts = exec
+                .schema()
+                .fields()
+                .iter()
+                .zip(&stats.column_statistics)
+                .map(|(field, column)| {
+                    let distinct = column.distinct_count.get_value().copied();
+                    (field.name().clone(), distinct)
+                })
+                .collect::<Vec<_>>();
+            let num_bytes = self.pattern_scan_bytes(&stats)?;
+            input_sizes.push((stats.num_rows, distinct_counts, num_bytes));
         }
 
-        for (input, (exec, (num_rows, num_bytes))) in
+        for (input, (exec, (num_rows, distinct_counts, num_bytes))) in
             physical_inputs.iter().zip(input_sizes).enumerate()
         {
             let mut current_exec = Arc::clone(exec);
@@ -546,6 +555,7 @@ impl BgpPlanner {
                 input,
                 is_materialized: is_materialized(exec),
                 num_rows,
+                distinct_counts,
                 num_bytes,
             });
         }
@@ -721,7 +731,7 @@ impl BgpPlanner {
 
     /// Replaces the `join_trees` of the heuristic if a cheaper one is found with the statistics of
     /// the storage.
-    async fn optimize_join_trees(
+    fn optimize_join_trees(
         &self,
         join_trees: &mut [JoinTree],
         patterns: &[PreparedPattern],
@@ -729,55 +739,42 @@ impl BgpPlanner {
         filters: &[Expr],
         columns_to_decode: &[Column],
         session: &dyn Session,
-    ) -> DFResult<()> {
+    ) {
         let options = session.config().rdf_fusion_options_or_default().execution;
-        if !options.join_optimizer {
-            return Ok(());
+        // Without object ids, the scans do not estimate the number of distinct values.
+        if !options.join_optimizer || self.decoding_udf.is_none() {
+            return;
         }
         let Some(snapshot) = &self.snapshot else {
-            return Ok(());
+            return;
         };
-        let Some(state) = session.as_any().downcast_ref::<SessionState>() else {
-            return Ok(());
-        };
-        let scanned_rows = patterns
+        let Some(scanned_rows) = patterns
             .iter()
             .filter(|pattern| !pattern.is_materialized)
-            .map(|p| p.num_rows.get_value().copied().unwrap_or(usize::MAX))
-            .fold(0, usize::saturating_add);
+            .map(|pattern| pattern.num_rows.get_value().copied())
+            .try_fold(0, |acc, rows| Some(usize::saturating_add(acc, rows?)))
+        else {
+            return;
+        };
         if scanned_rows < MIN_OPTIMIZED_ROWS
             || patterns.len() > u64::BITS as usize
             || join_trees
                 .iter()
                 .all(|tree| matches!(tree, JoinTree::Pattern(_)))
         {
-            return Ok(());
+            return;
         }
         let Some(nodes) = patterns
             .iter()
             .map(|pattern| nodes.get(pattern.input)?.as_ref())
             .collect::<Option<Vec<_>>>()
         else {
-            return Ok(());
+            return;
         };
 
-        let statistics = match snapshot.statistics(state).await {
-            Ok(Some(statistics)) => statistics,
-            Ok(None) => return Ok(()),
-            Err(error) => {
-                // The statistics are not necessary for answering the query.
-                warn!("Cannot optimize the join order without statistics: {error}");
-                return Ok(());
-            }
-        };
-        let hashed_patterns = try_join_all(nodes.iter().map(|node| {
-            HashedQuadPattern::try_new(node.quad_pattern(), node.storage_encoding())
-        }))
-        .await?;
         let optimizer_input = OptimizerInput {
             patterns,
             nodes: &nodes,
-            hashed_patterns: &hashed_patterns,
             filters,
             columns_to_decode,
             sort_orders: match options.quad_table_switching {
@@ -790,8 +787,7 @@ impl BgpPlanner {
                 .optimizer
                 .hash_join_inlist_pushdown_max_distinct_values,
         };
-        optimizer_input.optimize(&statistics, join_trees);
-        Ok(())
+        optimizer_input.optimize(join_trees);
     }
 
     /// Creates the joins of the given `tree`.

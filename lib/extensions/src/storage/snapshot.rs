@@ -1,5 +1,4 @@
 use crate::RdfFusionContextView;
-use crate::storage::statistics::QuadStatistics;
 use async_trait::async_trait;
 use datafusion::execution::SessionState;
 use datafusion::physical_plan::ExecutionPlan;
@@ -48,17 +47,6 @@ pub trait QuadStorageSnapshot: Send + Sync {
         &self,
         state: &SessionState,
     ) -> Result<Arc<dyn ExecutionPlan>, StorageError>;
-
-    /// Returns statistics about the quads in the storage, which are used for estimating
-    /// cardinalities. Returns [`None`] if they are not available.
-    ///
-    /// Implementations should cache the statistics, as this method is called while planning.
-    async fn statistics(
-        &self,
-        _state: &SessionState,
-    ) -> Result<Option<Arc<QuadStatistics>>, StorageError> {
-        Ok(None)
-    }
 
     /// Returns the orders in which the storage can efficiently look up quads by a prefix of the
     /// components. They are used for estimating the cost of scans.

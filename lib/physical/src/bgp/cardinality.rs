@@ -1,167 +1,45 @@
-use datafusion::common::Result as DFResult;
 use datafusion::logical_expr::utils::expr_to_columns;
 use datafusion::logical_expr::{Expr, Operator};
-use rdf_fusion_common::{
-    ActiveGraph, GraphName, NamedNodePattern, QuadComponent, QuadPattern, TermPattern,
-    TermRef,
-};
-use rdf_fusion_encoding::QuadStorageEncoding;
-use rdf_fusion_extensions::storage::statistics::{
-    DEFAULT_GRAPH_HASH, DistinctSketch, FrequentTerms, PredicateStatistics,
-    QuadStatistics, TermHash, hash_term,
-};
-use std::borrow::Cow;
-use std::cell::OnceCell;
 use std::collections::HashSet;
-
-/// A quad pattern whose terms are represented like in the [`QuadStatistics`].
-#[derive(Debug, Clone)]
-pub struct HashedQuadPattern {
-    /// The hashes of the active graphs.
-    graphs: GraphSelection,
-    subject: Option<TermHash>,
-    predicate: Option<TermHash>,
-    object: Option<TermHash>,
-    /// The names of the variables, and the component each of them binds.
-    variables: Vec<(QuadComponent, String)>,
-    /// Whether a variable occurs in the subject and in the object.
-    subject_equals_object: bool,
-    /// Whether a term of the pattern does not exist in the storage.
-    has_unknown_term: bool,
-}
-
-#[derive(Debug, Clone)]
-enum GraphSelection {
-    All,
-    Named,
-    Listed(Vec<TermHash>),
-}
-
-impl HashedQuadPattern {
-    /// Creates a new [`HashedQuadPattern`] from a `pattern` that is matched against a storage with
-    /// the given `encoding`.
-    pub async fn try_new(
-        pattern: &QuadPattern,
-        encoding: &QuadStorageEncoding,
-    ) -> DFResult<Self> {
-        let mut has_unknown_term = false;
-        let mut hash =
-            async |term: TermRef<'_>| match encoding.try_encode_term(term).await? {
-                Some(term) => hash_term(&term).map(Some),
-                None => {
-                    has_unknown_term = true;
-                    Ok(None)
-                }
-            };
-
-        let variables = pattern.compute_projected_components();
-        let bound = pattern.bound_components();
-        let triple = &pattern.triple_pattern;
-        let subject = match bound.contains(&QuadComponent::Subject) {
-            true => hash(term_ref(&triple.subject)).await?,
-            false => None,
-        };
-        let object = match bound.contains(&QuadComponent::Object) {
-            true => hash(term_ref(&triple.object)).await?,
-            false => None,
-        };
-        let predicate = match &triple.predicate {
-            NamedNodePattern::NamedNode(node) => hash(node.as_ref().into()).await?,
-            NamedNodePattern::Variable(_) => None,
-        };
-        let graphs = match &pattern.active_graph {
-            ActiveGraph::DefaultGraph => GraphSelection::Listed(vec![DEFAULT_GRAPH_HASH]),
-            ActiveGraph::AllGraphs => GraphSelection::All,
-            ActiveGraph::AnyNamedGraph => GraphSelection::Named,
-            ActiveGraph::Union(graphs) => {
-                let mut hashes = Vec::with_capacity(graphs.len());
-                for graph in graphs {
-                    hashes.extend(match graph {
-                        GraphName::DefaultGraph => Some(DEFAULT_GRAPH_HASH),
-                        GraphName::NamedNode(node) => hash(node.as_ref().into()).await?,
-                        GraphName::BlankNode(node) => hash(node.as_ref().into()).await?,
-                    });
-                }
-                // An unknown graph does not imply that the pattern has no matches.
-                GraphSelection::Listed(hashes)
-            }
-        };
-        let is_single_graph = pattern.active_graph.is_bound_to_single_graph();
-
-        Ok(Self {
-            subject_equals_object: triple.subject == triple.object
-                && !bound.contains(&QuadComponent::Subject),
-            has_unknown_term: has_unknown_term
-                && (is_single_graph || !matches!(graphs, GraphSelection::Listed(_))),
-            graphs,
-            subject,
-            predicate,
-            object,
-            variables,
-        })
-    }
-}
-
-fn term_ref(pattern: &TermPattern) -> TermRef<'_> {
-    match pattern {
-        TermPattern::NamedNode(node) => node.as_ref().into(),
-        TermPattern::BlankNode(node) => node.as_ref().into(),
-        TermPattern::Literal(literal) => literal.as_ref().into(),
-        TermPattern::Variable(_) => unreachable!("The component is bound"),
-    }
-}
-
-/// What is known about the number of rows of a pattern from planning its scan.
-#[derive(Debug, Clone, Copy)]
-pub enum ScanRows {
-    /// The scan returns exactly this number of rows.
-    Exact(usize),
-    /// The scan reads at most this number of rows.
-    AtMost(usize),
-    Unknown,
-}
 
 /// Estimates the number of results of quad patterns and their joins.
 ///
 /// The number of results of a set of patterns is the product of their sizes and a selectivity for
-/// each join. The selectivity of joining the columns `a` and `b` is `overlap / (|a| * |b|)`, where
-/// `|a|` and `|b|` are the number of terms from which the values are drawn (e.g., the subjects of
-/// a predicate), and `overlap` is the number of common terms. It is derived from the sketches in
-/// the [`QuadStatistics`]. The estimate only depends on the set of patterns, not on their order.
-pub struct CardinalityEstimator<'a> {
-    patterns: Vec<PatternEstimate<'a>>,
+/// each join. The selectivity of joining two columns is `1 / max(a, b)`, where `a` and `b` are the
+/// sizes of the domains from which the values are drawn (i.e., the smaller domain is contained in the
+/// larger one). The estimate only depends on the set of patterns, not on their order.
+///
+/// The domain consists of the distinct values of the column. However, if the pattern has a bound
+/// subject or object (e.g., `?s :type :Product`), its values are only a sample of a larger domain:
+/// the subjects of two such patterns are not contained in each other. In this case, the domain is
+/// assumed to have at least the size of the smallest other domain of the variable that is not a
+/// sample.
+pub(super) struct CardinalityEstimator {
+    patterns: Vec<PatternEstimate>,
     joins: Vec<VariableJoins>,
     filters: Vec<FilterEstimate>,
 }
 
 /// The estimate for a single pattern.
-struct PatternEstimate<'a> {
-    rows: f64,
-    columns: Vec<ColumnEstimate<'a>>,
+#[derive(Debug, Clone)]
+pub(super) struct PatternEstimate {
+    pub rows: f64,
+    pub columns: Vec<ColumnEstimate>,
+    /// Whether the subject or object is bound.
+    pub is_sample: bool,
 }
 
-struct ColumnEstimate<'a> {
-    name: String,
+#[derive(Debug, Clone)]
+pub(super) struct ColumnEstimate {
+    pub name: String,
     /// The number of distinct values in the column.
-    distinct: f64,
-    /// The terms from which the values are drawn.
-    domain: Option<Domain<'a>>,
-    /// The most frequent values, and the number of rows they refer to.
-    frequent: Option<(&'a FrequentTerms, f64)>,
-}
-
-#[derive(Clone)]
-struct Domain<'a> {
-    terms: Cow<'a, DistinctSketch>,
-    size: f64,
+    pub distinct: f64,
 }
 
 /// The joins of the patterns that have a common variable.
 struct VariableJoins {
-    /// The patterns that contain the variable, by ascending size of the domain.
-    patterns: Vec<usize>,
-    /// The selectivity of joining each pair in `patterns` (row-major).
-    selectivities: Vec<f64>,
+    /// The patterns that contain the variable and the size of the domain (ascending).
+    patterns: Vec<(usize, f64)>,
 }
 
 struct FilterEstimate {
@@ -174,38 +52,17 @@ struct FilterEstimate {
 /// zero hides the cost of all other joins.
 const MIN_ROWS: f64 = 0.1;
 
-impl<'a> CardinalityEstimator<'a> {
+impl CardinalityEstimator {
     /// Creates a new [`CardinalityEstimator`] for (at most 64) `patterns`.
-    ///
-    /// `bound_columns` are the names of variables that are bound to a single value.
-    pub fn new(
-        statistics: &'a QuadStatistics,
-        patterns: &[HashedQuadPattern],
-        scan_rows: &[ScanRows],
-        bound_columns: &[Vec<String>],
-    ) -> Self {
+    pub fn new(mut patterns: Vec<PatternEstimate>) -> Self {
         assert!(patterns.len() <= 64, "Patterns are represented as bits");
-        let all_predicates = OnceCell::new();
-        let patterns = patterns
-            .iter()
-            .enumerate()
-            .map(|(idx, pattern)| {
-                let rows = scan_rows.get(idx).copied().unwrap_or(ScanRows::Unknown);
-                let mut estimate =
-                    estimate_pattern(statistics, &all_predicates, pattern, rows);
-                let bound_columns = bound_columns.get(idx).into_iter().flatten();
-                estimate
-                    .columns
-                    .extend(bound_columns.map(|name| ColumnEstimate {
-                        name: name.clone(),
-                        distinct: 1.0,
-                        domain: None,
-                        frequent: None,
-                    }));
-                estimate
-            })
-            .collect::<Vec<_>>();
-        let joins = estimate_joins(&patterns);
+        for pattern in &mut patterns {
+            pattern.rows = pattern.rows.max(MIN_ROWS);
+            for column in &mut pattern.columns {
+                column.distinct = column.distinct.min(pattern.rows).max(1.0);
+            }
+        }
+        let joins = find_joins(&patterns);
         Self {
             patterns,
             joins,
@@ -283,13 +140,12 @@ impl<'a> CardinalityEstimator<'a> {
             let mut joined = join
                 .patterns
                 .iter()
-                .enumerate()
-                .filter(|(_, pattern)| patterns & 1 << **pattern != 0);
-            let Some((base, base_pattern)) = joined.next() else {
+                .filter(|(pattern, _)| patterns & 1 << *pattern != 0);
+            let Some((base_pattern, _)) = joined.next() else {
                 continue;
             };
-            for (other, other_pattern) in joined {
-                let selectivity = join.selectivities[base * join.patterns.len() + other];
+            for (other_pattern, domain) in joined {
+                let selectivity = 1.0 / domain;
                 let (a, b) = (groups[*base_pattern], groups[*other_pattern]);
                 if a == b {
                     // The patterns are already joined on another variable. Usually, the variables
@@ -354,167 +210,8 @@ fn filter_kind(filter: &Expr) -> FilterKind {
     }
 }
 
-fn estimate_pattern<'a>(
-    statistics: &'a QuadStatistics,
-    all_predicates: &OnceCell<PredicateStatistics>,
-    pattern: &HashedQuadPattern,
-    scan_rows: ScanRows,
-) -> PatternEstimate<'a> {
-    // 1. Predicate
-    let mut num_predicates = 1.0;
-    let (quads, predicate) = match pattern.predicate {
-        Some(predicate) => match statistics.predicates().get(&predicate) {
-            Some(predicate) => (predicate.quads() as f64, Some(Cow::Borrowed(predicate))),
-            None => match statistics.remainder() {
-                Some(remainder) => {
-                    let distinct = remainder.predicates().estimate().max(1.0);
-                    (remainder.statistics().quads() as f64 / distinct, None)
-                }
-                None => (0.0, None),
-            },
-        },
-        None => {
-            num_predicates = statistics.distinct_predicates().max(1.0);
-            let all = all_predicates.get_or_init(|| statistics.all_predicates());
-            (all.quads() as f64, Some(Cow::Owned(all.clone())))
-        }
-    };
-    let mut rows = quads * graph_selectivity(statistics, &pattern.graphs);
-
-    // 2. Subject and object
-    let domain = |terms: Cow<'a, DistinctSketch>| {
-        let size = terms.estimate().max(1.0);
-        Domain { terms, size }
-    };
-    let (mut subjects, objects, frequent) = match predicate {
-        Some(Cow::Borrowed(predicate)) => (
-            Some(domain(Cow::Borrowed(predicate.subjects()))),
-            Some(domain(Cow::Borrowed(predicate.objects()))),
-            Some(predicate.frequent_objects()),
-        ),
-        Some(Cow::Owned(predicate)) => (
-            Some(domain(Cow::Owned(predicate.subjects().clone()))),
-            Some(domain(Cow::Owned(predicate.objects().clone()))),
-            None,
-        ),
-        None => (None, None, None),
-    };
-    let size = |domain: &Option<Domain<'_>>| {
-        // Without statistics, assume few quads per term.
-        domain.as_ref().map_or(quads / 2.0, |d| d.size).max(1.0)
-    };
-
-    if let Some(object) = pattern.object {
-        let selectivity = match frequent {
-            Some(frequent) if quads > 0.0 => {
-                let (selectivity, entry) =
-                    object_selectivity(frequent, object, quads, size(&objects));
-                if let Some(entry) = entry {
-                    subjects = Some(domain(Cow::Borrowed(entry)));
-                }
-                selectivity
-            }
-            _ => 1.0 / size(&objects),
-        };
-        rows *= selectivity;
-    }
-    if pattern.subject.is_some() {
-        rows /= size(&subjects);
-    }
-    if pattern.subject_equals_object {
-        rows /= size(&subjects).max(size(&objects));
-    }
-    if pattern.has_unknown_term {
-        rows = 0.0;
-    }
-
-    // 3. Observations during planning
-    match scan_rows {
-        ScanRows::Exact(exact) => rows = exact as f64,
-        ScanRows::AtMost(bound) => rows = rows.min(bound as f64),
-        ScanRows::Unknown => {}
-    }
-    rows = rows.max(MIN_ROWS);
-
-    let columns = pattern
-        .variables
-        .iter()
-        .map(|(component, name)| {
-            let (distinct, domain) = match component {
-                QuadComponent::Subject => (size(&subjects), subjects.clone()),
-                QuadComponent::Object => (size(&objects), objects.clone()),
-                QuadComponent::Predicate => (num_predicates, None),
-                QuadComponent::GraphName => {
-                    (statistics.graphs().terms().len().max(1) as f64, None)
-                }
-            };
-            ColumnEstimate {
-                name: name.clone(),
-                distinct: distinct.min(rows).max(1.0),
-                domain,
-                frequent: frequent
-                    .filter(|_| *component == QuadComponent::Object)
-                    .map(|frequent| (frequent, quads)),
-            }
-        })
-        .collect();
-    PatternEstimate { rows, columns }
-}
-
-/// Estimates the share of the quads in the active graphs.
-fn graph_selectivity(statistics: &QuadStatistics, graphs: &GraphSelection) -> f64 {
-    let quads = statistics.quads() as f64;
-    if quads == 0.0 {
-        return 1.0;
-    }
-    let listed = statistics.graphs();
-    let share = |graph: TermHash| match listed.get(graph) {
-        Some(entry) => entry.count as f64 / quads,
-        None if listed.is_complete() => 0.0,
-        // At most as many quads as the smallest listed graph.
-        None => listed
-            .terms()
-            .last()
-            .map_or(1.0, |entry| entry.count as f64 / quads),
-    };
-    let selectivity: f64 = match graphs {
-        GraphSelection::All => 1.0,
-        GraphSelection::Named => 1.0 - share(DEFAULT_GRAPH_HASH),
-        GraphSelection::Listed(graphs) => graphs.iter().map(|graph| share(*graph)).sum(),
-    };
-    selectivity.clamp(0.0, 1.0)
-}
-
-/// Estimates the share of the quads with the given object, and returns their subjects if known.
-fn object_selectivity(
-    frequent: &FrequentTerms,
-    object: TermHash,
-    quads: f64,
-    distinct: f64,
-) -> (f64, Option<&DistinctSketch>) {
-    if let Some(entry) = frequent.get(object) {
-        let selectivity = (entry.count as f64 / quads).min(1.0);
-        return (selectivity, entry.subjects.as_ref());
-    }
-    if frequent.is_complete() {
-        return (0.0, None);
-    }
-    let (share, distinct) = infrequent_objects(frequent, quads, distinct);
-    (share / distinct, None)
-}
-
-/// Returns the share of the quads whose objects are not listed in `frequent`, and the number of
-/// these objects.
-fn infrequent_objects(frequent: &FrequentTerms, quads: f64, distinct: f64) -> (f64, f64) {
-    if frequent.is_complete() {
-        return (0.0, 1.0);
-    }
-    let share = (1.0 - frequent.total() as f64 / quads).max(0.0);
-    let distinct = (distinct - frequent.terms().len() as f64).max(1.0);
-    (share, distinct)
-}
-
-fn estimate_joins(patterns: &[PatternEstimate<'_>]) -> Vec<VariableJoins> {
+/// Finds the variables that occur in multiple patterns.
+fn find_joins(patterns: &[PatternEstimate]) -> Vec<VariableJoins> {
     let mut names = patterns
         .iter()
         .flat_map(|pattern| pattern.columns.iter().map(|c| c.name.as_str()))
@@ -524,266 +221,133 @@ fn estimate_joins(patterns: &[PatternEstimate<'_>]) -> Vec<VariableJoins> {
 
     let mut joins = Vec::new();
     for name in names {
-        let mut columns = patterns
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, pattern)| {
-                let column = pattern.columns.iter().find(|c| c.name == name)?;
-                Some((idx, column))
+        let columns = patterns.iter().enumerate().filter_map(|(idx, pattern)| {
+            let column = pattern.columns.iter().find(|c| c.name == name)?;
+            Some((idx, column.distinct, pattern.is_sample))
+        });
+        let smallest_domain = columns
+            .clone()
+            .filter(|(_, _, is_sample)| !is_sample)
+            .map(|(_, distinct, _)| distinct)
+            .fold(f64::INFINITY, f64::min);
+        let mut patterns = columns
+            .map(|(idx, distinct, is_sample)| match is_sample {
+                true if smallest_domain.is_finite() => {
+                    (idx, distinct.max(smallest_domain))
+                }
+                _ => (idx, distinct),
             })
             .collect::<Vec<_>>();
-        if columns.len() < 2 {
-            continue;
+        if patterns.len() > 1 {
+            patterns.sort_by(|(_, a), (_, b)| a.total_cmp(b));
+            joins.push(VariableJoins { patterns });
         }
-        let domain_size =
-            |c: &ColumnEstimate<'_>| c.domain.as_ref().map_or(c.distinct, |d| d.size);
-        columns.sort_by(|(_, a), (_, b)| domain_size(a).total_cmp(&domain_size(b)));
-
-        let mut selectivities = vec![1.0; columns.len() * columns.len()];
-        for (i, (_, a)) in columns.iter().enumerate() {
-            for (j, (_, b)) in columns.iter().enumerate().skip(i + 1) {
-                selectivities[i * columns.len() + j] = join_selectivity(a, b);
-            }
-        }
-        joins.push(VariableJoins {
-            patterns: columns.iter().map(|(idx, _)| *idx).collect(),
-            selectivities,
-        });
     }
     joins
-}
-
-/// Estimates the share of the pairs of rows that have the same value.
-fn join_selectivity(a: &ColumnEstimate<'_>, b: &ColumnEstimate<'_>) -> f64 {
-    let (Some(a_domain), Some(b_domain)) = (&a.domain, &b.domain) else {
-        // The smaller set of values is contained in the larger one.
-        return 1.0 / a.distinct.max(b.distinct);
-    };
-    let smaller = a_domain.size.min(b_domain.size);
-    let overlap = a_domain
-        .terms
-        .estimate_overlap(&b_domain.terms)
-        .unwrap_or(smaller)
-        .min(smaller);
-
-    if let (Some((a_frequent, a_quads)), Some((b_frequent, b_quads))) =
-        (a.frequent, b.frequent)
-        && a_quads > 0.0
-        && b_quads > 0.0
-    {
-        return frequent_join_selectivity(
-            (a_frequent, a_quads, a_domain.size),
-            (b_frequent, b_quads, b_domain.size),
-            overlap,
-        );
-    }
-    overlap / (a_domain.size * b_domain.size)
-}
-
-/// Estimates the selectivity of a join between objects, which are often skewed.
-fn frequent_join_selectivity(
-    (a, a_quads, a_distinct): (&FrequentTerms, f64, f64),
-    (b, b_quads, b_distinct): (&FrequentTerms, f64, f64),
-    overlap: f64,
-) -> f64 {
-    let (a_rest, a_rest_distinct) = infrequent_objects(a, a_quads, a_distinct);
-    let (b_rest, b_rest_distinct) = infrequent_objects(b, b_quads, b_distinct);
-
-    let mut selectivity = 0.0;
-    for entry in a.terms() {
-        let share = entry.count as f64 / a_quads;
-        selectivity += match b.get(entry.term) {
-            Some(other) => share * other.count as f64 / b_quads,
-            None => {
-                let is_contained = (overlap / a_distinct).min(1.0);
-                share * is_contained * b_rest / b_rest_distinct
-            }
-        };
-    }
-    for entry in b.terms() {
-        if a.get(entry.term).is_none() {
-            let is_contained = (overlap / b_distinct).min(1.0);
-            let share = entry.count as f64 / b_quads;
-            selectivity += share * is_contained * a_rest / a_rest_distinct;
-        }
-    }
-    let rest_overlap = overlap.min(a_rest_distinct).min(b_rest_distinct);
-    selectivity + a_rest * b_rest * rest_overlap / (a_rest_distinct * b_rest_distinct)
 }
 
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use datafusion::arrow::array::{ArrayRef, RecordBatch, StringArray};
     use datafusion::logical_expr::{col, lit};
-    use rdf_fusion_common::quads::{COL_GRAPH, COL_OBJECT, COL_PREDICATE, COL_SUBJECT};
-    use rdf_fusion_common::{BlankNodeMatchingMode, NamedNode, TriplePattern, Variable};
-    use rdf_fusion_extensions::storage::statistics::QuadStatisticsCollector;
-    use std::sync::Arc;
 
-    fn node(name: &str) -> NamedNode {
-        NamedNode::new_unchecked(format!("http://example.com/{name}"))
-    }
-
-    /// Collects the statistics of triples with the given IRIs.
-    pub fn collect(
-        triples: impl IntoIterator<Item = (String, &'static str, String)>,
-    ) -> QuadStatistics {
-        let mut triples = triples
-            .into_iter()
-            .map(|(s, p, o)| [&s, p, &o].map(|name| node(name).to_string()))
-            .collect::<Vec<_>>();
-        triples.sort_by(|a, b| [&a[1], &a[2], &a[0]].cmp(&[&b[1], &b[2], &b[0]]));
-        let column = |idx: usize| -> ArrayRef {
-            let values = triples.iter().map(|triple| triple[idx].as_str());
-            Arc::new(StringArray::from_iter_values(values))
-        };
-        let graphs = Arc::new(StringArray::new_null(triples.len())) as ArrayRef;
-        let batch = RecordBatch::try_from_iter_with_nullable([
-            (COL_GRAPH, graphs, true),
-            (COL_SUBJECT, column(0), true),
-            (COL_PREDICATE, column(1), true),
-            (COL_OBJECT, column(2), true),
-        ]);
-        let mut collector = QuadStatisticsCollector::new();
-        collector.update(&batch.unwrap()).unwrap();
-        collector.finish()
-    }
-
-    /// Parses patterns like `?s name ?o`.
-    pub fn pattern(pattern: &str) -> QuadPattern {
-        let terms = pattern.split(' ').collect::<Vec<_>>();
-        let term = |text: &str| match text.strip_prefix('?') {
-            Some(name) => TermPattern::Variable(Variable::new_unchecked(name)),
-            None => TermPattern::NamedNode(node(text)),
-        };
-        let predicate = match term(terms[1]) {
-            TermPattern::Variable(variable) => NamedNodePattern::Variable(variable),
-            _ => NamedNodePattern::NamedNode(node(terms[1])),
-        };
-        QuadPattern::new(
-            ActiveGraph::DefaultGraph,
-            None,
-            TriplePattern {
-                subject: term(terms[0]),
-                predicate,
-                object: term(terms[2]),
-            },
-            BlankNodeMatchingMode::Variable,
-        )
-    }
-
-    pub async fn estimator<'a>(
-        statistics: &'a QuadStatistics,
-        patterns: &[QuadPattern],
-    ) -> CardinalityEstimator<'a> {
-        let mut hashed = Vec::new();
-        for pattern in patterns {
-            let encoding = QuadStorageEncoding::String;
-            hashed.push(
-                HashedQuadPattern::try_new(pattern, &encoding)
-                    .await
-                    .unwrap(),
-            );
+    /// Creates a pattern from its rows and the distinct values of its columns.
+    pub fn pattern(rows: f64, columns: &[(&str, f64)]) -> PatternEstimate {
+        let columns = columns.iter().map(|(name, distinct)| ColumnEstimate {
+            name: (*name).to_owned(),
+            distinct: *distinct,
+        });
+        PatternEstimate {
+            rows,
+            columns: columns.collect(),
+            is_sample: false,
         }
-        CardinalityEstimator::new(statistics, &hashed, &[], &[])
     }
 
-    async fn estimate(statistics: &QuadStatistics, patterns: &[&str]) -> f64 {
-        let patterns = patterns.iter().map(|p| pattern(p)).collect::<Vec<_>>();
-        let estimator = estimator(statistics, &patterns).await;
-        estimator.join_rows((1 << patterns.len()) - 1)
+    /// Creates a pattern with a bound object.
+    fn sample(rows: f64, subject: &str) -> PatternEstimate {
+        PatternEstimate {
+            is_sample: true,
+            ..pattern(rows, &[(subject, rows)])
+        }
     }
 
     #[track_caller]
-    fn assert_close(actual: f64, expected: f64) {
-        let is_close = (actual / expected - 1.0).abs() < 0.3;
-        assert!(is_close, "{actual} instead of {expected}");
+    fn assert_rows(estimator: &CardinalityEstimator, patterns: u64, expected: f64) {
+        let actual = estimator.join_rows(patterns);
+        assert!(
+            (actual / expected - 1.0).abs() < 1e-9,
+            "{actual} instead of {expected}"
+        );
     }
 
-    /// 2,000 cats with a name and 3 friends, 8,000 dogs with an owner. Half of them live in the
-    /// same city.
-    fn example() -> QuadStatistics {
-        collect((0..10_000).flat_map(|i| {
-            let s = format!("animal{i}");
-            let city = if i % 2 == 0 { 0 } else { i % 1000 };
-            let mut result = vec![(s.clone(), "livesIn", format!("city{city}"))];
-            if i < 2_000 {
-                result.push((s.clone(), "type", "Cat".to_owned()));
-                result.push((s.clone(), "name", format!("name{i}")));
-                for j in 0..3 {
-                    let friend = format!("animal{}", (i * 3 + j) % 6_000);
-                    result.push((s.clone(), "friend", friend));
-                }
-            } else {
-                result.push((s.clone(), "type", "Dog".to_owned()));
-                result.push((s, "owner", format!("owner{}", i % 500)));
-            }
-            result
-        }))
+    #[test]
+    fn stars_and_chains() {
+        let estimator = CardinalityEstimator::new(vec![
+            pattern(10_000.0, &[("s", 10_000.0), ("friend", 6_000.0)]),
+            pattern(2_000.0, &[("s", 2_000.0), ("name", 2_000.0)]),
+            pattern(8_000.0, &[("friend", 8_000.0), ("age", 80.0)]),
+        ]);
+        assert_rows(&estimator, 0b011, 2_000.0);
+        assert_rows(&estimator, 0b101, 10_000.0);
+        assert_rows(&estimator, 0b111, 2_000.0);
+        // A Cartesian product.
+        assert_rows(&estimator, 0b110, 16_000_000.0);
     }
 
-    #[tokio::test]
-    async fn single_patterns() {
-        let statistics = example();
-        assert_close(estimate(&statistics, &["?s type ?o"]).await, 10_000.0);
-        assert_close(estimate(&statistics, &["?s type Cat"]).await, 2_000.0);
-        assert_close(estimate(&statistics, &["animal5 friend ?o"]).await, 3.0);
-        assert_close(estimate(&statistics, &["?s owner owner7"]).await, 16.0);
-        assert_close(estimate(&statistics, &["?s ?p ?o"]).await, 36_000.0);
-        assert!(estimate(&statistics, &["?s missing ?o"]).await < 1.0);
-        assert!(estimate(&statistics, &["?s type Missing"]).await < 1.0);
+    #[test]
+    fn hubs_explode() {
+        let lives_in = |s| pattern(10_000.0, &[(s, 10_000.0), ("city", 100.0)]);
+        let estimator = CardinalityEstimator::new(vec![lives_in("a"), lives_in("b")]);
+        assert_rows(&estimator, 0b11, 1_000_000.0);
     }
 
-    #[tokio::test]
-    async fn stars_consider_correlations() {
-        let statistics = example();
-        let cats = ["?s type Cat", "?s name ?n", "?s friend ?f"];
-        assert_close(estimate(&statistics, &cats).await, 6_000.0);
-        // Dogs have no name.
-        let dogs = ["?s type Dog", "?s name ?n"];
-        assert!(estimate(&statistics, &dogs).await < 100.0);
+    #[test]
+    fn bound_objects_are_independent() {
+        let estimator = CardinalityEstimator::new(vec![
+            sample(100.0, "s"),
+            sample(50.0, "s"),
+            pattern(1_000.0, &[("s", 1_000.0), ("label", 900.0)]),
+            pattern(5_000.0, &[("s", 5_000.0), ("feature", 80.0)]),
+        ]);
+        assert_rows(&estimator, 0b0011, 5.0);
+        assert_rows(&estimator, 0b0101, 100.0);
+        assert_rows(&estimator, 0b0111, 5.0);
+
+        // Without another pattern, the size of the domain is unknown.
+        let estimator =
+            CardinalityEstimator::new(vec![sample(100.0, "s"), sample(50.0, "s")]);
+        assert_rows(&estimator, 0b11, 50.0);
     }
 
-    #[tokio::test]
-    async fn chains_and_skewed_objects() {
-        let statistics = example();
-        let friends = ["?a friend ?b", "?b name ?n"];
-        assert_close(estimate(&statistics, &friends).await, 2_000.0);
-
-        // The 5,000 inhabitants of the first city dominate the result.
-        let neighbors = ["?a livesIn ?c", "?b livesIn ?c"];
-        assert_close(estimate(&statistics, &neighbors).await, 25_050_000.0);
+    /// The second common variable is considered to be correlated.
+    #[test]
+    fn cycles_are_damped() {
+        let columns = [("a", 100.0), ("b", 100.0)];
+        let estimator = CardinalityEstimator::new(vec![
+            pattern(1_000.0, &columns),
+            pattern(1_000.0, &columns),
+        ]);
+        assert_rows(&estimator, 0b11, 1_000.0);
     }
 
-    #[tokio::test]
-    async fn filters_reduce_the_estimate_once_all_columns_are_available() {
-        let statistics = example();
-        let patterns = [pattern("?a name ?n"), pattern("?a owner ?o")];
-        let mut estimator = estimator(&statistics, &patterns).await;
-        let joined = estimator.join_rows(0b11);
+    #[test]
+    fn distinct_values_are_limited_by_the_rows() {
+        let estimator = CardinalityEstimator::new(vec![pattern(5.0, &[("s", 100.0)])]);
+        assert_eq!(estimator.distinct_values(0, "s"), Some(5.0));
+        assert_eq!(estimator.distinct_values(0, "o"), None);
+    }
+
+    #[test]
+    fn filters_reduce_the_estimate_once_all_columns_are_available() {
+        let mut estimator = CardinalityEstimator::new(vec![
+            pattern(3_000.0, &[("a", 3_000.0), ("n", 1_000.0)]),
+            pattern(3_000.0, &[("a", 3_000.0), ("o", 500.0)]),
+        ]);
         estimator.add_filter(&col("n").eq(col("o")));
         estimator.add_filter(&col("n").gt(lit("a")));
-        assert_close(estimator.join_rows(0b01), 2_000.0 / 3.0);
-        assert!(estimator.join_rows(0b11) < joined / 1_000.0);
-    }
-
-    #[tokio::test]
-    async fn observed_rows_take_precedence() {
-        let statistics = example();
-        let pattern = pattern("?s type Cat");
-        let hashed = [
-            HashedQuadPattern::try_new(&pattern, &QuadStorageEncoding::String)
-                .await
-                .unwrap(),
-        ];
-        for (rows, expected) in [
-            (ScanRows::Exact(10), 10.0),
-            (ScanRows::AtMost(100), 100.0),
-            (ScanRows::AtMost(1_000_000), 2_000.0),
-        ] {
-            let estimator = CardinalityEstimator::new(&statistics, &hashed, &[rows], &[]);
-            assert_close(estimator.pattern_rows(0), expected);
-        }
+        assert_rows(&estimator, 0b01, 1_000.0);
+        assert_rows(&estimator, 0b10, 3_000.0);
+        assert_rows(&estimator, 0b11, 1.0);
     }
 }

@@ -1,4 +1,4 @@
-pub mod cardinality;
+mod cardinality;
 mod optimizer;
 mod planner;
 

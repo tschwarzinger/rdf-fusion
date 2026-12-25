@@ -1,4 +1,5 @@
 use crate::counting_store::ByteCountingObjectStore;
+use crate::distinct::merge_distinct_values;
 use crate::pruned_predicate::PrunedPredicateExpr;
 use crate::pruning::{
     EdgePageCache, PrunedFile, SimpleFilter, SortedPruningConfig, SortedTablePruner,
@@ -515,10 +516,15 @@ impl<'a> ParquetQuadScanBuilder<'a> {
         let mut groups = vec![Vec::new(); self.file_groups.len()];
         // The columns that are proven for all remaining files.
         let mut proven: Option<HashSet<String>> = None;
+        // The distinct values of each column in the remaining files. An entry is `None` if they are
+        // unknown for one of the files.
+        let num_columns = self.encoding.quad_schema().fields().len();
+        let mut distinct = vec![Some(Vec::new()); num_columns];
         for (group, file) in pruned {
             if let Some(PrunedFile {
                 file,
                 proven: file_proven,
+                distinct: file_distinct,
             }) = file
             {
                 // The scan has a single predicate for all files. Hence, a conjunct can only be
@@ -527,6 +533,12 @@ impl<'a> ParquetQuadScanBuilder<'a> {
                     None => file_proven,
                     Some(proven) => proven.intersection(&file_proven).cloned().collect(),
                 });
+                for (all, file) in distinct.iter_mut().zip(file_distinct) {
+                    match (all.as_mut(), file) {
+                        (Some(all), Some(file)) => all.push(file),
+                        _ => *all = None,
+                    }
+                }
                 groups[group].push(file);
             }
         }
@@ -562,12 +574,17 @@ impl<'a> ParquetQuadScanBuilder<'a> {
             return Ok((vec![FileGroup::new(vec![])], Some(stats), proven));
         }
 
-        let (file_groups, stats) = compute_all_files_statistics(
+        let (file_groups, mut stats) = compute_all_files_statistics(
             all_file_groups,
             Arc::clone(self.encoding.quad_schema().inner()),
             true,
             false,
         )?;
+        for (column, distinct) in stats.column_statistics.iter_mut().zip(distinct) {
+            if let Some(distinct) = distinct.and_then(|d| merge_distinct_values(&d)) {
+                column.distinct_count = Precision::Inexact(distinct.round() as usize);
+            }
+        }
         Ok((without_file_statistics(file_groups), Some(stats), proven))
     }
 

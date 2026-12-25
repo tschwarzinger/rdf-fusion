@@ -1,11 +1,9 @@
-use crate::bgp::cardinality::{CardinalityEstimator, HashedQuadPattern, ScanRows};
+use crate::bgp::cardinality::{CardinalityEstimator, ColumnEstimate, PatternEstimate};
 use crate::bgp::planner::{PreparedPattern, references_any};
 use datafusion::common::Column;
-use datafusion::common::stats::Precision;
 use datafusion::logical_expr::Expr;
 use datafusion::logical_expr::utils::expr_to_columns;
 use rdf_fusion_common::QuadComponent;
-use rdf_fusion_extensions::storage::statistics::QuadStatistics;
 use rdf_fusion_logical::quad_pattern::QuadPatternNode;
 use std::collections::{HashMap, HashSet};
 use tracing::debug;
@@ -42,7 +40,6 @@ pub(super) struct OptimizerInput<'a> {
     pub patterns: &'a [PreparedPattern],
     /// The logical nodes of the `patterns`.
     pub nodes: &'a [&'a QuadPatternNode],
-    pub hashed_patterns: &'a [HashedQuadPattern],
     pub filters: &'a [Expr],
     pub columns_to_decode: &'a [Column],
     /// The orders in which the storage can look up quads.
@@ -62,11 +59,7 @@ const MIN_SAVED_COST: f64 = 20_000.0;
 impl OptimizerInput<'_> {
     /// Replaces the `join_trees` with cheaper ones. Each tree consists of the same patterns as
     /// before.
-    pub(super) fn optimize(
-        &self,
-        statistics: &QuadStatistics,
-        join_trees: &mut [JoinTree],
-    ) {
+    pub(super) fn optimize(&self, join_trees: &mut [JoinTree]) {
         let mut variables = Variables::default();
         for pattern in self.patterns {
             variables.add(pattern);
@@ -75,7 +68,7 @@ impl OptimizerInput<'_> {
             return;
         }
 
-        let estimator = self.create_estimator(statistics);
+        let estimator = self.create_estimator();
         let optimizer = JoinOptimizer {
             estimator: &estimator,
             patterns: (0..self.patterns.len())
@@ -83,7 +76,6 @@ impl OptimizerInput<'_> {
                 .collect(),
             filters: self.nested_loop_filters(&variables),
             max_pushed_values: self.max_lookup_values as f64,
-            row_cost: self.row_cost(),
         };
         for tree in join_trees {
             let patterns = tree
@@ -107,63 +99,18 @@ impl OptimizerInput<'_> {
         }
     }
 
-    /// The cost of processing a row, see [`JoinOptimizer::row_cost`].
-    fn row_cost(&self) -> f64 {
-        if self.has_object_ids() {
-            1.0
-        } else {
-            DECODED_ROW_COST
-        }
-    }
-
-    fn has_object_ids(&self) -> bool {
-        self.patterns.iter().all(|pattern| {
-            let schema = pattern.exec.schema();
-            schema
-                .fields()
-                .iter()
-                .all(|field| field.data_type().is_primitive())
-        })
-    }
-
-    fn create_estimator<'a>(
-        &self,
-        statistics: &'a QuadStatistics,
-    ) -> CardinalityEstimator<'a> {
-        let scan_rows = self
-            .patterns
-            .iter()
-            .map(|pattern| match pattern.num_rows {
-                Precision::Exact(rows) => ScanRows::Exact(rows),
-                Precision::Inexact(rows) => ScanRows::AtMost(rows),
-                Precision::Absent => ScanRows::Unknown,
-            })
-            .collect::<Vec<_>>();
-        // Variables that have been bound to a constant while planning are not part of the node.
-        let bound_columns = self
+    fn create_estimator(&self) -> CardinalityEstimator {
+        let patterns = self
             .patterns
             .iter()
             .zip(self.nodes)
-            .map(|(pattern, node)| {
-                let schema = pattern.exec.schema();
-                let names = schema.fields().iter().map(|f| f.name());
-                names
-                    .filter(|name| !is_variable(node, name))
-                    .cloned()
-                    .collect()
-            })
-            .collect::<Vec<_>>();
-        let mut estimator = CardinalityEstimator::new(
-            statistics,
-            self.hashed_patterns,
-            &scan_rows,
-            &bound_columns,
-        );
+            .map(|(pattern, node)| estimate_pattern(pattern, node))
+            .collect();
+        let mut estimator = CardinalityEstimator::new(patterns);
         // Filters on decoded columns are evaluated after joining all patterns. Hence, they do not
         // reduce the intermediate results.
-        let has_object_ids = self.has_object_ids();
         for filter in self.filters {
-            if !has_object_ids || !references_any(filter, self.columns_to_decode) {
+            if !references_any(filter, self.columns_to_decode) {
                 estimator.add_filter(filter);
             }
         }
@@ -173,14 +120,13 @@ impl OptimizerInput<'_> {
     fn pattern_cost(
         &self,
         idx: usize,
-        estimator: &CardinalityEstimator<'_>,
+        estimator: &CardinalityEstimator,
         variables: &Variables,
     ) -> PatternCost {
         let pattern = &self.patterns[idx];
-        let scanned_rows = match pattern.num_rows.get_value() {
-            _ if pattern.is_materialized => 0.0,
-            Some(rows) => *rows as f64,
-            None => estimator.pattern_rows(idx),
+        let scanned_rows = match pattern.is_materialized {
+            true => 0.0,
+            false => estimator.pattern_rows(idx),
         };
 
         let quad_pattern = self.nodes[idx].quad_pattern();
@@ -236,11 +182,54 @@ impl OptimizerInput<'_> {
     }
 }
 
-fn is_variable(node: &QuadPatternNode, name: &str) -> bool {
-    node.quad_pattern()
-        .compute_projected_components()
+/// The assumed number of distinct predicates and graphs in a pattern in which they are variables, as
+/// the storage does not provide an estimate.
+const DEFAULT_DISTINCT_NAMES: f64 = 64.0;
+
+/// Derives the estimate for a pattern from the statistics of its scan.
+fn estimate_pattern(
+    pattern: &PreparedPattern,
+    node: &QuadPatternNode,
+) -> PatternEstimate {
+    let mut rows = pattern.num_rows.get_value().copied().unwrap_or(0) as f64;
+    let quad_pattern = node.quad_pattern();
+    let components = quad_pattern.compute_projected_components();
+    let mut subject_distinct = 1.0;
+    let columns = pattern
+        .distinct_counts
         .iter()
-        .any(|(_, variable)| variable == name)
+        .map(|(name, distinct)| {
+            let component = components.iter().find(|(_, n)| n == name).map(|(c, _)| *c);
+            let distinct = match (distinct, component) {
+                (Some(distinct), _) => *distinct as f64,
+                (None, Some(QuadComponent::Predicate | QuadComponent::GraphName)) => {
+                    DEFAULT_DISTINCT_NAMES
+                }
+                // Without further information, assume that the values are unique.
+                (None, _) => rows,
+            };
+            if component == Some(QuadComponent::Subject) {
+                subject_distinct = distinct;
+            }
+            ColumnEstimate {
+                name: name.clone(),
+                distinct,
+            }
+        })
+        .collect();
+
+    // The scan does not know how many subjects and objects are equal.
+    let triple = &quad_pattern.triple_pattern;
+    let bound = quad_pattern.bound_components();
+    let is_subject_bound = bound.contains(&QuadComponent::Subject);
+    if triple.subject == triple.object && !is_subject_bound {
+        rows /= f64::max(subject_distinct, 1.0);
+    }
+    PatternEstimate {
+        rows,
+        columns,
+        is_sample: is_subject_bound || bound.contains(&QuadComponent::Object),
+    }
 }
 
 /// Assigns a bit to each variable of a BGP.
@@ -300,10 +289,6 @@ const PUSHED_VALUE_COST: f64 = 4096.0;
 /// list contains duplicates.
 const PUSHED_ROW_COST: f64 = 100.0;
 
-/// The cost of processing a row if the terms are not encoded as object ids. Reading a string that
-/// passes the pushed filters takes 1 µs or more.
-const DECODED_ROW_COST: f64 = 20.0;
-
 /// The maximum number of patterns for which all join trees are enumerated. If all patterns have a
 /// common variable (stars), the enumeration takes less than 1 ms for 8 patterns, but 4 ms for 10.
 const MAX_EXHAUSTIVE_PATTERNS: usize = 8;
@@ -316,15 +301,12 @@ const MAX_EXHAUSTIVE_PATTERNS: usize = 8;
 /// scans, and the storage looks them up instead of scanning the entire pattern. The cost model
 /// includes this decision but cannot influence it.
 pub(super) struct JoinOptimizer<'a> {
-    pub estimator: &'a CardinalityEstimator<'a>,
+    pub estimator: &'a CardinalityEstimator,
     pub patterns: Vec<PatternCost>,
     /// The variables of the filters that can be evaluated in a nested loop join.
     pub filters: Vec<u64>,
     /// The maximum number of distinct values that are pushed into the probe side as a list.
     pub max_pushed_values: f64,
-    /// The cost of processing a row, relative to a row of object ids. In contrast, the cost of
-    /// pushing values into the scans hardly depends on the encoding.
-    pub row_cost: f64,
 }
 
 /// A plan for a set of patterns.
@@ -373,7 +355,7 @@ impl JoinOptimizer<'_> {
             patterns: 1 << idx,
             variables: self.patterns[idx].variables,
             rows: self.estimator.join_rows(1 << idx),
-            cost: self.patterns[idx].scanned_rows * self.row_cost,
+            cost: self.patterns[idx].scanned_rows,
         }
     }
 
@@ -393,13 +375,12 @@ impl JoinOptimizer<'_> {
             // The smaller side is buffered.
             return build.cost
                 + probe.cost
-                + self.row_cost
-                    * (build.rows
-                        + build.rows * probe.rows * NESTED_LOOP_ROW_COST
-                        + rows * OUTPUT_ROW_COST);
+                + build.rows
+                + build.rows * probe.rows * NESTED_LOOP_ROW_COST
+                + rows * OUTPUT_ROW_COST;
         }
 
-        let mut probe_cost = probe.cost + probe.rows * PROBE_ROW_COST * self.row_cost;
+        let mut probe_cost = probe.cost + probe.rows * PROBE_ROW_COST;
         if probe.cost > 0.0
             && let pushed_values = self.distinct_values(build, common)
             && pushed_values <= self.max_pushed_values
@@ -410,14 +391,12 @@ impl JoinOptimizer<'_> {
                 JoinTree::Pattern(idx)
                     if self.patterns[*idx].lookup_variables & common != 0 =>
                 {
-                    pushdown_cost + rows * PROBE_ROW_COST * self.row_cost
+                    pushdown_cost + rows * PROBE_ROW_COST
                 }
                 _ => probe_cost + pushdown_cost,
             };
         }
-        build.cost
-            + probe_cost
-            + self.row_cost * (build.rows * BUILD_ROW_COST + rows * OUTPUT_ROW_COST)
+        build.cost + probe_cost + build.rows * BUILD_ROW_COST + rows * OUTPUT_ROW_COST
     }
 
     /// Estimates the number of distinct values that a plan has for the given variables.
@@ -546,70 +525,59 @@ impl JoinOptimizer<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bgp::cardinality::tests::{collect, estimator, pattern};
-    use rdf_fusion_common::QuadPattern;
-    use rdf_fusion_extensions::storage::statistics::QuadStatistics;
+    use crate::bgp::cardinality::tests::pattern;
 
-    /// 10,000 persons with an age and 5 follows (100 hubs), 10 of them are moderators, and 10,000
-    /// posts that are not related to them.
-    fn example() -> QuadStatistics {
-        let persons = (0..10_000).flat_map(|i| {
-            let person = format!("person{i}");
-            let mut result = vec![
-                (person.clone(), "type", "Person".to_owned()),
-                (person.clone(), "age", format!("age{}", i % 70)),
-            ];
-            result.extend((0..5).map(|f| {
-                (
-                    person.clone(),
-                    "follows",
-                    format!("person{}", (i * 5 + f) % 100),
-                )
-            }));
-            if i % 1000 == 7 {
-                result.push((person, "moderates", format!("tag{i}")));
-            }
-            result
-        });
-        let posts = (0..10_000).map(|i| (format!("post{i}"), "type", "Post".to_owned()));
-        collect(persons.chain(posts))
+    // 10,000 persons with an age and 5 follows (10 hubs), 10 of them are moderators.
+
+    fn person(s: &str) -> PatternEstimate {
+        pattern(10_000.0, &[(s, 10_000.0)])
     }
 
-    async fn optimize(patterns: &[QuadPattern]) -> (JoinTree, f64, f64) {
-        let statistics = example();
-        let estimator = estimator(&statistics, patterns).await;
+    fn age(s: &str, age: &str) -> PatternEstimate {
+        pattern(10_000.0, &[(s, 10_000.0), (age, 70.0)])
+    }
+
+    fn follows(s: &str, hub: &str) -> PatternEstimate {
+        pattern(50_000.0, &[(s, 10_000.0), (hub, 10.0)])
+    }
+
+    fn moderates(s: &str, tag: &str) -> PatternEstimate {
+        pattern(10.0, &[(s, 10.0), (tag, 10.0)])
+    }
+
+    fn optimize(patterns: Vec<PatternEstimate>) -> (JoinTree, f64, f64) {
+        let num_patterns = patterns.len();
         let mut names = Vec::<String>::new();
         let costs = patterns
             .iter()
-            .enumerate()
-            .map(|(idx, pattern)| {
+            .map(|pattern| {
                 let mut variables = 0;
                 let mut distinct = Vec::new();
-                for (_, name) in pattern.compute_projected_components() {
-                    let position = names.iter().position(|n| *n == name);
+                for column in &pattern.columns {
+                    let position = names.iter().position(|n| *n == column.name);
                     let bit = position.unwrap_or(names.len());
                     variables |= 1 << bit;
-                    distinct.push((bit, estimator.distinct_values(idx, &name).unwrap()));
+                    distinct.push((bit, column.distinct));
                     if position.is_none() {
-                        names.push(name);
+                        names.push(column.name.clone());
                     }
                 }
                 PatternCost {
                     variables,
-                    scanned_rows: estimator.pattern_rows(idx),
+                    scanned_rows: pattern.rows,
                     lookup_variables: 0,
                     distinct,
                 }
             })
             .collect::<Vec<_>>();
+        let estimator = CardinalityEstimator::new(patterns);
         let optimizer = JoinOptimizer {
             estimator: &estimator,
             patterns: costs,
             filters: vec![],
             max_pushed_values: 150.0,
-            row_cost: 1.0,
         };
-        let all = (1 << patterns.len()) - 1;
+        let all = (1 << num_patterns) - 1;
         let (tree, cost) = optimizer.optimize(all).unwrap();
         assert!((optimizer.cost(&tree) / cost - 1.0).abs() < 1e-9);
         let greedy = optimizer.join_greedily(all).unwrap();
@@ -629,30 +597,28 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn starts_with_the_selective_pattern() {
-        let (tree, cost, greedy_cost) = optimize(&[
-            pattern("?s type Person"),
-            pattern("?s age ?age"),
-            pattern("?s follows ?o"),
-            pattern("?s moderates ?tag"),
-        ])
-        .await;
+    #[test]
+    fn starts_with_the_selective_pattern() {
+        let (tree, cost, greedy_cost) = optimize(vec![
+            person("s"),
+            age("s", "age"),
+            follows("s", "o"),
+            moderates("s", "tag"),
+        ]);
         assert!(is_joined_first(&tree, 3), "{tree:?}");
         assert_eq!(tree.contained_patterns().len(), 4);
         assert!(cost <= greedy_cost);
     }
 
-    #[tokio::test]
-    async fn postpones_exploding_joins() {
-        // Joining the followers of the hubs creates 500 rows for each hub.
-        let (tree, _, _) = optimize(&[
-            pattern("?a follows ?hub"),
-            pattern("?b follows ?hub"),
-            pattern("?a moderates ?tag"),
-            pattern("?b moderates ?tag2"),
-        ])
-        .await;
+    #[test]
+    fn postpones_exploding_joins() {
+        // Joining the followers of the hubs creates 5,000 rows per moderator.
+        let (tree, _, _) = optimize(vec![
+            follows("a", "hub"),
+            follows("b", "hub"),
+            moderates("a", "tag"),
+            moderates("b", "tag2"),
+        ]);
         let JoinTree::Join(build, probe) = &tree else {
             panic!("Expected a join: {tree:?}");
         };
@@ -663,11 +629,9 @@ mod tests {
         assert_eq!(sides, [vec![0, 2], vec![1, 3]]);
     }
 
-    #[tokio::test]
-    async fn disconnected_patterns_are_not_optimized() {
-        let statistics = example();
-        let patterns = [pattern("?a age ?x"), pattern("?b age ?y")];
-        let estimator = estimator(&statistics, &patterns).await;
+    #[test]
+    fn disconnected_patterns_are_not_optimized() {
+        let estimator = CardinalityEstimator::new(vec![age("a", "x"), age("b", "y")]);
         let cost = |variables| PatternCost {
             variables,
             scanned_rows: 10.0,
@@ -679,7 +643,6 @@ mod tests {
             patterns: vec![cost(0b0011), cost(0b1100)],
             filters: vec![],
             max_pushed_values: 150.0,
-            row_cost: 1.0,
         };
         assert!(optimizer.optimize(0b11).is_none());
 

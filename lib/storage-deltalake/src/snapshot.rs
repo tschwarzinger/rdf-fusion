@@ -1,4 +1,3 @@
-use crate::error::DeltaQuadsStorageError;
 use crate::log::{
     DeltaQuadsStorageLog, DeltaQuadsStorageLogChangesetRef, DeltaStorageLogVersionRange,
 };
@@ -21,11 +20,9 @@ use rdf_fusion_common::{QuadComponent, StorageError};
 use rdf_fusion_encoding::QuadStorageEncoding;
 use rdf_fusion_extensions::RdfFusionContextView;
 use rdf_fusion_extensions::storage::QuadStorageSnapshot;
-use rdf_fusion_extensions::storage::statistics::QuadStatistics;
 use rdf_fusion_logical::quad_pattern::QuadPattern;
 use rdf_fusion_storage::block_cache::BlockCache;
 use rdf_fusion_storage_parquet::pruning::EdgePageCache;
-use rdf_fusion_storage_parquet::quad_statistics_score;
 use std::sync::Arc;
 
 /// A snapshot of a [`DeltaQuadsStorage`](crate::DeltaQuadsStorage).
@@ -135,36 +132,6 @@ impl DeltaQuadsStorageSnapshot {
 
         Ok(scan_planning_result.scan)
     }
-
-    /// Returns statistics about the quads, including the changes that are not in the quad tables.
-    async fn quad_statistics(
-        &self,
-        state: &SessionState,
-    ) -> Result<Option<Arc<QuadStatistics>>, DeltaQuadsStorageError> {
-        let Some(quad_table) = self
-            .quad_tables
-            .iter()
-            .max_by_key(|table| quad_statistics_score(table.components().inner()))
-        else {
-            return Ok(None);
-        };
-
-        // The transactional changeset already contains the pending changes of the log.
-        let changeset = match self.transactional_changeset() {
-            Some(changeset) => Some(Arc::clone(changeset)),
-            None => {
-                let range = DeltaStorageLogVersionRange::try_new(
-                    quad_table.log_transaction_version(),
-                    self.version,
-                );
-                match range {
-                    Some(range) => Some(self.log.compute_changeset(state, range).await?),
-                    None => None,
-                }
-            }
-        };
-        quad_table.quad_statistics(state, changeset.as_ref()).await
-    }
 }
 
 #[async_trait]
@@ -214,15 +181,6 @@ impl QuadStorageSnapshot for DeltaQuadsStorageSnapshot {
         };
 
         Ok(named_graphs)
-    }
-
-    async fn statistics(
-        &self,
-        state: &SessionState,
-    ) -> Result<Option<Arc<QuadStatistics>>, StorageError> {
-        self.quad_statistics(state)
-            .await
-            .map_err(|e| StorageError::Other(Box::new(e)))
     }
 
     fn sort_orders(&self) -> Vec<Vec<QuadComponent>> {

@@ -1,4 +1,7 @@
 use super::StoreTestContext;
+use datafusion::common::JoinType;
+use datafusion::physical_plan::joins::HashJoinExec;
+use datafusion::physical_plan::{StatisticsArgs, StatisticsContext, displayable};
 use futures::StreamExt;
 use rdf_fusion::common::{GraphName, NamedNode, Quad};
 use rdf_fusion::execution::RdfFusionContextBuilder;
@@ -12,7 +15,10 @@ const PERSONS: usize = 6_000;
 
 /// Creates a store with [`PERSONS`] persons that follow one of 10 hubs. 20 of the persons have a
 /// badge, and 20 other persons are moderators.
-async fn setup() -> StoreTestContext {
+///
+/// The persons are inserted in multiple `steps`. The storage is optimized after each step. Hence, the
+/// quad tables may consist of multiple files.
+async fn setup(steps: usize) -> StoreTestContext {
     let node = |name: String| NamedNode::new_unchecked(format!("http://ex.org/{name}"));
     let mut quads = Vec::new();
     for i in 0..PERSONS {
@@ -31,8 +37,10 @@ async fn setup() -> StoreTestContext {
         }
     }
     let ctx = StoreTestContext::new().await;
-    ctx.extend(&quads).await;
-    ctx.optimize().await;
+    for quads in quads.chunks(quads.len().div_ceil(steps)) {
+        ctx.extend(quads).await;
+        ctx.optimize().await;
+    }
     ctx
 }
 
@@ -84,7 +92,10 @@ async fn joined_rows(ctx: &StoreTestContext) -> (usize, Vec<String>) {
     let mut rows = 0;
     let mut plans = vec![explanation.execution_plan];
     while let Some(plan) = plans.pop() {
-        if plan.name() == "HashJoinExec" {
+        // Deletions in the log are applied with anti joins.
+        if let Some(join) = plan.downcast_ref::<HashJoinExec>()
+            && *join.join_type() == JoinType::Inner
+        {
             rows += plan.metrics().and_then(|m| m.output_rows()).unwrap_or(0);
         }
         plans.extend(plan.children().into_iter().cloned());
@@ -92,11 +103,10 @@ async fn joined_rows(ctx: &StoreTestContext) -> (usize, Vec<String>) {
     (rows, solutions)
 }
 
-#[tokio::test]
-async fn test_join_optimizer_avoids_large_intermediate_results() {
-    let ctx = setup().await;
-    let (heuristic_rows, expected) = joined_rows(&with_optimizer(&ctx, false)).await;
-    let (optimized_rows, actual) = joined_rows(&with_optimizer(&ctx, true)).await;
+/// Checks that the optimizer finds a plan with much smaller intermediate results.
+async fn assert_avoids_large_intermediate_results(ctx: &StoreTestContext) {
+    let (heuristic_rows, expected) = joined_rows(&with_optimizer(ctx, false)).await;
+    let (optimized_rows, actual) = joined_rows(&with_optimizer(ctx, true)).await;
     assert_eq!(expected, actual);
     assert!(!expected.is_empty());
     assert!(
@@ -105,17 +115,64 @@ async fn test_join_optimizer_avoids_large_intermediate_results() {
     );
 }
 
+/// Returns the estimated number of distinct objects of a predicate and the number of files.
+async fn estimate_objects(ctx: &StoreTestContext, predicate: &str) -> (usize, usize) {
+    let query = format!("SELECT ?s ?o WHERE {{ ?s <http://ex.org/{predicate}> ?o }}");
+    let (_, explanation) = ctx
+        .store
+        .explain_query_opt(&query, QueryOptions::default())
+        .await
+        .unwrap();
+    let mut scan = explanation.execution_plan;
+    while !scan.name().ends_with("QuadScanExec") {
+        let child = Arc::clone(scan.children()[0]);
+        scan = child;
+    }
+    let statistics = StatisticsContext::new()
+        .compute(scan.as_ref(), &StatisticsArgs::new())
+        .unwrap();
+    let column = scan.schema().index_of("o").unwrap();
+    let distinct = statistics.column_statistics[column].distinct_count;
+    let description = displayable(scan.as_ref()).one_line().to_string();
+    let files = description.matches(".parquet").count();
+    (*distinct.get_value().unwrap(), files)
+}
+
+#[tokio::test]
+async fn test_join_optimizer_avoids_large_intermediate_results() {
+    assert_avoids_large_intermediate_results(&setup(1).await).await;
+}
+
+#[tokio::test]
+async fn test_join_optimizer_with_multiple_files() {
+    let ctx = setup(3).await;
+    let (hubs, files) = estimate_objects(&ctx, "follows").await;
+    assert_eq!(files, 3);
+    assert!((5..=40).contains(&hubs), "{hubs} instead of 10 hubs");
+    assert_avoids_large_intermediate_results(&ctx).await;
+}
+
+/// The estimate is still available after the files have been merged by a compaction.
+#[tokio::test]
+async fn test_join_optimizer_after_compaction() {
+    let ctx = setup(6).await;
+    let (hubs, files) = estimate_objects(&ctx, "follows").await;
+    assert_eq!(
+        files, 3,
+        "4 files are compacted, 2 have been added since then"
+    );
+    assert!((5..=40).contains(&hubs), "{hubs} instead of 10 hubs");
+    assert_avoids_large_intermediate_results(&ctx).await;
+}
+
 /// Operations that are not in the quad tables are considered.
 #[tokio::test]
 async fn test_join_optimizer_with_pending_operations() {
-    let ctx = setup().await;
+    let ctx = setup(2).await;
     let update = "
         PREFIX : <http://ex.org/>
         DELETE WHERE { :person100 :badge ?badge } ;
         INSERT DATA { :person1 :badge :badge1 . :person2 :moderates :tag2 }";
     ctx.store.update(update).await.unwrap();
-    let (_, expected) = joined_rows(&with_optimizer(&ctx, false)).await;
-    let (_, actual) = joined_rows(&with_optimizer(&ctx, true)).await;
-    assert_eq!(expected, actual);
-    assert!(!expected.is_empty());
+    assert_avoids_large_intermediate_results(&ctx).await;
 }
