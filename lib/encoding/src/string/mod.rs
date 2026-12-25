@@ -54,6 +54,9 @@ fn parse_turtle_term_impl(s: &str, validate: bool) -> DFResult<Term> {
         let last_quote = s.rfind('"').ok_or_else(|| {
             DataFusionError::Execution(format!("Invalid literal format: {s}"))
         })?;
+        if last_quote == 0 {
+            return exec_err!("Invalid literal format: {s}");
+        }
         let value = &s[1..last_quote];
         // Basic unescaping (simplified for Turtle requirements in prompt)
         let unescaped_value = unescape_turtle(value)?;
@@ -161,6 +164,11 @@ mod tests {
         assert!(parse_turtle_term("_:not a blank node").is_err());
         assert!(parse_turtle_term("\"a\"@not a language tag").is_err());
         assert!(parse_turtle_term("\"a\"^^<not an iri>").is_err());
+    }
+
+    #[test]
+    fn parse_turtle_term_rejects_unterminated_literals() {
+        assert!(parse_turtle_term_unchecked("\"").is_err());
     }
 
     #[test]

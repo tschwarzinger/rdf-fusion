@@ -15,6 +15,7 @@ use deltalake::DeltaTable;
 use deltalake::kernel::LogDataHandler;
 use object_store::path::Path as ObjectPath;
 use object_store::{ObjectMeta, ObjectStore};
+use rdf_fusion_storage_parquet::catch_metadata_panics;
 use std::sync::Arc;
 
 /// Default Delta Lake string prefix truncation length (`delta.dataSkippingStringPrefixLength`).
@@ -303,9 +304,10 @@ async fn extract_key_range_from_parquet(
         version: None,
     };
 
-    let metadata = DFParquetMetadata::new(object_store.as_ref(), &meta)
-        .fetch_metadata()
-        .await?;
+    let metadata = catch_metadata_panics(
+        DFParquetMetadata::new(object_store.as_ref(), &meta).fetch_metadata(),
+    )
+    .await?;
 
     Ok(extract_key_range_from_parquet_metadata(
         metadata.as_ref(),

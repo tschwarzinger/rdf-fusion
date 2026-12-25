@@ -1,8 +1,9 @@
 use crate::reader::catch_decoder_panics;
 use crate::switch::{QuadTableSwitch, SwitchDecision};
-use datafusion::arrow::datatypes::SchemaRef;
+use datafusion::arrow::array::{Array, ArrayRef, AsArray};
+use datafusion::arrow::datatypes::{Int8Type, SchemaRef};
 use datafusion::common::tree_node::TreeNodeRecursion;
-use datafusion::common::{Statistics, plan_err};
+use datafusion::common::{Statistics, exec_err, plan_err};
 use datafusion::config::ConfigOptions;
 use datafusion::datasource::listing::PartitionedFile;
 use datafusion::datasource::physical_plan::parquet::{ParquetAccessPlan, RowGroupAccess};
@@ -31,9 +32,11 @@ use datafusion::physical_plan::{
     InputDistributionRequirements, PhysicalExpr, PlanProperties, SortOrderPushdownResult,
     StatisticsArgs, StatisticsContext,
 };
-use futures::TryStreamExt;
+use futures::{StreamExt, TryStreamExt};
 use rdf_fusion_common::DFResult;
 use rdf_fusion_common::config::RdfFusionSessionConfigExt;
+use rdf_fusion_encoding::TermEncoding;
+use rdf_fusion_encoding::plain_term::{PLAIN_TERM_ENCODING, PlainTermType};
 use rdf_fusion_logical::quad_pattern::QuadPattern;
 use std::any::Any;
 use std::fmt::{Debug, Formatter};
@@ -449,9 +452,7 @@ impl ExecutionPlan for ParquetQuadScanExec {
             .quad_table_switching;
         let Some(switch) = self.quad_table_switch.clone().filter(|_| switching_enabled)
         else {
-            return Ok(catch_decoder_panics(
-                self.inner.execute(partition, context)?,
-            ));
+            return Ok(validate_terms(self.inner.execute(partition, context)?));
         };
 
         // The dynamic filters are only populated once the build side of the join is complete.
@@ -476,9 +477,10 @@ impl ExecutionPlan for ParquetQuadScanExec {
             }
         })
         .try_flatten();
-        Ok(catch_decoder_panics(Box::pin(
-            RecordBatchStreamAdapter::new(self.schema(), stream),
-        )))
+        Ok(validate_terms(Box::pin(RecordBatchStreamAdapter::new(
+            self.schema(),
+            stream,
+        ))))
     }
 
     fn metrics(&self) -> Option<MetricsSet> {
@@ -758,10 +760,53 @@ fn count_metric(name: &'static str, value: usize) -> Arc<Metric> {
     ))
 }
 
+/// Returns an error if the files are corrupt, such that they cannot be decoded or contain unknown
+/// types of terms. The engine assumes that the types are valid.
+fn validate_terms(stream: SendableRecordBatchStream) -> SendableRecordBatchStream {
+    let stream = catch_decoder_panics(stream);
+    let schema = stream.schema();
+    let has_plain_terms = schema
+        .fields()
+        .iter()
+        .any(|f| f.data_type() == PLAIN_TERM_ENCODING.data_type());
+    if !has_plain_terms {
+        return stream;
+    }
+    let stream = stream.map(|batch| {
+        let batch = batch?;
+        for column in batch.columns() {
+            if column.data_type() == PLAIN_TERM_ENCODING.data_type() {
+                validate_term_types(column)?;
+            }
+        }
+        Ok(batch)
+    });
+    Box::pin(RecordBatchStreamAdapter::new(schema, stream))
+}
+
+/// Returns an error if a term in the plain term `array` has an unknown type.
+fn validate_term_types(array: &ArrayRef) -> DFResult<()> {
+    let terms = array.as_struct();
+    let types = terms.column(0).as_primitive::<Int8Type>();
+    let is_valid = types.values().iter().enumerate().all(|(i, term_type)| {
+        PlainTermType::try_from(*term_type).is_ok() || terms.is_null(i)
+    });
+    if !is_valid {
+        return exec_err!(
+            "A Parquet file contains an unknown type of term. It may be corrupt."
+        );
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use datafusion::arrow::array::{Int8Array, StructArray};
     use datafusion::parquet::arrow::arrow_reader::{RowSelection, RowSelector};
+    use rdf_fusion_common::NamedNodeRef;
+    use rdf_fusion_encoding::EncodingArray;
+    use rdf_fusion_encoding::plain_term::PlainTermArrayElementBuilder;
 
     fn make_file(
         name: &str,
@@ -936,5 +981,22 @@ mod tests {
             .downcast_ref::<FileScanConfig>()
             .unwrap();
         Some(scan_config.file_groups.clone())
+    }
+
+    #[test]
+    fn rejects_unknown_types_of_terms() {
+        let mut builder = PlainTermArrayElementBuilder::with_capacity(2);
+        builder.append_named_node(NamedNodeRef::new_unchecked("http://example.org/a"));
+        builder.append_null();
+        let array = builder.finish().into_array_ref();
+        assert!(validate_term_types(&array).is_ok());
+
+        let with_types = |types: Vec<i8>| -> ArrayRef {
+            let (fields, mut columns, nulls) = array.as_struct().clone().into_parts();
+            columns[0] = Arc::new(Int8Array::from(types));
+            Arc::new(StructArray::new(fields, columns, nulls))
+        };
+        assert!(validate_term_types(&with_types(vec![0, 17])).is_ok());
+        assert!(validate_term_types(&with_types(vec![17, 0])).is_err());
     }
 }

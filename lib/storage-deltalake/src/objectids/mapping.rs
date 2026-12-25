@@ -11,6 +11,7 @@ use datafusion::arrow::datatypes::{Field, SchemaRef};
 use datafusion::common::ScalarValue;
 use datafusion::common::config::TableParquetOptions;
 use datafusion::execution::SessionState;
+use datafusion::prelude::ParquetReadOptions;
 use datafusion::prelude::SessionContext;
 use deltalake::arrow::datatypes::Schema;
 use deltalake::kernel::Action;
@@ -33,7 +34,7 @@ use rdf_fusion_encoding::plain_term::{
     PLAIN_TERM_ENCODING, PlainTermArray, PlainTermArrayElementBuilder, PlainTermScalar,
 };
 use rdf_fusion_encoding::typed_family::{TypedFamilyArray, TypedFamilyEncodingRef};
-use rdf_fusion_storage_parquet::catch_decoder_panics;
+use rdf_fusion_storage_parquet::{catch_decoder_panics, catch_metadata_panics};
 use std::sync::Arc;
 use tokio::sync::RwLock;
 use tracing::{info, warn};
@@ -350,14 +351,14 @@ impl DeltaObjectIdDictionary {
                     tx.version
                 );
 
-                let df = session_ctx
-                    .read_parquet(
-                        file_paths,
-                        datafusion::prelude::ParquetReadOptions::default(),
-                    )
-                    .await?;
-
-                let mut stream = catch_decoder_panics(df.execute_stream().await?);
+                let stream = catch_metadata_panics(async {
+                    session_ctx
+                        .read_parquet(file_paths, ParquetReadOptions::default())
+                        .await?
+                        .execute_stream()
+                        .await
+                });
+                let mut stream = catch_decoder_panics(Box::pin(stream).await?);
                 while let Some(batch) = stream.next().await {
                     let batch = batch?;
                     txn.add_global_batch(&batch).await?;

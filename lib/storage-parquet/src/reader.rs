@@ -160,6 +160,24 @@ pub fn catch_decoder_panics(
     Box::pin(RecordBatchStreamAdapter::new(schema, stream))
 }
 
+/// Converts the panics of `future` into errors.
+///
+/// This is the counterpart of [`catch_decoder_panics`] for functions that read the metadata of
+/// Parquet files (e.g., for inferring their schema).
+pub async fn catch_metadata_panics<T>(
+    future: impl Future<Output = DFResult<T>>,
+) -> DFResult<T> {
+    AssertUnwindSafe(future)
+        .catch_unwind()
+        .await
+        .unwrap_or_else(|_| {
+            Err(DataFusionError::Execution(
+                "Reading the metadata of the Parquet files panicked. The files may be corrupt."
+                    .to_owned(),
+            ))
+        })
+}
+
 fn corrupt_file_error(object_meta: &ObjectMeta) -> DataFusionError {
     DataFusionError::Execution(format!(
         "The Parquet file '{}' is corrupt",
