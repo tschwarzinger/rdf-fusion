@@ -63,10 +63,18 @@ impl Double {
     }
 
     /// [fn:round](https://www.w3.org/TR/xpath-functions-31/#func-round)
+    ///
+    /// Returns the larger value if two integers are equally near (e.g., `-2` for `-2.5`).
     #[inline]
     #[must_use]
     pub fn round(self) -> Self {
-        self.value.round().into()
+        let rounded = self.value.round();
+        if self.value - rounded == 0.5 {
+            // Only applies to negative values, as `round` rounds away from zero.
+            (-(-rounded - 1.0)).into()
+        } else {
+            rounded.into()
+        }
     }
 
     #[inline]
@@ -279,6 +287,22 @@ impl Div for Double {
 #[allow(clippy::panic_in_result_fn)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn round_ties_towards_positive_infinity() {
+        for (value, expected) in [
+            (2.5, 3.0),
+            (2.4999, 2.0),
+            (-2.5, -2.0),
+            (-2.51, -3.0),
+            (-0.5, -0.0),
+            (-0.2, -0.0),
+            (f64::NEG_INFINITY, f64::NEG_INFINITY),
+        ] {
+            let result: f64 = Double::from(value).round().into();
+            assert_eq!(result.to_bits(), expected.to_bits(), "{value}");
+        }
+    }
 
     #[test]
     fn eq() {

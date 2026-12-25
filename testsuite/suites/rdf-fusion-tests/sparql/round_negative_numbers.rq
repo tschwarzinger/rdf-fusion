@@ -1,0 +1,2 @@
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+SELECT (ROUND(-2.5e0) AS ?double) (ROUND(xsd:float(-2.5)) AS ?float) (ROUND(-2.5) AS ?decimal) (ROUND(2.5e0) AS ?positive) {}

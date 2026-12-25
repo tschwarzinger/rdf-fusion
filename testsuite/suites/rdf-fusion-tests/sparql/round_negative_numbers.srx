@@ -1,0 +1,25 @@
+<?xml version="1.0"?>
+<sparql xmlns="http://www.w3.org/2005/sparql-results#">
+  <head>
+    <variable name="double"/>
+    <variable name="float"/>
+    <variable name="decimal"/>
+    <variable name="positive"/>
+  </head>
+  <results>
+    <result>
+      <binding name="double">
+        <literal datatype="http://www.w3.org/2001/XMLSchema#double">-2</literal>
+      </binding>
+      <binding name="float">
+        <literal datatype="http://www.w3.org/2001/XMLSchema#float">-2</literal>
+      </binding>
+      <binding name="decimal">
+        <literal datatype="http://www.w3.org/2001/XMLSchema#decimal">-2</literal>
+      </binding>
+      <binding name="positive">
+        <literal datatype="http://www.w3.org/2001/XMLSchema#double">3</literal>
+      </binding>
+    </result>
+  </results>
+</sparql>
