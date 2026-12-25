@@ -17,7 +17,9 @@ use datafusion::physical_plan::repartition::RepartitionExec;
 use datafusion::physical_plan::sorts::sort::SortExec;
 use datafusion::physical_plan::sorts::sort_preserving_merge::SortPreservingMergeExec;
 use datafusion::physical_plan::union::UnionExec;
-use datafusion::physical_plan::{ExecutionPlan, ExecutionPlanProperties};
+use datafusion::physical_plan::{
+    ExecutionPlan, ExecutionPlanProperties, replace_children_if_necessary,
+};
 use rdf_fusion_common::DFResult;
 use rdf_fusion_physical::quad_pattern::MaterializedQuadPatternExec;
 use std::sync::Arc;
@@ -120,14 +122,12 @@ fn remove_blocking_dynamic_filters(
 
     let old_children = plan.children();
     let mut children = Vec::with_capacity(old_children.len());
-    let mut has_changed = false;
     for (idx, child) in old_children.into_iter().enumerate() {
         let is_probe_side = is_partitioned_join && idx == 1;
         let new_child = remove_blocking_dynamic_filters(
             Arc::clone(child),
             is_probe_side || (may_skip_partitions && !reads_all_partitions),
         )?;
-        has_changed |= !Arc::ptr_eq(child, &new_child);
         children.push(new_child);
     }
 
@@ -135,13 +135,9 @@ fn remove_blocking_dynamic_filters(
         && plan.output_partitioning().partition_count() > 1
         && join.is_some_and(|join| {
             *join.partition_mode() == PartitionMode::CollectLeft
-                && join.dynamic_filter_expr().is_some()
+                && !join.dynamic_expressions_produced().is_empty()
         });
-    let plan = if has_changed {
-        plan.with_new_children(children)?
-    } else {
-        plan
-    };
+    let plan = replace_children_if_necessary(plan, children)?;
     match plan.downcast_ref::<HashJoinExec>() {
         Some(join) if is_blocking => Ok(Arc::new(join.builder().reset_state().build()?)),
         _ => Ok(plan),
