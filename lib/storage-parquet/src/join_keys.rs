@@ -348,7 +348,7 @@ fn in_list_conditions(expr: &Arc<dyn PhysicalExpr>) -> Vec<InListCondition> {
             .map(|(_, then)| then)
             .chain(case.else_expr())
             .filter(|branch| !is_false(branch))
-            .map(|branch| in_list_conditions(branch))
+            .map(in_list_conditions)
             .collect::<Vec<_>>();
         let Some((first, rest)) = branches.split_first() else {
             // No row matches.
