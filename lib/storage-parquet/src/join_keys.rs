@@ -314,20 +314,23 @@ fn in_list_conditions(expr: &Arc<dyn PhysicalExpr>) -> Vec<InListCondition> {
         if in_list.negated() {
             return Vec::new();
         }
-        let Some(values) = in_list
-            .list()
-            .iter()
-            .map(|value| Some(value.downcast_ref::<Literal>()?.value().clone()))
-            .collect::<Option<Vec<_>>>()
-        else {
-            return Vec::new();
-        };
-        if let Some(column) = in_list.expr().downcast_ref::<Column>() {
-            let mut values = values;
+        // DataFusion pushes the entire column of the build side, including duplicates. As there
+        // may be many of them, they are removed before copying the values.
+        let mut seen = HashSet::new();
+        let mut previous = None;
+        let mut values = Vec::new();
+        for value in in_list.list() {
+            let Some(value) = value.downcast_ref::<Literal>().map(Literal::value) else {
+                return Vec::new();
+            };
+            // Equal keys are often next to each other. Comparing them is cheaper than hashing.
             // A null value never matches.
-            values.retain(|value| !value.is_null());
-            // DataFusion pushes the entire column of the build side, including duplicates.
-            dedup_preserve_order(&mut values);
+            if previous != Some(value) && !value.is_null() && seen.insert(value) {
+                values.push(value.clone());
+            }
+            previous = Some(value);
+        }
+        if let Some(column) = in_list.expr().downcast_ref::<Column>() {
             return vec![InListCondition {
                 column: column.name().to_owned(),
                 values,
