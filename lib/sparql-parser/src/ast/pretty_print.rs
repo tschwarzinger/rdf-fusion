@@ -601,7 +601,7 @@ impl SparqlPrettyPrintable for Expression<'_> {
             }
             Expression::UnaryPlus(e) => render_sign(f, "+", e),
             Expression::UnaryMinus(e) => render_sign(f, "-", e),
-            Expression::Not(e) => write!(f, "!{}", pretty_printable(&e)),
+            Expression::Not(e) => render_sign(f, "!", e),
             Expression::Aggregate(a) => a.pretty_print(f),
             Expression::Iri(i) => i.pretty_print(f),
             Expression::Literal(l) => l.pretty_print(f),
@@ -667,15 +667,17 @@ fn render_sign(
     sign: &str,
     operand: &Spanned<Expression<'_>>,
 ) -> fmt::Result {
-    let is_unsigned_number = match &operand.value {
+    let requires_parentheses = match &operand.value {
+        // The operand of a unary operator is a `PrimaryExpression`.
+        Expression::Not(_) | Expression::UnaryPlus(_) | Expression::UnaryMinus(_) => true,
         Expression::Literal(
             Literal::Integer(_, lexeme)
             | Literal::Decimal(_, lexeme)
             | Literal::Double(_, lexeme),
-        ) => !lexeme.starts_with(['+', '-']),
+        ) => sign != "!" && !lexeme.starts_with(['+', '-']),
         _ => false,
     };
-    if is_unsigned_number {
+    if requires_parentheses {
         write!(f, "{sign}({})", pretty_printable(operand))
     } else {
         write!(f, "{sign}{}", pretty_printable(operand))
@@ -1264,6 +1266,14 @@ mod tests {
             let query = format!("ASK WHERE {{ ?s {path} ?o }}");
             assert_query_is_printed_as(&query, &query);
         }
+    }
+
+    #[test]
+    fn nested_unary_operators_have_parentheses() {
+        assert_query_is_printed_as(
+            "ASK { FILTER (!(!?x)) FILTER (-(-?x) = 1) FILTER (!true) }",
+            "ASK WHERE { FILTER (!(!?x)) FILTER (-(-?x) = 1) FILTER (!true) }",
+        );
     }
 
     #[test]
