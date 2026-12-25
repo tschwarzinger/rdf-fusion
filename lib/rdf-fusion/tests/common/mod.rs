@@ -28,6 +28,11 @@ pub struct StoreTestContext {
 impl StoreTestContext {
     /// Bootstraps a fresh, empty Delta Lake `ObjectId` store backed by an in-memory object store.
     pub async fn new() -> Self {
+        Self::new_with_encoding(QuadStorageEncodingName::ObjectId).await
+    }
+
+    /// Bootstraps a fresh, empty Delta Lake store backed by an in-memory object store.
+    pub async fn new_with_encoding(encoding: QuadStorageEncodingName) -> Self {
         // The storage and the query engine must share the object store, as planning reads the
         // Parquet metadata of the storage's files.
         let memory_store = Arc::new(InMemory::new()) as Arc<dyn ObjectStore>;
@@ -45,7 +50,7 @@ impl StoreTestContext {
 
         let storage = DeltaQuadsStorageBuilder::new()
             .with_log_store(log_store)
-            .with_encoding(QuadStorageEncodingName::ObjectId)
+            .with_encoding(encoding)
             .with_quad_tables(vec![QuadTableName::GPOS])
             .build()
             .await

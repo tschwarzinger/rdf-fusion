@@ -1,4 +1,5 @@
 mod snapshot;
+mod statistics;
 mod update;
 mod validation;
 
@@ -8,6 +9,7 @@ use crate::compaction::{
 };
 use crate::error::DeltaQuadsStorageError;
 use crate::log::DeltaQuadsStorageLogChangesetRef;
+use crate::quad_table::statistics::QuadTableStatistics;
 use crate::quad_table::update::DeltaStorageQuadTableUpdater;
 use crate::quad_table::validation::validate_quad_table;
 use chrono::DateTime;
@@ -67,6 +69,8 @@ pub struct DeltaQuadsQuadTable {
     table: Arc<RwLock<QuadTableState>>,
     /// The components of the quad_table.
     components: QuadTableName,
+    /// The statistics about the quads, shared with the snapshots.
+    statistics: Arc<QuadTableStatistics>,
 }
 
 impl DeltaQuadsQuadTable {
@@ -113,6 +117,7 @@ impl DeltaQuadsQuadTable {
             storage_encoding,
             table: Arc::new(RwLock::new(QuadTableState::new(table, Arc::new(vec![]), 0))),
             components,
+            statistics: Arc::default(),
         };
 
         Ok(quad_table)
@@ -164,6 +169,7 @@ impl DeltaQuadsQuadTable {
                 log_transaction_version,
             ))),
             components,
+            statistics: Arc::default(),
         })
     }
 
@@ -188,6 +194,7 @@ impl DeltaQuadsQuadTable {
             Arc::clone(&guard.active_files),
             self.components,
             guard.log_transaction_version,
+            Arc::clone(&self.statistics),
         ))
     }
 

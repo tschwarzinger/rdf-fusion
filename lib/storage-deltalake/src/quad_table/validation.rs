@@ -147,6 +147,7 @@ mod tests {
             Arc::new(vec![]),
             components,
             0,
+            Arc::default(),
         )
     }
 

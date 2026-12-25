@@ -7,7 +7,7 @@ use crate::quad_table::{
     DeltaQuadsQuadTable, DeltaQuadsQuadTableSnapshot, add_to_object_meta,
 };
 use crate::scan_plan_builder::DeltaQuadsStorageScanPlanBuilder;
-use crate::writer::create_delta_writer;
+use crate::writer::QuadTableWriter;
 use datafusion::arrow::compute::SortOptions;
 use datafusion::arrow::datatypes::SchemaRef;
 use datafusion::arrow::record_batch::RecordBatch;
@@ -34,7 +34,6 @@ use deltalake::DeltaTable;
 use deltalake::delta_datafusion::engine::AsObjectStoreUrl;
 use deltalake::kernel::transaction::CommitBuilder;
 use deltalake::kernel::{Action, Add, Remove, Transaction};
-use deltalake::operations::write::writer::DeltaWriter;
 use deltalake::protocol::{DeltaOperation, SaveMode};
 use futures::StreamExt;
 use rdf_fusion_logical::quad_pattern::QuadPattern;
@@ -159,10 +158,10 @@ impl DeltaStorageQuadTableUpdater {
             .iter()
             .map(|c| c.column_name())
             .collect::<Vec<_>>();
-        let mut writer = create_delta_writer(
+        let mut writer = QuadTableWriter::try_new(
             &self.quad_delta_table,
             Arc::clone(&schema),
-            &self.state.default_table_options().parquet,
+            &self.state,
             &sort_columns,
         )?;
 
@@ -218,7 +217,7 @@ impl DeltaStorageQuadTableUpdater {
         active_compaction_files: &[CompactionFile],
         active_adds_by_path: &HashMap<&str, &Add>,
         schema: &SchemaRef,
-        writer: &mut DeltaWriter,
+        writer: &mut QuadTableWriter,
     ) -> Result<(), DeltaQuadsStorageError> {
         let chunk_range = self.compute_sorted_batches_key_range(&chunk_batches)?;
         let overlapping_paths: HashSet<&str> = active_compaction_files
@@ -571,10 +570,10 @@ impl DeltaStorageQuadTableUpdater {
             .iter()
             .map(|c| c.column_name())
             .collect::<Vec<_>>();
-        let mut writer = create_delta_writer(
+        let mut writer = QuadTableWriter::try_new(
             &self.quad_delta_table,
             Arc::clone(&schema),
-            &self.state.default_table_options().parquet,
+            &self.state,
             &sort_columns,
         )?;
 

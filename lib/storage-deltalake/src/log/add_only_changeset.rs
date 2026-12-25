@@ -263,6 +263,10 @@ impl DeltaQuadsStorageLogChangeset for LazyInsertionOnlyChangeset {
         EagerChangeset::partition_operations(state, self.version_range, stream).await
     }
 
+    fn is_in_memory(&self) -> bool {
+        false
+    }
+
     fn size(&self) -> usize {
         size_of::<Self>() + self.files.len() * size_of::<OperationLogFile>()
     }

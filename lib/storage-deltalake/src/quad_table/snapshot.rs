@@ -1,7 +1,12 @@
+use crate::error::DeltaQuadsStorageError;
+use crate::log::DeltaQuadsStorageLogChangesetRef;
+use crate::quad_table::statistics::QuadTableStatistics;
+use datafusion::execution::SessionState;
 use deltalake::kernel::{Add, EagerSnapshot};
 use deltalake::logstore::LogStoreRef;
 use rdf_fusion_common::{BlankNodeMatchingMode, TriplePattern};
 use rdf_fusion_encoding::QuadStorageEncoding;
+use rdf_fusion_extensions::storage::statistics::QuadStatistics;
 use rdf_fusion_logical::ActiveGraph;
 use rdf_fusion_storage::quad_tables::{QuadTableName, compute_scan_score};
 use std::sync::Arc;
@@ -25,6 +30,8 @@ pub struct DeltaQuadsQuadTableSnapshot {
     components: QuadTableName,
     /// The log version that this snapshot represents.
     log_version: u64,
+    /// The cached statistics of the quad table.
+    statistics: Arc<QuadTableStatistics>,
 }
 
 impl DeltaQuadsQuadTableSnapshot {
@@ -38,6 +45,7 @@ impl DeltaQuadsQuadTableSnapshot {
         active_files: Arc<Vec<Add>>,
         components: QuadTableName,
         log_version: u64,
+        statistics: Arc<QuadTableStatistics>,
     ) -> Self {
         Self {
             storage_encoding,
@@ -46,7 +54,20 @@ impl DeltaQuadsQuadTableSnapshot {
             log_store,
             components,
             log_version,
+            statistics,
         }
+    }
+
+    /// Returns the statistics about the quads in this quad table after applying the
+    /// `changeset`.
+    ///
+    /// Returns [`None`] if a file has no statistics, or if the changeset is too large.
+    pub(crate) async fn quad_statistics(
+        &self,
+        state: &SessionState,
+        changeset: Option<&DeltaQuadsStorageLogChangesetRef>,
+    ) -> Result<Option<Arc<QuadStatistics>>, DeltaQuadsStorageError> {
+        self.statistics.get(self, state, changeset).await
     }
 
     /// Returns the encoding used for storing quads.

@@ -460,6 +460,10 @@ impl DeltaQuadsStorageLogChangeset for EagerChangeset {
         Ok(self.clone())
     }
 
+    fn is_in_memory(&self) -> bool {
+        true
+    }
+
     fn size(&self) -> usize {
         self.cleared_graphs
             .iter()
