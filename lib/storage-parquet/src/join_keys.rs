@@ -85,25 +85,25 @@ impl Display for KeyedScan {
     }
 }
 
-impl KeyedScan {
-    /// Creates the scan for the current dynamic filters of `scan`. Returns [`None`] if there is no
-    /// dynamic filter with a list of keys.
+/// The join keys in the dynamic filters of a scan.
+#[derive(Debug)]
+pub(crate) struct JoinKeys {
+    /// The necessary conditions of the dynamic filters with a list of keys.
+    conditions: Vec<InListCondition>,
+    /// The conjuncts of the predicate that are not covered by the `conditions`.
+    other_conjuncts: Vec<Arc<dyn PhysicalExpr>>,
+}
+
+impl JoinKeys {
+    /// Returns the join keys in the current dynamic filters of `scan`. Returns [`None`] if there is
+    /// no dynamic filter with a list of keys.
     ///
     /// This must be called after the join has completed its filter, i.e., on the first poll of the
     /// probe side. Incomplete dynamic filters (e.g., from a TopK) are left unchanged.
-    pub(crate) async fn try_new(
-        scan: &DataSourceExec,
-        context: &TaskContext,
-    ) -> DFResult<Option<Self>> {
-        let Some(config) = scan.data_source().downcast_ref::<FileScanConfig>() else {
-            return Ok(None);
-        };
-        let Some(source) = config.file_source().downcast_ref::<ParquetSource>() else {
-            return Ok(None);
-        };
-        let Some(predicate) = config.file_source().filter() else {
-            return Ok(None);
-        };
+    pub(crate) fn find(scan: &DataSourceExec) -> Option<Self> {
+        let config = scan.data_source().downcast_ref::<FileScanConfig>()?;
+        config.file_source().downcast_ref::<ParquetSource>()?;
+        let predicate = config.file_source().filter()?;
 
         let mut conditions: Vec<InListCondition> = Vec::new();
         let mut other_conjuncts = Vec::new();
@@ -116,11 +116,33 @@ impl KeyedScan {
             }
             conditions.extend(from_conjunct);
         }
-        if conditions.is_empty() {
-            return Ok(None);
-        }
+        (!conditions.is_empty()).then_some(Self {
+            conditions,
+            other_conjuncts,
+        })
+    }
+}
 
-        let (file_groups, selected) = prune_files(config, &conditions, context).await?;
+impl KeyedScan {
+    /// Creates the scan that uses the join `keys` of `scan`. Returns [`None`] if `scan` does not
+    /// read Parquet files.
+    pub(crate) async fn try_new(
+        scan: &DataSourceExec,
+        keys: &JoinKeys,
+        context: &TaskContext,
+    ) -> DFResult<Option<Self>> {
+        let Some(config) = scan.data_source().downcast_ref::<FileScanConfig>() else {
+            return Ok(None);
+        };
+        let Some(source) = config.file_source().downcast_ref::<ParquetSource>() else {
+            return Ok(None);
+        };
+        let JoinKeys {
+            conditions,
+            other_conjuncts,
+        } = keys;
+
+        let (file_groups, selected) = prune_files(config, conditions, context).await?;
         let bloom_filters_enabled =
             source.table_parquet_options().global.bloom_filter_on_read;
         let schema = config.file_schema();
@@ -137,14 +159,14 @@ impl KeyedScan {
                 })
             })
             .collect::<DFResult<Vec<_>>>()?;
-        let predicate = conjunction(other_conjuncts.into_iter().chain(filters));
+        let predicate = conjunction(other_conjuncts.iter().cloned().chain(filters));
 
         let config = FileScanConfigBuilder::from(config.clone())
             .with_source(Arc::new(source.with_predicate(predicate)))
             .with_file_groups(file_groups)
             .build();
         Ok(Some(Self {
-            conditions,
+            conditions: conditions.clone(),
             scan: DataSourceExec::from_data_source(config),
             selected,
         }))

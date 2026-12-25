@@ -172,6 +172,16 @@ impl QuadTableSwitch {
         Arc::clone(decision)
     }
 
+    /// Decides to keep the planned scan, as its dynamic filters contain no join keys.
+    ///
+    /// In contrast to [`Self::decision`], this never waits for another partition.
+    pub(crate) fn keep_without_join_keys(&self) {
+        // This fails if another partition has already made the same decision.
+        let _ = self.decision.set(Arc::new(SwitchDecision::kept(
+            "the dynamic filter has no IN list",
+        )));
+    }
+
     async fn decide(
         &self,
         planned: &ParquetQuadScanExec,

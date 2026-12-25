@@ -1,4 +1,4 @@
-use crate::join_keys::{KeyedScan, has_dynamic_filter};
+use crate::join_keys::{JoinKeys, KeyedScan, has_dynamic_filter};
 use crate::switch::{QuadTableSwitch, SwitchDecision};
 use datafusion::arrow::datatypes::SchemaRef;
 use datafusion::common::tree_node::TreeNodeRecursion;
@@ -37,7 +37,7 @@ use rdf_fusion_common::config::RdfFusionSessionConfigExt;
 use rdf_fusion_logical::quad_pattern::QuadPattern;
 use std::any::Any;
 use std::fmt::{Debug, Formatter};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use tokio::sync::OnceCell;
 use tracing::debug;
 
@@ -102,6 +102,11 @@ pub struct ParquetQuadScanExec {
     planning_metrics: ExecutionPlanMetricsSet,
     quad_table_switch: Option<QuadTableSwitch>,
     pushdowns: Vec<Pushdown>,
+    /// The join keys in the dynamic filters. They are searched on the first poll of any partition.
+    ///
+    /// This does not use an async cell, such that the partitions of a scan without join keys start
+    /// independently of each other (see [`yield_to_siblings`]).
+    join_keys: Arc<OnceLock<Option<JoinKeys>>>,
     /// The scan that is executed instead of `inner` if a dynamic filter contains join keys. It is
     /// created on the first poll of any partition and shared by all partitions.
     keyed_scan: Arc<OnceCell<Option<KeyedScan>>>,
@@ -120,6 +125,7 @@ impl ParquetQuadScanExec {
             planning_metrics,
             quad_table_switch,
             pushdowns: Vec::new(),
+            join_keys: Arc::new(OnceLock::new()),
             keyed_scan: Arc::new(OnceCell::new()),
         })
     }
@@ -196,12 +202,16 @@ impl ParquetQuadScanExec {
         self.quad_table_switch.as_ref()?.current_decision()
     }
 
-    /// Returns the scan that uses the join keys of the dynamic filters, if there are any.
-    async fn keyed_scan(&self, context: &TaskContext) -> Option<&KeyedScan> {
+    /// Returns the scan that uses the join `keys` of the dynamic filters.
+    async fn keyed_scan(
+        &self,
+        keys: &JoinKeys,
+        context: &TaskContext,
+    ) -> Option<&KeyedScan> {
         self.keyed_scan
             .get_or_init(|| {
                 Box::pin(async {
-                    KeyedScan::try_new(&self.inner, context)
+                    KeyedScan::try_new(&self.inner, keys, context)
                         .await
                         .unwrap_or_else(|error| {
                             // The inner scan is still correct.
@@ -281,6 +291,7 @@ impl ParquetQuadScanExec {
                 .as_ref()
                 .map(QuadTableSwitch::reset),
             pushdowns: self.pushdowns.clone(),
+            join_keys: Arc::new(OnceLock::new()),
             keyed_scan: Arc::new(OnceCell::new()),
         }))
     }
@@ -489,13 +500,25 @@ impl ExecutionPlan for ParquetQuadScanExec {
 
         let planned = self.clone();
         let stream = futures::stream::once(async move {
-            let keyed = planned.keyed_scan(&context).await;
-            let switching_enabled = context
-                .session_config()
-                .rdf_fusion_options_or_default()
-                .execution
-                .quad_table_switching;
-            if switching_enabled && let Some(switch) = &planned.quad_table_switch {
+            let switch = planned.quad_table_switch.as_ref().filter(|_| {
+                context
+                    .session_config()
+                    .rdf_fusion_options_or_default()
+                    .execution
+                    .quad_table_switching
+            });
+            let Some(keys) = planned
+                .join_keys
+                .get_or_init(|| JoinKeys::find(&planned.inner))
+            else {
+                if let Some(switch) = switch {
+                    switch.keep_without_join_keys();
+                }
+                return planned.inner.execute(partition, context);
+            };
+
+            let keyed = planned.keyed_scan(keys, &context).await;
+            if let Some(switch) = switch {
                 let decision = switch.decision(&planned, keyed, &context).await;
                 if let SwitchDecision::Switched(switched) = decision.as_ref() {
                     yield_to_siblings().await;
