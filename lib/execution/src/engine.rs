@@ -53,7 +53,7 @@ pub struct RdfFusionContext {
 impl RdfFusionContext {
     /// Creates a new [RdfFusionContext] with the default configuration and the given `storage`.
     pub fn new(
-        config: SessionConfig,
+        mut config: SessionConfig,
         runtime_env: Arc<RuntimeEnv>,
         storage: Arc<dyn QuadStorage>,
         typed_family_encoding: TypedFamilyEncodingRef,
@@ -83,6 +83,14 @@ impl RdfFusionContext {
             create_optimizer_rules(context_view.clone(), optimization_level);
         let physical_optimizer_rules =
             create_pyhsical_optimizer_rules(optimization_level);
+
+        // DataFusion identifies `MIN` and `MAX` by their names. Hence, it would also derive dynamic
+        // filters from the SPARQL aggregates. This is not supported, as it compares the terms without
+        // the semantics of SPARQL and reads the result of an accumulator before the end of the input.
+        config
+            .options_mut()
+            .optimizer
+            .enable_aggregate_dynamic_filter_pushdown = false;
 
         let state = SessionStateBuilder::new()
             .with_query_planner(Arc::new(RdfFusionPlanner::new(

@@ -4,6 +4,7 @@ use datafusion::physical_plan::ExecutionPlan;
 use datafusion::prelude::SessionConfig;
 use futures::TryStreamExt;
 use rdf_fusion::common::Term;
+use rdf_fusion::common::config::{OptimizationLevel, RdfFusionOptions};
 use rdf_fusion::execution::results::QueryResults;
 use rdf_fusion::execution::sparql::QueryOptions;
 use std::collections::BTreeSet;
@@ -243,4 +244,38 @@ fn assert_partial_aggregation_was_skipped(plan: &Arc<dyn ExecutionPlan>) {
     })
     .unwrap();
     assert!(skipped_rows > 0, "The partial aggregation was not skipped");
+}
+
+/// DataFusion must not derive dynamic filters from the SPARQL aggregates, as this reads the result
+/// of the aggregates before the end of the input.
+#[tokio::test]
+async fn min_and_max_without_dynamic_filters() {
+    for level in [
+        OptimizationLevel::None,
+        OptimizationLevel::Default,
+        OptimizationLevel::Full,
+    ] {
+        let mut options = RdfFusionOptions::default();
+        options.execution.optimization_level = level;
+        let config = SessionConfig::new()
+            .with_target_partitions(2)
+            .with_batch_size(1)
+            .with_option_extension(options);
+        let ctx = StoreTestContext::new_in_memory_with_config(config);
+
+        assert_eq!(
+            query(
+                &ctx,
+                "SELECT (MIN(?y) AS ?min) (MAX(?y) AS ?max) {
+                    VALUES ?x { 2 1 5 3 } BIND(?x + 1 AS ?y)
+                }"
+            )
+            .await,
+            ["min=2 max=6"]
+        );
+        assert_eq!(
+            query(&ctx, "SELECT (MIN(?y) AS ?min) { BIND(LCASE(?x) AS ?y) }").await,
+            [""]
+        );
+    }
 }
