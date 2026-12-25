@@ -41,6 +41,7 @@
         :same_term_error
         :bgp_projection_of_projection
         :exists_disjoint_aggregate
+        :exists_in_leading_optional
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -266,3 +267,10 @@
          [ qt:query  <exists_disjoint_aggregate.rq> ;
            qt:data   <exists_disjoint_aggregate.ttl> ] ;
     mf:result  <exists_disjoint_aggregate.srx> .
+
+:exists_in_leading_optional rdf:type mf:QueryEvaluationTest ;
+    mf:name "EXISTS in an OPTIONAL without a left side" ;
+    mf:action
+         [ qt:query  <exists_in_leading_optional.rq> ;
+           qt:data   <exists_in_leading_optional.ttl> ] ;
+    mf:result  <exists_in_leading_optional.srx> .

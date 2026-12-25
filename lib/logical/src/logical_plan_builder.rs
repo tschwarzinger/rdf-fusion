@@ -272,6 +272,17 @@ impl RdfFusionLogicalPlanBuilder {
             .iter()
             .map(|c| col(c.clone()).alias(format!("{COPY_PREFIX}{}", c.name())));
         let lhs_with_copies = LogicalPlanBuilder::new(lhs.clone())
+        if lhs_columns.is_empty() {
+            // The anti join requires at least one column.
+            const PLACEHOLDER: &str = "__placeholder__";
+            let null = ScalarValue::try_from(PLAIN_TERM_ENCODING.data_type())?;
+            let lhs = self.plan_builder.project([lit(null).alias(PLACEHOLDER)])?;
+            let rhs_columns = rhs.schema().columns();
+            return Self::new_with_builder(context, lhs)
+                .left_join_with_exists(rhs, filter)?
+                .select_columns(rhs_columns);
+        }
+
             .project(lhs_columns.iter().cloned().map(col).chain(copies))?
             .build()?;
         let matched = context
