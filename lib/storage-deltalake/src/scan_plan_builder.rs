@@ -436,8 +436,7 @@ impl DeltaQuadsStorageScanPlanBuilder {
 
             current_plan = Arc::new(SortExec::new(ordering.clone(), current_plan));
             let adds_plan = Arc::new(SortExec::new(ordering.clone(), adds_plan));
-            let adds_and_quad_table = UnionExec::try_new(vec![current_plan, adds_plan])
-                .expect("Input not empty");
+            let adds_and_quad_table = UnionExec::try_new(vec![current_plan, adds_plan])?;
 
             let adds_and_quad_table_single_partition = Arc::new(
                 SortPreservingMergeExec::new(ordering.clone(), adds_and_quad_table),
