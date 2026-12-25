@@ -1,5 +1,6 @@
 use crate::log::{
-    DeltaQuadsStorageLog, DeltaQuadsStorageLogChangesetRef, DeltaStorageLogVersionRange,
+    ChangesetContext, DeltaQuadsStorageLog, DeltaQuadsStorageLogChangesetRef,
+    DeltaStorageLogVersionRange,
 };
 use crate::objectids::DeltaObjectIdDictionary;
 use crate::planner::DeltaQuadsStoragePlanner;
@@ -10,8 +11,11 @@ use datafusion::common::Result as DFResult;
 use datafusion::common::stats::Precision;
 use datafusion::execution::{SessionState, TaskContext};
 use datafusion::physical_plan::empty::EmptyExec;
-use datafusion::physical_plan::{ExecutionPlan, StatisticsArgs, StatisticsContext};
+use datafusion::physical_plan::{
+    ExecutionPlan, StatisticsArgs, StatisticsContext, collect,
+};
 use datafusion::physical_planner::ExtensionPlanner;
+use datafusion::prelude::SessionContext;
 use deltalake::arrow::datatypes::{Field, Schema};
 use futures::StreamExt;
 use rdf_fusion_common::StorageError;
@@ -169,19 +173,24 @@ impl QuadStorageSnapshot for DeltaQuadsStorageSnapshot {
             .await
             .map_err(|e| StorageError::Other(Box::new(e)))?;
 
-        let Some(named_graphs) = changeset
-            .added_named_graphs(&crate::log::ChangesetContext::default(), state)
-            .await?
-        else {
+        let context = ChangesetContext::default();
+        let mut named_graphs = changeset.added_named_graphs(&context, state).await?;
+        if let Some(transactional) = &self.transactional_changeset {
+            let dropped = transactional.dropped_named_graphs(&context, state).await?;
+            let added = transactional.added_named_graphs(&context, state).await?;
+            named_graphs = apply_graph_changes(state, named_graphs, dropped, added)
+                .await
+                .map_err(|e| StorageError::Other(Box::new(e)))?;
+        }
+
+        Ok(named_graphs.unwrap_or_else(|| {
             let fields = vec![Field::new(
                 COL_GRAPH,
                 self.encoding.term_type().clone(),
                 true,
             )];
-            return Ok(Arc::new(EmptyExec::new(Arc::new(Schema::new(fields)))));
-        };
-
-        Ok(named_graphs)
+            Arc::new(EmptyExec::new(Arc::new(Schema::new(fields))))
+        }))
     }
 
     async fn len(&self, state: &SessionState) -> Result<usize, StorageError> {
@@ -240,5 +249,38 @@ impl QuadStorageSnapshot for DeltaQuadsStorageSnapshot {
 
             Ok(total_count)
         }
+    }
+}
+
+/// Applies the changes of a transaction to the names of the graphs in `base`.
+async fn apply_graph_changes(
+    state: &SessionState,
+    base: Option<Arc<dyn ExecutionPlan>>,
+    dropped: Option<Arc<dyn ExecutionPlan>>,
+    added: Option<Arc<dyn ExecutionPlan>>,
+) -> DFResult<Option<Arc<dyn ExecutionPlan>>> {
+    let context = SessionContext::new_with_state(state.clone());
+    let read = async |plan: Option<Arc<dyn ExecutionPlan>>| -> DFResult<_> {
+        let Some(plan) = plan else {
+            return Ok(None);
+        };
+        let batches = collect(plan, state.task_ctx()).await?;
+        if batches.is_empty() {
+            return Ok(None);
+        }
+        context.read_batches(batches).map(Some)
+    };
+
+    let graphs = match (read(base).await?, read(dropped).await?) {
+        (Some(base), Some(dropped)) => Some(base.except_distinct(dropped)?),
+        (base, _) => base,
+    };
+    let graphs = match (graphs, read(added).await?) {
+        (Some(graphs), Some(added)) => Some(graphs.union_distinct(added)?),
+        (graphs, added) => graphs.or(added),
+    };
+    match graphs {
+        Some(graphs) => graphs.create_physical_plan().await.map(Some),
+        None => Ok(None),
     }
 }
