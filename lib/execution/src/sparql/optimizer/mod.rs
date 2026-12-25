@@ -147,7 +147,7 @@ fn create_default_datafusion_optimizers() -> Vec<OptimizerRuleRef> {
 /// - [`OptimizationLevel::Default`] runs the subset of DataFusion's rules that can apply to the
 ///   plans created for SPARQL queries.
 /// - [`OptimizationLevel::Full`] runs all of DataFusion's rules ([`PhysicalOptimizer::new`]), except
-///   for three rules that are replaced to avoid bugs.
+///   for four rules that are replaced to avoid bugs.
 pub fn create_pyhsical_optimizer_rules(
     optimization_level: OptimizationLevel,
 ) -> Vec<PhysicalOptimizerRuleRef> {
@@ -157,7 +157,8 @@ pub fn create_pyhsical_optimizer_rules(
         OptimizationLevel::Full => {
             let mut rules = PhysicalOptimizer::new().rules;
             // These replacements avoid bugs of DataFusion's rules.
-            let replacements: [PhysicalOptimizerRuleRef; 2] = [
+            let replacements: [PhysicalOptimizerRuleRef; 3] = [
+                Arc::new(SkippableFilterPushdown::new_post_optimization()),
                 Arc::new(SkippableAggregateStatistics::new()),
                 Arc::new(SkippableEnsureRequirements::new()),
             ];

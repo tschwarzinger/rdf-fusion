@@ -3,18 +3,21 @@ use datafusion::common::tree_node::{TreeNode, TreeNodeRecursion};
 use datafusion::physical_optimizer::filter_pushdown::FilterPushdown;
 use datafusion::physical_optimizer::optimizer::ConfigOnlyContext;
 use datafusion::physical_optimizer::{PhysicalOptimizerContext, PhysicalOptimizerRule};
-use datafusion::physical_plan::ExecutionPlan;
 use datafusion::physical_plan::aggregates::AggregateExec;
 use datafusion::physical_plan::coalesce_partitions::CoalescePartitionsExec;
 use datafusion::physical_plan::empty::EmptyExec;
 use datafusion::physical_plan::filter::FilterExec;
-use datafusion::physical_plan::joins::{CrossJoinExec, HashJoinExec, NestedLoopJoinExec};
+use datafusion::physical_plan::joins::{
+    CrossJoinExec, HashJoinExec, NestedLoopJoinExec, PartitionMode,
+};
 use datafusion::physical_plan::limit::{GlobalLimitExec, LocalLimitExec};
 use datafusion::physical_plan::placeholder_row::PlaceholderRowExec;
 use datafusion::physical_plan::projection::ProjectionExec;
 use datafusion::physical_plan::repartition::RepartitionExec;
 use datafusion::physical_plan::sorts::sort::SortExec;
+use datafusion::physical_plan::sorts::sort_preserving_merge::SortPreservingMergeExec;
 use datafusion::physical_plan::union::UnionExec;
+use datafusion::physical_plan::{ExecutionPlan, ExecutionPlanProperties};
 use rdf_fusion_common::DFResult;
 use rdf_fusion_physical::quad_pattern::MaterializedQuadPatternExec;
 use std::sync::Arc;
@@ -28,6 +31,9 @@ use std::sync::Arc;
 /// - In the post-optimization phase, only dynamic-filter producers ([`HashJoinExec`], top-k
 ///   [`SortExec`], and [`AggregateExec`]) introduce self-filters. If none are present (or enabled
 ///   in `config`), the pass is a no-op.
+///
+/// In addition, the post-optimization phase removes dynamic filters that can block the query (see
+/// [`remove_blocking_dynamic_filters`]).
 #[derive(Debug)]
 pub struct SkippableFilterPushdown {
     inner: FilterPushdown,
@@ -89,6 +95,56 @@ impl SkippableFilterPushdown {
 impl Default for SkippableFilterPushdown {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Removes the dynamic filters of joins that may wait forever.
+///
+/// Before reading its probe side, a [`HashJoinExec`] with [`PartitionMode::CollectLeft`] waits until
+/// all output partitions have reported their build side. This does not consider partitions that are
+/// never polled. A [`HashJoinExec`] with [`PartitionMode::Partitioned`] does not poll its probe side
+/// for partitions with an empty build side, while the other partitions wait.
+///
+/// `may_skip_partitions` is true if an ancestor may only read some partitions of `plan`.
+fn remove_blocking_dynamic_filters(
+    plan: Arc<dyn ExecutionPlan>,
+    may_skip_partitions: bool,
+) -> DFResult<Arc<dyn ExecutionPlan>> {
+    let join = plan.downcast_ref::<HashJoinExec>();
+    let is_partitioned_join =
+        join.is_some_and(|join| *join.partition_mode() == PartitionMode::Partitioned);
+    // These operators read all partitions of their input.
+    let reads_all_partitions = plan.is::<RepartitionExec>()
+        || plan.is::<CoalescePartitionsExec>()
+        || plan.is::<SortPreservingMergeExec>();
+
+    let old_children = plan.children();
+    let mut children = Vec::with_capacity(old_children.len());
+    let mut has_changed = false;
+    for (idx, child) in old_children.into_iter().enumerate() {
+        let is_probe_side = is_partitioned_join && idx == 1;
+        let new_child = remove_blocking_dynamic_filters(
+            Arc::clone(child),
+            is_probe_side || (may_skip_partitions && !reads_all_partitions),
+        )?;
+        has_changed |= !Arc::ptr_eq(child, &new_child);
+        children.push(new_child);
+    }
+
+    let is_blocking = may_skip_partitions
+        && plan.output_partitioning().partition_count() > 1
+        && join.is_some_and(|join| {
+            *join.partition_mode() == PartitionMode::CollectLeft
+                && join.dynamic_filter_expr().is_some()
+        });
+    let plan = if has_changed {
+        plan.with_new_children(children)?
+    } else {
+        plan
+    };
+    match plan.downcast_ref::<HashJoinExec>() {
+        Some(join) if is_blocking => Ok(Arc::new(join.builder().reset_state().build()?)),
+        _ => Ok(plan),
     }
 }
 
@@ -159,7 +215,12 @@ impl PhysicalOptimizerRule for SkippableFilterPushdown {
         if self.can_skip(&plan, context.config_options())? {
             return Ok(plan);
         }
-        self.inner.optimize_with_context(plan, context)
+        let plan = self.inner.optimize_with_context(plan, context)?;
+        if self.is_post {
+            remove_blocking_dynamic_filters(plan, false)
+        } else {
+            Ok(plan)
+        }
     }
 
     fn name(&self) -> &str {
