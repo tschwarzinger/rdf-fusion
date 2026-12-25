@@ -64,8 +64,9 @@ impl ScalarUDFImpl for WithTypedFamilyEncoding {
     }
 
     fn invoke_with_args(&self, args: ScalarFunctionArgs) -> DFResult<ColumnarValue> {
-        let was_scalar =
-            !args.args.is_empty() && matches!(args.args[0], ColumnarValue::Scalar(_));
+        // The arrays are empty if the batch does not contain any rows.
+        let was_scalar = args.number_rows > 0
+            && matches!(args.args.first(), Some(ColumnarValue::Scalar(_)));
         let sparql_args =
             ScalarSparqlFunctionArgs::try_from_args(&args, &self.encodings)?;
 
