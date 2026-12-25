@@ -58,6 +58,14 @@ impl InfixOp {
         }
     }
 
+    /// Returns `true` if this is an arithmetic operator.
+    fn is_arithmetic(self) -> bool {
+        matches!(
+            self,
+            Self::Add | Self::Subtract | Self::Multiply | Self::Divide
+        )
+    }
+
     /// Returns `true` if this is a relational (non-associative) operator.
     fn is_relational(self) -> bool {
         matches!(
@@ -103,6 +111,7 @@ impl<'a> SparqlParser<'a> {
     pub fn parse_expr(&mut self) -> Result<Spanned<Expression<'a>>, SparqlSyntaxError> {
         if self.open_expressions == 0 {
             self.expression_operators = 0;
+            self.arithmetic_operators = 0;
         }
         self.open_expressions += 1;
         let result = self.parse_bp(0);
@@ -139,6 +148,9 @@ impl<'a> SparqlParser<'a> {
                 }
                 lhs_is_relational = op.is_relational();
                 self.count_expression_operator()?;
+                if op.is_arithmetic() {
+                    self.count_arithmetic_operator()?;
+                }
                 self.bump();
                 let rhs = self.parse_bp(r_bp)?;
                 let span = Span::new(lhs.span.start, rhs.span.end);
@@ -154,6 +166,7 @@ impl<'a> SparqlParser<'a> {
                 }
                 lhs_is_relational = false;
                 self.count_expression_operator()?;
+                self.count_arithmetic_operator()?;
                 self.bump();
                 let span = literal.span();
                 let primary = Spanned {

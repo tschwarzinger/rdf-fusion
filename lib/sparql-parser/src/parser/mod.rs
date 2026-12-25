@@ -30,6 +30,12 @@ const MAX_NESTING_DEPTH: usize = 128;
 /// left-associative, `1 + 1 + 1` is as deep as `((1 + 1) + 1)`. See [`MAX_NESTING_DEPTH`].
 const MAX_EXPRESSION_OPERATORS: usize = 1024;
 
+/// The maximum number of arithmetic operators in an expression.
+///
+/// The limit is lower than [`MAX_EXPRESSION_OPERATORS`], as evaluating nested functions requires
+/// more stack space than evaluating nested filters (e.g., a long list of alternatives).
+const MAX_ARITHMETIC_OPERATORS: usize = 512;
+
 /// The maximum number of `/` and `|` in a property path. See [`MAX_NESTING_DEPTH`].
 const MAX_PATH_OPERATORS: usize = 128;
 
@@ -51,6 +57,8 @@ pub struct SparqlParser<'a> {
     open_expressions: usize,
     /// The number of binary operators in the current outermost expression.
     expression_operators: usize,
+    /// The number of arithmetic operators in the current outermost expression.
+    arithmetic_operators: usize,
     /// The number of binary operators in the current outermost path.
     path_operators: usize,
 }
@@ -69,6 +77,7 @@ impl<'a> SparqlParser<'a> {
             depth: 0,
             open_expressions: 0,
             expression_operators: 0,
+            arithmetic_operators: 0,
             path_operators: 0,
         }
     }
@@ -101,6 +110,12 @@ impl<'a> SparqlParser<'a> {
     pub(crate) fn count_expression_operator(&mut self) -> Result<(), SparqlSyntaxError> {
         self.expression_operators += 1;
         self.check_operators(self.expression_operators, MAX_EXPRESSION_OPERATORS)
+    }
+
+    /// Counts an arithmetic operator and returns an error if there are too many.
+    pub(crate) fn count_arithmetic_operator(&mut self) -> Result<(), SparqlSyntaxError> {
+        self.arithmetic_operators += 1;
+        self.check_operators(self.arithmetic_operators, MAX_ARITHMETIC_OPERATORS)
     }
 
     /// Counts a binary operator of a property path and returns an error if there are too many.
@@ -329,8 +344,8 @@ mod tests {
     #[test]
     fn number_of_operators_is_limited() {
         for (prefix, operand, end, limit) in [
-            ("FILTER (", "1 + ", "1)", MAX_EXPRESSION_OPERATORS),
-            ("FILTER (", "1 +", "1)", MAX_EXPRESSION_OPERATORS),
+            ("FILTER (", "1 + ", "1)", MAX_ARITHMETIC_OPERATORS),
+            ("FILTER (", "1 +", "1)", MAX_ARITHMETIC_OPERATORS),
             ("FILTER (", "?x || ", "1)", MAX_EXPRESSION_OPERATORS),
             ("FILTER (", "?x && 1 = ", "1)", MAX_EXPRESSION_OPERATORS / 2),
             ("?s ", "<p>/", "<p> ?o", MAX_PATH_OPERATORS),
