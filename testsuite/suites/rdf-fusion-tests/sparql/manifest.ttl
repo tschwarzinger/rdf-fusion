@@ -77,6 +77,7 @@
         :order_by_without_variables
         :exists_with_blank_nodes
         :cast_large_numbers_to_decimal
+        :same_term_with_error_and_function
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -561,3 +562,10 @@
          [ qt:query  <cast_large_numbers_to_decimal.rq> ;
            qt:data   <cast_large_numbers_to_decimal.ttl> ] ;
     mf:result  <cast_large_numbers_to_decimal.srx> .
+
+:same_term_with_error_and_function rdf:type mf:QueryEvaluationTest ;
+    mf:name "sameTerm with an error and a function of a variable" ;
+    mf:action
+         [ qt:query  <same_term_with_error_and_function.rq> ;
+           qt:data   <same_term_with_error_and_function.ttl> ] ;
+    mf:result  <same_term_with_error_and_function.srx> .

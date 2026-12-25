@@ -475,15 +475,24 @@ fn is_supported_filter(expr: &Expr, columns_to_decode: &[Column]) -> bool {
     let compares_decoded_column = expr
         .exists(|expr| {
             Ok(match expr {
-                Expr::BinaryExpr(BinaryExpr { left, right, .. }) => {
-                    is_one_of(left, columns_to_decode)
-                        || is_one_of(right, columns_to_decode)
+                Expr::BinaryExpr(BinaryExpr { left, op, right })
+                    if !op.is_logic_operator() =>
+                {
+                    uses_one_of(left, columns_to_decode)
+                        || uses_one_of(right, columns_to_decode)
                 }
                 _ => false,
             })
         })
         .expect("The closure does not return errors");
     !compares_decoded_column || only_compares_with_constants(expr, columns_to_decode)
+}
+
+/// Returns whether `expr` or one of its operands is one of `columns`.
+fn uses_one_of(expr: &Expr, columns: &[Column]) -> bool {
+    expr.column_refs()
+        .into_iter()
+        .any(|column| columns.contains(column))
 }
 
 /// Returns whether `expr` is a logical combination of comparisons between a column and a constant.
