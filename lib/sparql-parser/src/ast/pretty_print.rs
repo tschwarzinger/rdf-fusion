@@ -1019,9 +1019,9 @@ impl SparqlPrettyPrintable for SelectQuery<'_> {
 
 impl SparqlPrettyPrintable for ConstructQuery<'_> {
     fn pretty_print(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f, "CONSTRUCT ")?;
+        write!(f, "CONSTRUCT")?;
         if let Some(where_clause) = &self.where_clause {
-            write!(f, "{{")?;
+            write!(f, " {{")?;
             render_triples(f, &self.template.value)?;
             write!(f, " }}")?;
             for clause in &self.dataset_clause {
@@ -1035,7 +1035,7 @@ impl SparqlPrettyPrintable for ConstructQuery<'_> {
                 write!(f, " FROM ")?;
                 clause.pretty_print(f)?;
             }
-            write!(f, "WHERE {{")?;
+            write!(f, " WHERE {{")?;
             render_triples(f, &self.template.value)?;
             write!(f, " }}")?;
         }

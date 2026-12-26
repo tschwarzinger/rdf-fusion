@@ -409,6 +409,8 @@ async fn test_construct_with_blank_node_columns() -> Result<(), Box<dyn Error>> 
     for query in [
         "CONSTRUCT { ?s <http://example.com/q> 1 } WHERE { ?s <http://example.com/p> [] }",
         "CONSTRUCT { ?s <http://example.com/q> 1 } WHERE { ?s <http://example.com/p> _:s }",
+        // The label in the template is independent of the label in the pattern.
+        "CONSTRUCT { _:s <http://example.com/q> ?s } WHERE { ?s <http://example.com/p> _:s }",
     ] {
         let QueryResults::Graph(mut triples) = store.query(query).await? else {
             panic!("expected graph result for {query}");

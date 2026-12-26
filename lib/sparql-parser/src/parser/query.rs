@@ -594,6 +594,7 @@ mod tests {
     fn construct_where_shortcut() {
         assert_round_trip("CONSTRUCT WHERE { ?s ?p ?o }");
         assert_round_trip("CONSTRUCT WHERE { ?s ?p ?o } LIMIT 3");
+        assert_round_trip("CONSTRUCT FROM : WHERE { ?s ?p ?o }");
     }
 
     #[test]

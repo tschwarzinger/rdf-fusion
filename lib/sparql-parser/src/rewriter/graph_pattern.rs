@@ -1767,6 +1767,8 @@ impl GraphPatternRewriter {
                 }
             }
         }
+        // The template is not a basic graph pattern, i.e., the WHERE clause can use the same labels.
+        self.blank_node_state.borrow_mut().bnode_scopes.clear();
         Ok(patterns)
     }
 
