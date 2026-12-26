@@ -145,7 +145,7 @@ fn create_default_datafusion_optimizers() -> Vec<OptimizerRuleRef> {
 /// - [`OptimizationLevel::Default`] runs the subset of DataFusion's rules that can apply to the
 ///   plans created for SPARQL queries.
 /// - [`OptimizationLevel::Full`] runs all of DataFusion's rules ([`PhysicalOptimizer::new`]).
-pub fn create_pyhsical_optimizer_rules(
+pub fn create_physical_optimizer_rules(
     optimization_level: OptimizationLevel,
 ) -> Vec<PhysicalOptimizerRuleRef> {
     match optimization_level {
@@ -309,9 +309,9 @@ mod tests {
 
     #[test]
     fn physical_optimizer_levels_are_ordered_subsets() {
-        let none = create_pyhsical_optimizer_rules(OptimizationLevel::None);
-        let default = create_pyhsical_optimizer_rules(OptimizationLevel::Default);
-        let full = create_pyhsical_optimizer_rules(OptimizationLevel::Full);
+        let none = create_physical_optimizer_rules(OptimizationLevel::None);
+        let default = create_physical_optimizer_rules(OptimizationLevel::Default);
+        let full = create_physical_optimizer_rules(OptimizationLevel::Full);
 
         let none_names = none.iter().map(|rule| rule.name()).collect::<Vec<_>>();
         let default_names = default.iter().map(|rule| rule.name()).collect::<Vec<_>>();

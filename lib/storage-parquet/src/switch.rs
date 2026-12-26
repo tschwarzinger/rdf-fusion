@@ -537,10 +537,10 @@ fn dynamic_filters(scan: &DataSourceExec) -> Vec<Arc<dyn PhysicalExpr>> {
 /// its values.
 ///
 /// All conditions are used, not only the one of the lookup column, as the dynamic filters are not
-/// re-applied to the alternative scan (see [`QuadTableSwitch::try_switch`]). For example, the IN
-/// list of a multi-column join restricts each of its columns. The eager pruning of the alternative
-/// scan supports `IN` lists of any size (see `sorted_pruning`), unlike DataFusion's pruning (see
-/// `MAX_IN_LIST_SIZE`).
+/// re-applied to the alternative scan (see [`QuadTableSwitch::plan_alternative`]). For example, the
+/// IN list of a multi-column join restricts each of its columns. The eager pruning of the
+/// alternative scan supports `IN` lists of any size (see `pruning::selection`), unlike DataFusion's
+/// pruning (see `execution.parquet.max_in_list_size`).
 fn lookup_filter(conditions: &[(QuadComponent, InListCondition)]) -> Expr {
     conditions
         .iter()

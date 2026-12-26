@@ -3,7 +3,7 @@ use crate::results::QueryResults;
 use crate::sparql::QueryEvaluationError;
 use crate::sparql::{
     QueryExplanation, QueryOptions, RdfFusionQuery, RdfFusionUpdate, UpdateOptions,
-    create_optimizer_rules, create_pyhsical_optimizer_rules, evaluate_query,
+    create_optimizer_rules, create_physical_optimizer_rules, evaluate_query,
     evaluate_update,
 };
 use datafusion::dataframe::DataFrame;
@@ -82,7 +82,7 @@ impl RdfFusionContext {
         let optimizer_rules =
             create_optimizer_rules(context_view.clone(), optimization_level);
         let physical_optimizer_rules =
-            create_pyhsical_optimizer_rules(optimization_level);
+            create_physical_optimizer_rules(optimization_level);
 
         let state = SessionStateBuilder::new()
             .with_query_planner(Arc::new(RdfFusionPlanner::new(

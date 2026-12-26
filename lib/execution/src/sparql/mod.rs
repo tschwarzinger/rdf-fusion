@@ -10,7 +10,7 @@ mod update;
 pub use error::*;
 pub use evaluate_query::{evaluate_query, evaluate_query_with_snapshot};
 pub use explanation::QueryExplanation;
-pub use optimizer::{create_optimizer_rules, create_pyhsical_optimizer_rules};
+pub use optimizer::{create_optimizer_rules, create_physical_optimizer_rules};
 pub use options::*;
 pub use rdf_fusion_common::sparql::{
     QueryDataset, QueryVariant, RdfFusionQuery, RdfFusionUpdate, UpdateOperation,

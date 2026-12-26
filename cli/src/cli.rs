@@ -41,6 +41,7 @@ pub struct StorageConfigArgs {
     /// Supported encodings:
     /// - *plain-term*: Use the plain term encoding.
     /// - *string*: Use the string encoding.
+    /// - *object-id*: Use the object ID encoding (only supported for `delta-quads`).
     #[arg(long, default_value = "string")]
     pub encoding: String,
 }

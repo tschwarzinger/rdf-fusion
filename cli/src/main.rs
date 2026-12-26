@@ -78,7 +78,7 @@ pub async fn main() -> anyhow::Result<()> {
 
             match args.storage.storage_type {
                 cli::QuadStorageType::Parquet => {
-                    let context = create_context_for_parquet_load(&args).await?;
+                    let context = create_context_for_parquet_load(&args)?;
                     let session_context = context.session_context().clone();
                     let context_view = context.create_view();
                     let sort_orders =
@@ -260,39 +260,19 @@ async fn create_delta_storage(
     ))
 }
 
-/// HACK: Creates a dummy RdfFusionContext for Parquet loading because we cannot create an empty
-/// Parquet store, so we set up a dummy DeltaQuads store inside an in-memory object store.
-async fn create_context_for_parquet_load(
-    args: &Args,
-) -> anyhow::Result<RdfFusionContext> {
-    let mut session_config = session_config_from_env_for_rdf_fusion()?;
+/// Creates an [`RdfFusionContext`] backed by an in-memory quad storage for loading RDF files into
+/// Parquet.
+fn create_context_for_parquet_load(args: &Args) -> anyhow::Result<RdfFusionContext> {
     let rdf_fusion_options = RdfFusionOptions::from_env()?;
     let runtime_env = build_runtime_env(args, &rdf_fusion_options)?;
-    session_config
-        .options_mut()
-        .extensions
-        .insert(rdf_fusion_options.clone());
     let encoding = QuadStorageEncodingName::from_str(&args.storage.encoding)?;
 
     if matches!(encoding, QuadStorageEncodingName::ObjectId) {
         bail!("ObjectId encoding is not supported for Parquet storage");
     }
 
-    // Register a dummy in-memory location for Delta lake storage setup
-    let dummy_location = Url::parse("memory:///temp/").unwrap();
-    runtime_env.register_object_store(&dummy_location, Arc::new(InMemory::new()));
-
-    let storage = create_delta_storage(
-        &dummy_location,
-        encoding,
-        &runtime_env,
-        &session_config,
-        &rdf_fusion_options,
-    )
-    .await?;
-
     let context = RdfFusionContextBuilder::new()
-        .with_storage(storage)
+        .in_memory()
         .with_runtime_env(Some(runtime_env))
         .build()
         .context("Failed to create RDF Fusion Context")?;

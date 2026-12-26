@@ -429,7 +429,7 @@ pub mod logical {
     pub use rdf_fusion_logical::*;
 }
 
-pub mod pyhsical {
+pub mod physical {
     pub use rdf_fusion_physical::*;
 }
 
