@@ -87,6 +87,8 @@
         :datatype_of_error
         :path_with_inverse_and_repeated_variable
         :multiply_and_divide_decimals
+        :join_with_computed_group
+        :join_with_constant_group
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -641,3 +643,17 @@
          [ qt:query  <multiply_and_divide_decimals.rq> ;
            qt:data   <multiply_and_divide_decimals.ttl> ] ;
     mf:result  <multiply_and_divide_decimals.srx> .
+
+:join_with_computed_group rdf:type mf:QueryEvaluationTest ;
+    mf:name "Join with a subquery that computes its group" ;
+    mf:action
+         [ qt:query  <join_with_computed_group.rq> ;
+           qt:data   <join_with_computed_group.ttl> ] ;
+    mf:result  <join_with_computed_group.srx> .
+
+:join_with_constant_group rdf:type mf:QueryEvaluationTest ;
+    mf:name "Join with a subquery that has a constant group" ;
+    mf:action
+         [ qt:query  <join_with_constant_group.rq> ;
+           qt:data   <join_with_constant_group.ttl> ] ;
+    mf:result  <join_with_constant_group.srx> .

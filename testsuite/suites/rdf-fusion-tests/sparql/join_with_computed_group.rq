@@ -1,0 +1,6 @@
+PREFIX : <http://example.org/>
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+SELECT ?x {
+  ?s :p ?x
+  { SELECT ?s { ?s0 :p ?o } GROUP BY (IRI(CONCAT(STR(?s0), "b")) AS ?s) }
+}

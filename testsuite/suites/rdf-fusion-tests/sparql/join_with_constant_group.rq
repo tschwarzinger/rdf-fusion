@@ -1,0 +1,6 @@
+PREFIX : <http://example.org/>
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+SELECT ?x {
+  ?x :p ?o
+  { SELECT ?o { ?s ?p ?y } GROUP BY (MINUTES("2020-02-29T23:59:59Z"^^xsd:dateTime) AS ?o) }
+}

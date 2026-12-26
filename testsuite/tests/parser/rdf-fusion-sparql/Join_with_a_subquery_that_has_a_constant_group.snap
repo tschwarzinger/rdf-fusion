@@ -1,0 +1,11 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+Projection: x
+  SparqlJoin: Inner 
+    QuadPattern: triple_pattern=[?x <http://example.org/p> ?o]
+    Aggregate: groupBy=[[ENC_PT(o) AS o]], aggr=[[]]
+      Extend: variable=?o, expression=MINUTES(Union 6:{date_time_type:0,value:63718617599.000000000000000000,offset:0})
+        QuadPattern: triple_pattern=[?s ?p ?y]

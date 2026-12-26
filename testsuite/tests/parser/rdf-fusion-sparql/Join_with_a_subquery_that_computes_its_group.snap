@@ -1,0 +1,11 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+Projection: x
+  SparqlJoin: Inner 
+    QuadPattern: triple_pattern=[?s <http://example.org/p> ?x]
+    Aggregate: groupBy=[[ENC_PT(s) AS s]], aggr=[[]]
+      Extend: variable=?s, expression=IRI(CONCAT(ENC_TF(STR(s0)), Union 3:{value:b,language:}), Union 3:{value:https://codeberg.org/rdf-fusion/rdf-fusion/raw/branch/main/testsuite/rdf-fusion-tests/sparql/join_with_computed_group.rq,language:})
+        QuadPattern: triple_pattern=[?s0 <http://example.org/p> ?o]

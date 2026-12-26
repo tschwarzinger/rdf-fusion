@@ -1,6 +1,7 @@
-use datafusion::common::JoinType;
 use datafusion::common::config::ConfigOptions;
 use datafusion::common::tree_node::{Transformed, TreeNode, TreeNodeRecursion};
+use datafusion::common::{JoinType, exec_datafusion_err};
+use datafusion::execution::{SendableRecordBatchStream, TaskContext};
 use datafusion::physical_expr::PhysicalExpr;
 use datafusion::physical_expr::expressions::Column;
 use datafusion::physical_optimizer::filter_pushdown::FilterPushdown;
@@ -21,10 +22,12 @@ use datafusion::physical_plan::sorts::sort::SortExec;
 use datafusion::physical_plan::sorts::sort_preserving_merge::SortPreservingMergeExec;
 use datafusion::physical_plan::union::UnionExec;
 use datafusion::physical_plan::{
-    ExecutionPlan, ExecutionPlanProperties, replace_children_if_necessary,
+    DisplayAs, DisplayFormatType, ExecutionPlan, ExecutionPlanProperties, PlanProperties,
+    replace_children_if_necessary,
 };
 use rdf_fusion_common::DFResult;
 use rdf_fusion_physical::quad_pattern::MaterializedQuadPatternExec;
+use std::fmt::Formatter;
 use std::sync::Arc;
 
 /// Wraps DataFusion's [`FilterPushdown`] rule and skips it when a read-only traversal proves it
@@ -39,7 +42,7 @@ use std::sync::Arc;
 ///
 /// In addition, the post-optimization phase removes dynamic filters that can block the query (see
 /// [`remove_blocking_dynamic_filters`]). Both phases ensure that filters are not pushed to the wrong
-/// columns of semi joins (see [`rename_conflicting_columns`]).
+/// columns (see [`rename_conflicting_columns`] and [`FilterPushdownBarrier`]).
 #[derive(Debug)]
 pub struct SkippableFilterPushdown {
     inner: FilterPushdown,
@@ -189,6 +192,99 @@ fn rename_conflicting_columns(
     Ok(Transformed::yes(join))
 }
 
+/// Prevents that filters are pushed into the wrapped plan. It only exists while [`FilterPushdown`] runs.
+///
+/// Aggregates and unions pass filters to their inputs by the names of the columns. The result is wrong
+/// if the input has another column with this name. For example, a filter on the group `f(a) AS a` is
+/// evaluated on the input column `a`.
+#[derive(Debug)]
+struct FilterPushdownBarrier {
+    plan: Arc<dyn ExecutionPlan>,
+}
+
+/// Wraps a plan with a [`FilterPushdownBarrier`] if it would push filters to the wrong columns.
+fn add_barrier(
+    plan: Arc<dyn ExecutionPlan>,
+) -> DFResult<Transformed<Arc<dyn ExecutionPlan>>> {
+    let has_conflict = if let Some(aggregate) = plan.downcast_ref::<AggregateExec>() {
+        let input = aggregate.input().schema();
+        aggregate.group_expr().expr().iter().any(|(expr, name)| {
+            input.index_of(name).is_ok_and(|index| {
+                expr.downcast_ref::<Column>()
+                    .is_none_or(|column| column.index() != index)
+            })
+        })
+    } else if let Some(union) = plan.downcast_ref::<UnionExec>() {
+        let schema = union.schema();
+        union.inputs().iter().any(|input| {
+            let input = input.schema();
+            let mut names = schema.fields().iter().map(|field| field.name()).enumerate();
+            names.any(|(i, name)| input.index_of(name).is_ok_and(|index| index != i))
+        })
+    } else {
+        false
+    };
+    Ok(if has_conflict {
+        Transformed::yes(Arc::new(FilterPushdownBarrier { plan }))
+    } else {
+        Transformed::no(plan)
+    })
+}
+
+fn remove_barrier(
+    plan: Arc<dyn ExecutionPlan>,
+) -> DFResult<Transformed<Arc<dyn ExecutionPlan>>> {
+    Ok(match plan.downcast_ref::<FilterPushdownBarrier>() {
+        Some(barrier) => Transformed::yes(Arc::clone(&barrier.plan)),
+        None => Transformed::no(plan),
+    })
+}
+
+impl DisplayAs for FilterPushdownBarrier {
+    fn fmt_as(&self, _: DisplayFormatType, f: &mut Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+impl ExecutionPlan for FilterPushdownBarrier {
+    fn name(&self) -> &str {
+        "FilterPushdownBarrier"
+    }
+
+    fn properties(&self) -> &Arc<PlanProperties> {
+        self.plan.properties()
+    }
+
+    fn children(&self) -> Vec<&Arc<dyn ExecutionPlan>> {
+        vec![&self.plan]
+    }
+
+    fn apply_expressions(
+        &self,
+        _: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> DFResult<TreeNodeRecursion>,
+    ) -> DFResult<TreeNodeRecursion> {
+        Ok(TreeNodeRecursion::Continue)
+    }
+
+    fn with_new_children(
+        self: Arc<Self>,
+        children: Vec<Arc<dyn ExecutionPlan>>,
+    ) -> DFResult<Arc<dyn ExecutionPlan>> {
+        let [plan] = children.try_into().map_err(|_| {
+            exec_datafusion_err!("FilterPushdownBarrier must have one child")
+        })?;
+        Ok(Arc::new(Self { plan }))
+    }
+
+    fn execute(
+        &self,
+        partition: usize,
+        context: Arc<TaskContext>,
+    ) -> DFResult<SendableRecordBatchStream> {
+        self.plan.execute(partition, context)
+    }
+}
+
 /// Removes the dynamic filters of joins that may wait forever.
 ///
 /// Before reading its probe side, a [`HashJoinExec`] with [`PartitionMode::CollectLeft`] waits until
@@ -301,9 +397,13 @@ impl PhysicalOptimizerRule for SkippableFilterPushdown {
             return Ok(plan);
         }
         let plan = plan
-            .transform_up(rename_conflicting_columns)
-            .map(|plan| plan.data)?;
-        let plan = self.inner.optimize_with_context(plan, context)?;
+            .transform_up(rename_conflicting_columns)?
+            .transform_data(|plan| plan.transform_up(add_barrier))?;
+        let has_barriers = plan.transformed;
+        let mut plan = self.inner.optimize_with_context(plan.data, context)?;
+        if has_barriers {
+            plan = plan.transform_up(remove_barrier)?.data;
+        }
         if self.is_post {
             remove_blocking_dynamic_filters(plan, false)
         } else {
