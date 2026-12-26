@@ -147,12 +147,6 @@ async fn yasgui() {
             .headers()
             .contains_key(header::CONTENT_SECURITY_POLICY)
     );
-
-    let complete = "/extensions/yasgui/complete/class";
-    let (_, body) = get(&router, &format!("{complete}?text=%3CPER")).await;
-    assert_eq!(body, "[\"http://example.org/Person\"]");
-    // The text cannot change the query.
-    let text = "%22)%20%7C%7C%20CONTAINS(%22a%22,%22a%5C";
-    let (status, body) = get(&router, &format!("{complete}?text={text}")).await;
-    assert_eq!((status, body.as_str()), (StatusCode::OK, "[]"));
+    let (status, _) = get(&router, "/extensions/yasgui/../secret").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }

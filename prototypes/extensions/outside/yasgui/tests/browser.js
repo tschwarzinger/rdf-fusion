@@ -30,10 +30,27 @@ const { chromium } = require("playwright");
   assert(rows > 0);
   if (screenshot) await page.screenshot({ path: screenshot });
 
-  // The completion must use the data and no external service.
-  const completion = page.waitForResponse((response) =>
-    response.url().includes("/complete/class"),
-  );
+  // Keywords are completed while typing, but only where the grammar allows them.
+  const type = async (query) => {
+    await page.evaluate(() => {
+      const yasqe = window.yasgui.getTab().getYasqe();
+      yasqe.setValue("");
+      yasqe.focus();
+    });
+    await page.keyboard.type(query, { delay: 20 });
+    await page.waitForTimeout(300);
+    return page.locator(".CodeMirror-hint").allTextContents();
+  };
+  assert.deepStrictEqual(await type("sel"), ["SELECT"]);
+  await page.keyboard.press("Enter");
+  const value = await page.evaluate(() => window.yasgui.getTab().getYasqe().getValue());
+  assert.strictEqual(value, "SELECT");
+  assert.deepStrictEqual(await type("SELECT * { ?s ?p ?o . OP"), ["OPTIONAL"]);
+  assert.deepStrictEqual(await type("SELECT * { FILTER(STRS"), ["STRSTARTS"]);
+  assert.deepStrictEqual(await type("SELECT * { ?s a ?SEL"), []);
+  assert.deepStrictEqual(await type("SELECT * { ?s a <SEL"), []);
+
+  // Typing an IRI must not contact another server.
   await page.evaluate(() => {
     const yasqe = window.yasgui.getTab().getYasqe();
     yasqe.setValue("SELECT * { ?s a <http");
@@ -41,13 +58,12 @@ const { chromium } = require("playwright");
     yasqe.setCursor(0, 21);
     yasqe.autocomplete();
   });
-  const terms = await (await completion).json();
-  assert(terms.length > 0);
+  await page.waitForTimeout(500);
 
   assert.deepStrictEqual(foreign, []);
   assert.deepStrictEqual(errors, []);
   await browser.close();
-  console.log(`ok: ${rows} rows, ${terms.length} completions`);
+  console.log(`ok: ${rows} rows`);
 })().catch((error) => {
   console.error(error);
   process.exit(1);

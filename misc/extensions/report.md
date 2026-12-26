@@ -178,7 +178,7 @@ Two extensions use it: `statistics` (a JSON API and an export, `usecases/src/web
 The latter embeds the unmodified npm package `@zazuko/yasgui` 4.6.2, which `npm ci` downloads with a fixed hash.
 
 Tested: queries by an extension, streaming and cancellation in both directions, panics (status 500, the server continues),
-invalid and duplicate names, and escaping of user input. `outside/yasgui/tests/browser.js` runs a query and a completion in Chromium and
+and invalid and duplicate names. `outside/yasgui/tests/browser.js` runs a query and completes keywords in Chromium, and
 checks that the page contacts no other server. Not measured: the latency per request.
 
 - **Size.** The YASGUI extension has 1.6 MB, of which 1.07 MB are YASGUI (measured). It only uses the new crate `core`,
@@ -187,17 +187,19 @@ checks that the page contacts no other server. Not measured: the latency per req
   match. Such an extension survives an update of DataFusion. It does depend on the HTTP API of RDF Fusion.
 - **Routes.** Extensions can neither open a port nor replace a route of RDF Fusion. Logging, CORS, TLS, and a later
   authentication of the host can therefore apply to them.
-- **Privacy.** By default, YASGUI sends the text for completions to Linked Open Vocabularies. The extension replaces this by
-  a query on the dataset, and a content security policy blocks connections to other servers. This also means that the
-  page cannot query other SPARQL endpoints.
+- **Privacy.** By default, YASGUI sends the typed text to Linked Open Vocabularies to complete it. This is disabled. Only keywords are
+  completed, for which the page uses the grammar of the editor and sends no request. In addition, a content security
+  policy blocks connections to other servers. This also means that the page cannot query other SPARQL endpoints.
+- **Permissions.** An extension may call the entire HTTP API, including `POST /repositories/default/data`. This is
+  intended: extensions are trusted and control the entire process anyway (section 6).
 
 Open points:
 
-- **Permissions.** An extension can call the entire HTTP API, including `POST /repositories/default/data`. The option
-  `read_only` of `lib/web` is not implemented yet. If the host gets users, the client should act with the
-  permissions of the user who sent the request. As the client is passed with each request, this needs no change of the interface.
-- **Same origin.** The scripts of an extension have the same access to the API as every other page of the server.
-- **Completion** scans all matching triples for each request. This is only acceptable for small datasets.
+- **Users.** If the host gets users, the client should act with the permissions of the user who sent the request. This protects
+  the data from users and not from the extension. As the client is passed with each request, this needs no change
+  of the interface.
+- **Completions** with the terms of the dataset. A first version scanned all matching triples for each request, which is only
+  acceptable for small datasets, and was removed.
 - `npm audit` reports a denial of service in `decode-uri-component`, a dependency of YASGUI, without a fixed version. It
   affects the browser and not the server.
 
@@ -608,6 +610,10 @@ Every library contains its own copy of Tokio, Arrow, DataFusion, `tracing`, and 
 
 A loaded extension can do everything the process can do. Neither a manifest nor a signature changes this.
 Checks of versions are for reliability and not for security.
+
+**Decision of the maintainers:** extensions must be trusted and have full control of the system. The interfaces therefore do not
+restrict what an extension may do (e.g., by permissions or read-only access), as such a restriction could be bypassed
+and would only suggest a safety that does not exist. The rules below are about selecting the right extension.
 
 1. Only the administrator selects extensions: by CLI flag, configuration, or Rust API. There is no way via
    SPARQL, HTTP, or the content of a dataset. In particular, a dataset must never name a library to load. It
