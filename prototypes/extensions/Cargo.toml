@@ -1,7 +1,7 @@
 # This is a separate workspace. The prototypes neither affect the production crates nor their
 # `Cargo.lock`. See `misc/extensions/report.md` for the results of the feasibility study.
 [workspace]
-members = ["bench", "cdylibs/*", "host", "sdk", "usecases"]
+members = ["bench", "cdylibs/*", "core", "host", "sdk", "usecases"]
 exclude = ["outside"]
 resolver = "2"
 
@@ -16,6 +16,7 @@ anyhow = "1.0"
 arrow = { version = "59.3", features = ["ffi"] }
 async-ffi = "0.5"
 async-trait = "0.1"
+axum = "0.8"
 bytes = "1.12"
 chrono = "0.4"
 clap = { version = "4.6", features = ["derive"] }
@@ -24,6 +25,7 @@ datafusion-ffi = "55.3"
 datafusion-proto = "55.3"
 datafusion-proto-common = "55.3"
 futures = "0.3"
+http = "1.4"
 libloading = "0.9"
 object_store = "0.13"
 prost = "0.14"
@@ -38,6 +40,7 @@ tokio = { version = "1.54", features = [
   "time",
   "fs",
 ] }
+tower = { version = "0.5", features = ["util"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 url = "2.5"
@@ -51,7 +54,9 @@ rdf-fusion-logical = { path = "../../lib/logical" }
 rdf-fusion-storage = { path = "../../lib/storage" }
 rdf-fusion-storage-parquet = { path = "../../lib/storage-parquet" }
 rdf-fusion = { path = "../../lib/rdf-fusion" }
+rdf-fusion-web = { path = "../../lib/web" }
 
+rdf-fusion-ext-core = { path = "core" }
 rdf-fusion-ext-host = { path = "host" }
 rdf-fusion-ext-sdk = { path = "sdk" }
 rdf-fusion-ext-usecases = { path = "usecases" }

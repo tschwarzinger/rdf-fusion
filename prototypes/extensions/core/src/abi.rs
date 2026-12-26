@@ -12,7 +12,7 @@ pub const MAGIC: u64 = 0x5244_4655_5345_5854;
 /// The version of the structs in this module and of the interfaces in [`interfaces`].
 pub const ABI_VERSION: u32 = 1;
 
-/// The version of the protobuf messages of [`crate::codec`] and [`crate::wire`].
+/// The version of the protobuf messages of the SDK.
 pub const PLAN_FORMAT: u32 = 1;
 
 /// The only symbol that an extension must export.
@@ -80,7 +80,7 @@ pub struct Manifest {
     pub arrow_version: Str,
     pub rustc_version: Str,
     pub target: Str,
-    /// Describes the Arrow types of the encodings (see [`crate::encodings::fingerprint`]).
+    /// Describes the Arrow types of the encodings (see `encodings::fingerprint` of the SDK).
     pub encodings: unsafe extern "C" fn(out: *mut u64),
     /// Registers everything the extension provides. Called once per context.
     pub register: unsafe extern "C" fn(host: *const HostApi) -> u32,
@@ -144,6 +144,7 @@ pub mod interfaces {
     pub const OBJECT_STORE: &str = "rdf-fusion.object-store/1";
     pub const INDEX: &str = "rdf-fusion.index/1";
     pub const COMMIT_VALIDATOR: &str = "rdf-fusion.commit-validator/1";
+    pub const HTTP: &str = "rdf-fusion.http/1";
 
     // Provided by the host.
     pub const HOST_SERVICES: &str = "rdf-fusion.host-services/1";
@@ -152,6 +153,7 @@ pub mod interfaces {
 /// A scalar function on the lexical form of terms, for extensions that do not use Rust.
 ///
 /// All arguments and the result are Arrow arrays of type `utf8`. See [`interfaces::TEXT_FUNCTION`].
+#[cfg(feature = "datafusion")]
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct TextFunction {
@@ -167,5 +169,7 @@ pub struct TextFunction {
     ) -> u32,
 }
 
+#[cfg(feature = "datafusion")]
 unsafe impl Send for TextFunction {}
+#[cfg(feature = "datafusion")]
 unsafe impl Sync for TextFunction {}

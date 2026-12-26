@@ -1,0 +1,8 @@
+{
+  "name": "ext-yasgui",
+  "private": true,
+  "description": "The web application that is embedded into the extension",
+  "dependencies": {
+    "@zazuko/yasgui": "4.6.2"
+  }
+}

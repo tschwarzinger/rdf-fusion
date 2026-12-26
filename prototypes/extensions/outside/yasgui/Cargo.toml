@@ -1,0 +1,25 @@
+# The query editor YASGUI as an extension. It only uses the part of the SDK without DataFusion:
+#   npm ci && cargo build --release
+[workspace]
+
+[package]
+name = "ext-yasgui"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+async-trait = "0.1"
+http = "1.4"
+rdf-fusion-ext-core = { path = "../../core" }
+serde_json = "1.0"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

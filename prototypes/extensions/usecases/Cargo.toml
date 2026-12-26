@@ -15,6 +15,7 @@ chacha20 = "0.9"
 datafusion.workspace = true
 futures.workspace = true
 getrandom = "0.3"
+http.workspace = true
 object_store.workspace = true
 rdf-fusion-common.workspace = true
 rdf-fusion-encoding.workspace = true

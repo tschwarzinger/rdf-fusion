@@ -1,0 +1,23 @@
+[package]
+name = "rdf-fusion-ext-core"
+description = "The part of the extension SDK that does not depend on DataFusion"
+publish = false
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[features]
+# Conversions for the types of Arrow and DataFusion.
+datafusion = ["dep:arrow", "dep:datafusion"]
+
+[dependencies]
+arrow = { workspace = true, optional = true }
+async-ffi.workspace = true
+async-trait.workspace = true
+bytes.workspace = true
+datafusion = { workspace = true, optional = true }
+futures.workspace = true
+http.workspace = true
+stabby.workspace = true
+tokio.workspace = true

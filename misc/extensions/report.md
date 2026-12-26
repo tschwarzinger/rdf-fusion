@@ -30,7 +30,7 @@ few general interfaces.
 5. **Compatibility is the main long-term cost.** All interfaces that use Arrow types or DataFusion
    plans break with each major version of DataFusion and each change of our encodings.
 
-**Recommendation.** Start with three interfaces: functions and aggregates, scan sources, and BGP rules. Require the
+**Recommendation.** Start with four interfaces: functions and aggregates, scan sources, BGP rules, and HTTP handlers. Require the
 same major version of RDF Fusion (decision of the maintainers, see section 10; we recommended the exact version). Keep everything else compiled in for now. For filters, use
 **option (c)/(d): pass complete filters as Arrow columns when the scan starts**.
 
@@ -38,11 +38,11 @@ same major version of RDF Fusion (decision of the maintainers, see section 10; w
 | --- | --- | --- |
 | Scalar and aggregate functions | Logical rules on entire plans | Physical rules and operators (filter pushdown through foreign nodes) |
 | Scan sources with filter, limit, and sort pushdown | Custom physical planner | Custom datatypes (typed families with an id at runtime) |
-| BGP rules (views, search, nearest neighbours) | Writable storage layers | Index tables (snapshot versions and changes in the core) |
-| | RDF formats, HTTP endpoints, CLI commands | Embedded indexes (hook of the Parquet writer) |
+| BGP rules (views, search, nearest neighbours); web applications and APIs | Writable storage layers | Index tables (snapshot versions and changes in the core) |
+| | RDF formats, CLI commands | Embedded indexes (hook of the Parquet writer) |
 | | | Object stores (possibly in the `object_store` crate) |
 
-Everything in the last two columns also works at runtime in the prototype, except for RDF formats, HTTP endpoints, and
+Everything in the last two columns also works at runtime in the prototype, except for RDF formats and
 CLI commands, which were only assessed. The reasons for the
 placement are maintenance, missing demand, and the refactorings of section 8.
 
@@ -80,7 +80,7 @@ Point 11 without a prototype (*assessed* from the code):
 | Statistics providers | **Possible** | `Scan::statistics` exists. A separate interface needs a cost model that uses more than row counts |
 | `SERVICE` handlers | **Hard** | The parser rejects `SERVICE` ("not yet supported in RDF Fusion"). First, the core needs a logical node. Then a handler is a scan with bindings, similar to filters as columns |
 | Inference | **Possible** | Backward chaining is a `BgpRule`, but it can only replace patterns by *one* scan and not by unions. Materialization is an index table |
-| HTTP endpoints | **Not sensible** | Foreign code in the HTTP server exposes the process to remote input. A separate service or an application with the Rust API is simpler |
+| HTTP endpoints and web applications | **Easy** (first rated as not sensible) | Prototyped with a JSON API and YASGUI, see section 2.6 |
 | CLI commands | **Not sensible** | `clap` commands are a static enum. A separate binary is simpler |
 
 ### 2.1 General interfaces
@@ -156,6 +156,53 @@ read (tested). Two details matter:
 Both ways work, and the difference is small for local files. I/O via the host has two advantages: credentials
 and caches stay in one place. Own I/O avoids the interface. The library must then configure its object stores
 itself, which went wrong at first (section 3.5).
+
+### 2.6 Web applications and APIs
+
+An extension registers a handler for HTTP requests (`http/1`). The host serves it at `/extensions/<name>/`:
+
+```rust
+trait HttpHandler {
+    async fn handle(&self, request: Request, host: Arc<dyn HttpClient>) -> Result<Response>;
+}
+trait HttpClient { // Provided by the host
+    async fn send(&self, request: Request) -> Result<Response>;
+}
+```
+
+`HttpClient` calls the existing HTTP API of RDF Fusion without a network connection. An extension runs a query by sending it to
+`/repositories/default/query`, so the same types are used in both directions and no further interface for queries or
+results is required. The types come from the `http` crate, and bodies are streamed without copying the data.
+
+Two extensions use it: `statistics` (a JSON API and an export, `usecases/src/web.rs`) and `yasgui` (`outside/yasgui`).
+The latter embeds the unmodified npm package `@zazuko/yasgui` 4.6.2, which `npm ci` downloads with a fixed hash.
+
+Tested: queries by an extension, streaming and cancellation in both directions, panics (status 500, the server continues),
+invalid and duplicate names, and escaping of user input. `outside/yasgui/tests/browser.js` runs a query and a completion in Chromium and
+checks that the page contacts no other server. Not measured: the latency per request.
+
+- **Size.** The YASGUI extension has 1.6 MB, of which 1.07 MB are YASGUI (measured). It only uses the new crate `core`,
+  the part of the SDK without DataFusion. This confirms the split that section 3.2 proposes.
+- **Compatibility.** No type of DataFusion or Arrow crosses the boundary, so only the ABI version and the platform must
+  match. Such an extension survives an update of DataFusion. It does depend on the HTTP API of RDF Fusion.
+- **Routes.** Extensions can neither open a port nor replace a route of RDF Fusion. Logging, CORS, TLS, and a later
+  authentication of the host can therefore apply to them.
+- **Privacy.** By default, YASGUI sends the text for completions to Linked Open Vocabularies. The extension replaces this by
+  a query on the dataset, and a content security policy blocks connections to other servers. This also means that the
+  page cannot query other SPARQL endpoints.
+
+Open points:
+
+- **Permissions.** An extension can call the entire HTTP API, including `POST /repositories/default/data`. The option
+  `read_only` of `lib/web` is not implemented yet. If the host gets users, the client should act with the
+  permissions of the user who sent the request. As the client is passed with each request, this needs no change of the interface.
+- **Same origin.** The scripts of an extension have the same access to the API as every other page of the server.
+- **Completion** scans all matching triples for each request. This is only acceptable for small datasets.
+- `npm audit` reports a denial of service in `decode-uri-component`, a dependency of YASGUI, without a fixed version. It
+  affects the browser and not the server.
+
+A separate web server remains the better choice for applications with their own users or state. The extension
+is better for tools that belong to the database, as there is nothing else to install and operate.
 
 ## 3. Overhead
 
@@ -582,7 +629,7 @@ Checks of versions are for reliability and not for security.
 The maintainers decided against a public C interface (section 10). `text-function/1` is therefore no part of the first version
 anymore, although the prototype still contains it.
 
-The first version consists of the manifest, one registration callback, and **three** interfaces. All
+The first version consists of the manifest, one registration callback, and **four** interfaces. All
 other extension points can be added later under new names, without breaking existing extensions.
 
 ```c
@@ -603,6 +650,7 @@ typedef struct {
 | `scalar-function/1`, `aggregate-function/1` | DataFusion | Functions on typed families with a signature |
 | `scan-source/1` | DataFusion | `plan(request) -> Scan`, `Scan::bind(filters, limit, sort)`, `BoundScan::execute` |
 | `bgp-rule/1` | DataFusion | BGP view -> replacements of patterns by scans |
+| `http/1` | stable | HTTP request -> response, with a client for the HTTP API of the host |
 
 In Rust, the two interfaces for scans are:
 

@@ -8,6 +8,7 @@ changes for it.
 
 | Directory | Content |
 | --- | --- |
+| `core` | The part of the interface without DataFusion. Web extensions only need this crate. |
 | `sdk` | The interface: the ABI, and safe wrappers for both sides. Extensions and the host link it. |
 | `host` | The loader, the wrapper nodes, index maintenance, and the CLI `rdf-fusion-ext`. |
 | `usecases` | One small use case per extension point, independent of how it is loaded. |
@@ -21,6 +22,16 @@ changes for it.
 cargo build --workspace
 # The library must be built with the same versions, see `--policy`.
 target/debug/rdf-fusion-ext --extension target/debug/libext_functions.so --help
+```
+
+### YASGUI
+
+```shell
+(cd outside/yasgui && npm ci && cargo build --release)
+target/debug/rdf-fusion-ext --extension outside/yasgui/target/release/libext_yasgui.so \
+  --load ../../examples/data/spiderman.ttl --serve 127.0.0.1:7879
+# Open http://127.0.0.1:7879/extensions/yasgui/, or run the test in a browser:
+node outside/yasgui/tests/browser.js http://127.0.0.1:7879
 ```
 
 ## Tests

@@ -18,3 +18,4 @@ pub mod search;
 pub mod tracing;
 pub mod validator;
 pub mod view;
+pub mod web;

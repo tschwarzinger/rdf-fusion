@@ -5,13 +5,16 @@ use clap::Parser;
 use datafusion::physical_plan::displayable;
 use rdf_fusion::common::RdfFormat;
 use rdf_fusion_execution::results::{QueryResults, QueryResultsFormat};
+use rdf_fusion_ext_host::web::{EXTENSIONS_PATH, create_router};
 use rdf_fusion_ext_host::{EngineBuilder, Policy};
 use rdf_fusion_ext_sdk::extension::ImportOptions;
 use rdf_fusion_ext_sdk::functions::CallMode;
 use rdf_fusion_ext_sdk::rules::PhysicalRuleMode;
 use rdf_fusion_ext_sdk::storage::ScanTransport;
 use rdf_fusion_storage::rdf_files::RdfFileScanOptions;
+use rdf_fusion_web::AppState;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 #[derive(Parser)]
 struct Args {
@@ -40,6 +43,9 @@ struct Args {
     /// Prints the physical plan to stderr.
     #[arg(long)]
     explain: bool,
+    /// Serves the HTTP API and the web applications of extensions at this address.
+    #[arg(long, value_name = "ADDRESS")]
+    serve: Option<String>,
     query: Option<String>,
 }
 
@@ -109,6 +115,26 @@ async fn main() -> anyhow::Result<()> {
             let plan = displayable(plan.as_ref());
             eprintln!("{}", plan.indent(false));
         }
+    }
+
+    if let Some(address) = &args.serve {
+        let state = AppState {
+            store: Arc::new(engine.store().clone()),
+            read_only: true,
+            union_default_graph: false,
+        };
+        let router = create_router(&engine, state);
+        let listener = tokio::net::TcpListener::bind(address).await?;
+        let address = listener.local_addr()?;
+        eprintln!("Listening on http://{address}");
+        for (name, _) in engine.http_handlers() {
+            eprintln!("Serving http://{address}{EXTENSIONS_PATH}/{name}/");
+        }
+        axum::serve(listener, router)
+            .with_graceful_shutdown(async {
+                let _ = tokio::signal::ctrl_c().await;
+            })
+            .await?;
     }
     Ok(())
 }

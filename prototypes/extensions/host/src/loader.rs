@@ -3,7 +3,7 @@
 use datafusion::common::DataFusionError;
 use rdf_fusion_ext_sdk::abi::{
     ABI_VERSION, ENTRY_POINT, EntryPoint, HostApi, MAGIC, Manifest, PLAN_FORMAT, Str,
-    Tier, status,
+    Tier, interfaces, status,
 };
 use rdf_fusion_ext_sdk::context::{FfiHostServices, HostServices};
 use rdf_fusion_ext_sdk::extension::{
@@ -269,7 +269,7 @@ unsafe extern "C" fn register(
     let (interface, name) = unsafe { (interface.as_str(), name.as_str()) };
     // An extension of the stable tier has not passed the checks for the other interfaces.
     if context.tier == Tier::Stable as u32
-        && interface != rdf_fusion_ext_sdk::abi::interfaces::TEXT_FUNCTION
+        && !matches!(interface, interfaces::TEXT_FUNCTION | interfaces::HTTP)
     {
         return status::UNKNOWN_INTERFACE;
     }
@@ -299,7 +299,7 @@ unsafe extern "C" fn service(
 ) -> u32 {
     let context = unsafe { &mut *context.cast::<RegisterContext>() };
     match unsafe { interface.as_str() } {
-        rdf_fusion_ext_sdk::abi::interfaces::HOST_SERVICES => {
+        interfaces::HOST_SERVICES => {
             let services = FfiHostServices::new(Arc::clone(&context.services));
             unsafe { out.cast::<FfiHostServices>().write(services) };
             status::OK
@@ -337,6 +337,7 @@ pub fn merge(registrar: &mut Registrar, other: Registrar) {
         storages,
         object_stores,
         indexes,
-        commit_validators
+        commit_validators,
+        http_handlers
     );
 }

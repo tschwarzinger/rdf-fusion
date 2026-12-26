@@ -2,7 +2,6 @@
 //!
 //! See `misc/extensions/report.md` for an overview.
 
-pub mod abi;
 pub mod codec;
 pub mod compact;
 pub mod context;
@@ -22,3 +21,4 @@ pub mod scan;
 pub mod scan_exec;
 pub mod storage;
 pub use rdf_fusion_common::DFResult as Result;
+pub use rdf_fusion_ext_core::{abi, ffi_object, http};

@@ -14,6 +14,7 @@ use crate::functions::{
     AggregateFactory, CallMode, FfiAggregateFactory, FfiScalarFactory, ScalarFactory,
     WithFamilies, import_aggregate, import_scalar, import_text_function,
 };
+use crate::http::{FfiHttpHandler, ForeignHttpHandler, HttpHandler};
 use crate::index::{FfiIndexFactory, ForeignIndexFactory, IndexFactory};
 use crate::object::catch;
 use crate::object_store::{
@@ -62,6 +63,7 @@ pub struct Registrar {
     pub object_stores: Vec<(String, Arc<dyn ObjectStoreFactory>)>,
     pub indexes: Vec<(String, Arc<dyn IndexFactory>)>,
     pub commit_validators: Vec<(String, ValidatorFactory)>,
+    pub http_handlers: Vec<(String, Arc<dyn HttpHandler>)>,
 }
 
 /// The function that an extension implements.
@@ -203,6 +205,7 @@ impl Exporter<'_> {
         export!(commit_validators, COMMIT_VALIDATOR, |item| {
             FfiCommitValidator::new(with_families!(item))
         });
+        export!(http_handlers, HTTP, |item| FfiHttpHandler::new(item));
         Ok(())
     }
 }
@@ -237,10 +240,8 @@ macro_rules! export_extension {
     };
 }
 
-pub const RDF_FUSION_VERSION: &str = env!("RF_RDF_FUSION_VERSION");
+pub use rdf_fusion_ext_core::extension::{RDF_FUSION_VERSION, RUSTC_VERSION, TARGET};
 pub const ARROW_VERSION: &str = arrow::ARROW_VERSION;
-pub const RUSTC_VERSION: &str = env!("RF_RUSTC_VERSION");
-pub const TARGET: &str = env!("RF_TARGET");
 
 pub const fn manifest(
     name: &str,
@@ -405,6 +406,10 @@ pub unsafe fn import(
                 }))
             });
             registrar.commit_validators.push((name, factory));
+        }
+        interfaces::HTTP => {
+            let handler = Arc::new(ForeignHttpHandler(read!(FfiHttpHandler)));
+            registrar.http_handlers.push((name, handler));
         }
         _ => return Ok(false),
     }

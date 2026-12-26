@@ -22,6 +22,7 @@ object_store.workspace = true
 prost.workspace = true
 rdf-fusion-common.workspace = true
 rdf-fusion-encoding.workspace = true
+rdf-fusion-ext-core = { workspace = true, features = ["datafusion"] }
 rdf-fusion-extensions.workspace = true
 rdf-fusion-functions.workspace = true
 rdf-fusion-logical.workspace = true

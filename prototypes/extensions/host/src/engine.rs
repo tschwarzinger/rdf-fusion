@@ -4,6 +4,7 @@ use crate::loader::{ExtensionInfo, LoadError, Policy, load};
 use crate::planner::plan_with_extension;
 use crate::rules::{HostBgpRules, HostPlanRule};
 use crate::storage::{Maintenance, RefreshOutcome, VersionedStorage};
+use crate::web::is_valid_name;
 use datafusion::common::{DataFusionError, plan_datafusion_err};
 use datafusion::execution::memory_pool::MemoryPool;
 use datafusion::execution::runtime_env::RuntimeEnv;
@@ -25,6 +26,7 @@ use rdf_fusion_execution::{
 };
 use rdf_fusion_ext_sdk::context::{Environment, HostServices, PlanContext};
 use rdf_fusion_ext_sdk::extension::{ImportOptions, RegisterFn, Registrar};
+use rdf_fusion_ext_sdk::http::HttpHandler;
 use rdf_fusion_ext_sdk::rules::{
     BgpReplacement, BgpRule, BgpView, QueryPlannerExtension,
 };
@@ -276,6 +278,15 @@ impl EngineBuilder {
             });
         }
 
+        let mut names = HashSet::new();
+        for (name, _) in &registrar.http_handlers {
+            if !is_valid_name(name) || !names.insert(name) {
+                return Err(error(plan_datafusion_err!(
+                    "The name '{name}' of an HTTP handler is invalid or used twice"
+                )));
+            }
+        }
+
         for spec in &self.object_stores {
             let factory = find(&registrar.object_stores, "object store", &spec.name)?;
             let registry = &self.runtime_env.object_store_registry;
@@ -485,6 +496,10 @@ impl Engine {
 
     pub fn extensions(&self) -> &[ExtensionInfo] {
         &self.extensions
+    }
+
+    pub fn http_handlers(&self) -> &[(String, Arc<dyn HttpHandler>)] {
+        &self.registrar.http_handlers
     }
 
     pub fn plan_context(&self) -> &PlanContext {

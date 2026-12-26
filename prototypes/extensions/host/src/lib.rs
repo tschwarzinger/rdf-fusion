@@ -8,3 +8,4 @@ pub mod storage;
 
 pub use engine::{Engine, EngineBuilder};
 pub use loader::{LoadError, Mismatch, Policy};
+pub mod web;

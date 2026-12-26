@@ -15,9 +15,11 @@ path = "src/main.rs"
 anyhow.workspace = true
 arrow.workspace = true
 async-trait.workspace = true
+axum.workspace = true
 clap.workspace = true
 datafusion.workspace = true
 futures.workspace = true
+http.workspace = true
 libloading.workspace = true
 object_store.workspace = true
 rdf-fusion.workspace = true
@@ -28,11 +30,14 @@ rdf-fusion-ext-sdk.workspace = true
 rdf-fusion-extensions.workspace = true
 rdf-fusion-logical.workspace = true
 rdf-fusion-storage.workspace = true
-tokio.workspace = true
+rdf-fusion-web.workspace = true
+tokio = { workspace = true, features = ["net", "signal"] }
+tower.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+bytes.workspace = true
 rdf-fusion-ext-usecases.workspace = true
 tempfile.workspace = true
