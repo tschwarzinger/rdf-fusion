@@ -447,15 +447,9 @@ impl<'a> SparqlParser<'a> {
         let mut limit = None;
         let mut offset = None;
         loop {
-            if self.parse_keyword("LIMIT") {
-                if limit.is_some() {
-                    break;
-                }
+            if limit.is_none() && self.parse_keyword("LIMIT") {
                 limit = Some(self.parse_integer_value()?);
-            } else if self.parse_keyword("OFFSET") {
-                if offset.is_some() {
-                    break;
-                }
+            } else if offset.is_none() && self.parse_keyword("OFFSET") {
                 offset = Some(self.parse_integer_value()?);
             } else {
                 break;

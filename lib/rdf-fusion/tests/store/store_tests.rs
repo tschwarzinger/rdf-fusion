@@ -619,6 +619,14 @@ async fn test_invalid_queries_are_rejected() -> Result<(), Box<dyn Error>> {
             "SELECT (COUNT(SUM(?o)) AS ?x) { ?s ?p ?o }",
             "Aggregates are not allowed",
         ),
+        (
+            "SELECT ?s { ?s ?p ?o FILTER(COUNT(?s) IN ()) }",
+            "Aggregates are not allowed",
+        ),
+        (
+            "SELECT ?s { ?s ?p ?o } LIMIT 1 LIMIT",
+            "expected end of input, found `LIMIT`",
+        ),
     ] {
         let Err(error) = store.query(query).await else {
             panic!("{query} was accepted.");

@@ -429,6 +429,12 @@ impl<'rewriter> ExpressionRewriter<'rewriter> {
         lhs: &ast::Expression,
         rhs: &[Spanned<ast::Expression>],
     ) -> Result<RdfFusionExprBuilder<'rewriter>, SparqlParseError> {
+        if rhs.is_empty() {
+            // The result does not depend on `lhs`, but it must be valid.
+            self.rewrite_scalar_expr(lhs)?;
+            return Ok(self.expr_builder_root.native_boolean_as_term(lit(false))?);
+        }
+
         let lhs = self.rewrite_internal(lhs)?;
         let expressions = rhs
             .iter()
