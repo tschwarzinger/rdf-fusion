@@ -854,8 +854,15 @@ impl GraphPatternRewriter {
                     }
                 }
             } else {
-                for ext in &extensions {
+                for (i, ext) in extensions.iter().enumerate() {
                     if let Some(expr_ast) = ext.expr_ast {
+                        // An expression can use the variables of the previous expressions.
+                        let assignment = |variable: &str| {
+                            extensions.iter().position(|other| {
+                                other.expr_ast.is_some()
+                                    && other.var_name.as_str() == variable
+                            })
+                        };
                         let mut non_agg_vars = std::collections::HashMap::new();
                         collect_non_aggregate_expr_variables(
                             self,
@@ -866,7 +873,11 @@ impl GraphPatternRewriter {
                             non_agg_vars.into_iter().collect();
                         sorted_vars.sort_unstable_by_key(|(v, _)| *v);
                         for (v, span) in sorted_vars {
-                            if !grouped_vars.contains(&v) {
+                            let is_valid = match assignment(v) {
+                                Some(position) => position < i,
+                                None => grouped_vars.contains(&v),
+                            };
+                            if !is_valid {
                                 return Err(SparqlParseError::new(
                                     span,
                                     format!(

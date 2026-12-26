@@ -90,6 +90,7 @@
         :join_with_computed_group
         :join_with_constant_group
         :strdt_of_concatenated_strings
+        :select_uses_previous_aggregate
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -665,3 +666,10 @@
          [ qt:query  <strdt_of_concatenated_strings.rq> ;
            qt:data   <strdt_of_concatenated_strings.ttl> ] ;
     mf:result  <strdt_of_concatenated_strings.srx> .
+
+:select_uses_previous_aggregate rdf:type mf:QueryEvaluationTest ;
+    mf:name "SELECT expression uses the variable of a previous aggregate" ;
+    mf:action
+         [ qt:query  <select_uses_previous_aggregate.rq> ;
+           qt:data   <select_uses_previous_aggregate.ttl> ] ;
+    mf:result  <select_uses_previous_aggregate.srx> .

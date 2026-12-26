@@ -620,6 +620,10 @@ async fn test_invalid_queries_are_rejected() -> Result<(), Box<dyn Error>> {
             "Aggregates are not allowed",
         ),
         (
+            "SELECT (?max AS ?x) (MAX(?o) AS ?max) { ?s ?p ?o }",
+            "Variable ?max is projected but not grouped or aggregated",
+        ),
+        (
             "SELECT ?s { ?s ?p ?o FILTER(COUNT(?s) IN ()) }",
             "Aggregates are not allowed",
         ),

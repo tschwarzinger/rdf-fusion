@@ -1,0 +1,2 @@
+PREFIX : <http://example.org/>
+SELECT (MAX(?o) AS ?max) (?max + 1 AS ?next) (?next * COUNT(?o) AS ?product) { ?s :p ?o }

@@ -1,0 +1,11 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+Projection: ENC_PT(max) AS max, ENC_PT(next) AS next, ENC_PT(product) AS product
+  Projection: max, next, product
+    Extend: variable=?product, expression=MUL(next, <guid>)
+      Extend: variable=?next, expression=ADD(max, Union 5:4:1)
+        Aggregate: groupBy=[[]], aggr=[[MAX(ENC_TF(o)) AS max, COUNT(o) AS <guid>]]
+          QuadPattern: triple_pattern=[?s <http://example.org/p> ?o]
