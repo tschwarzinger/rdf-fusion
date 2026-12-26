@@ -11,9 +11,10 @@ test.
 - **Hangs and crashes**: a deadlock of dynamic filters between nested hash joins, stack overflows for deeply nested
   inputs, and panics for dates, divisions, casts, language tags, and escape sequences.
 - **Wrong results**: property paths that are joined with other patterns, `NOT EXISTS` without shared variables,
-  outer variables in `EXISTS`, `ORDER BY` for large results and unions, sorting of numbers, filters above global
-  aggregates, `COUNT(DISTINCT ...)` from statistics, `OPTIONAL` filters with several encodings, errors in
-  `sameTerm`, `MIN`/`MAX` with dynamic filters or `NaN`, and truncated durations.
+  outer variables in `EXISTS`, `ORDER BY` for large results and unions, sorting of numbers, decimal
+  multiplications and divisions with zero or many decimal places, filters above global aggregates,
+  `COUNT(DISTINCT ...)` from statistics, `OPTIONAL` filters with several encodings, errors in `sameTerm`,
+  `MIN`/`MAX` with dynamic filters or `NaN`, and truncated durations.
 - **Internal errors**: `EXISTS` outside of filters, expressions with aggregates in `HAVING` and `ORDER BY`, `DISTINCT`
   with arbitrary sort conditions, repeated variables, and filters without columns.
 - **Updates**: the order of operations in Delta Lake transactions, `CLEAR NAMED`, and `USING` together with `WITH`.
@@ -53,6 +54,8 @@ RDF Fusion and Oxigraph differ, but the specification allows both or is unclear.
 
 None of these have been reported. See the issues with the owner `Oxigraph` for all of them.
 
+- Decimal multiplications and divisions raise an error if the result has too many decimal places, e.g., `0 / 2.5` or
+  `(1/3) * (1/3)`.
 - Alternatives in property paths (`:p|:p`) lose duplicates.
 - Zero-length paths of constants that are not part of the graph are missing.
 - `COUNT` is unbound if its expression raises an error for a solution.
@@ -73,6 +76,8 @@ None of these have been reported or checked against the latest upstream versions
 - `HashJoinExec` with `CollectLeft` and a dynamic filter waits forever for output partitions that are never polled.
 - The filter pushdown of semi joins finds the keys of the other side by name and not by the join condition. The query
   loses solutions.
+- The filter pushdown of aggregates passes a filter on a group such as `f(a) AS a` to the input column `a`. This is an
+  internal error or a wrong result. Unions have the same problem if the names of the inputs are in another order.
 - `optimize_projections` removes unused aggregates but reports that the plan has not changed. The schema of a parent
   join is then outdated.
 - `PushDownFilter` pushes filters without columns below global aggregates.

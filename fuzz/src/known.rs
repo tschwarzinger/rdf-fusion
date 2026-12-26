@@ -56,17 +56,21 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
                       the specification, an alternative is a UNION (e.g., :p|:p returns two solutions \
                       per triple)",
         kinds: &[FailureKind::WrongResult],
-        message: r"^(oxigraph|query|server|quads|update)\n(unexpected [^\n]*(\n|$))+",
+        message: r"^(oxigraph|query|server|quads|update)\n(unexpected [^\n]*(\n|$))+$",
         case: &[r"[^|]\|[^|]"],
         not_in_case: &[],
     },
     KnownIssue {
         id: "oxigraph-path-alternative-duplicates-in-aggregate",
         owner: Owner::Oxigraph,
-        description: "See oxigraph-path-alternative-duplicates. The solutions are aggregated",
+        description: "See oxigraph-path-alternative-duplicates and negated-property-set-duplicates. The \
+                      solutions are aggregated",
         kinds: &[FailureKind::WrongResult],
         message: r"^(oxigraph|query|server|quads|update)\n",
-        case: &[r"[^|]\|[^|]", r"(?i)\b(COUNT|SUM|AVG|GROUP_CONCAT)\s*\("],
+        case: &[
+            r"[^|]\|[^|]|!\s*(\^|:|<|a\b|\()",
+            r"(?i)\b(COUNT|SUM|AVG|GROUP_CONCAT)\s*\(",
+        ],
         not_in_case: &[],
     },
     KnownIssue {
@@ -75,7 +79,7 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         description: "The specification defines the solutions of a negated property set (e.g., !:p) as \
                       a set. Oxigraph returns a solution per triple",
         kinds: &[FailureKind::WrongResult],
-        message: r"^(oxigraph|query|server|quads|update)\n(missing [^\n]*(\n|$))+",
+        message: r"^(oxigraph|query|server|quads|update)\n(missing [^\n]*(\n|$))+$",
         case: &[r"!\s*(\^|:|<|a\b|\(\s*(\^|:|<|a\b|\)))"],
         not_in_case: &[],
     },
@@ -88,7 +92,12 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         kinds: &[FailureKind::WrongResult],
         message: r"^(oxigraph|query|server|quads|update)\n",
         case: &[
-            r#"[?*][\s)]*[|/][^{}.;]*\s(:|<|"|\d)|([?*]\s*\)*\s+(:|<|"|'|[-+.]?\d|true|false))|((:\w+|>|"\S*|\d|true|false)\s+[(^]*\s*([:<]|a\b)[^{}]*[*?]\s*\)*\s)"#,
+            // The operators must follow a path to not confuse them with multiplications.
+            concat!(
+                r#"(:\w*|>|\ba|\(\s*[(^!:<a]([^?$"{}]|\?[\s)/|])*\))\s*[?*][\s)]*[|/][^{}.;]*\s(:|<|"|\d)"#,
+                r#"|(:\w*|>|\ba|\(\s*[(^!:<a]([^?$"{}]|\?[\s)/|])*\))\s*[?*]\s*\)*\s+(:|<|"|'|[-+.]?\d|true|false)"#,
+                r#"|(:\w+|>|"\S*|\d|true|false)\s+[(^]*\s*([:<a][^{}]*)?(:\w*|>|\ba|\(\s*[(^!:<a]([^?$"{}]|\?[\s)/|])*\))\s*[?*]\s*\)*\s"#,
+            ),
         ],
         not_in_case: &[],
     },
@@ -150,6 +159,19 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         kinds: &[FailureKind::WrongResult],
         message: r"^(oxigraph|query|server|quads|update)\n",
         case: &[r"(?i)\bIN\s*\(\s*\)"],
+        not_in_case: &[],
+    },
+    KnownIssue {
+        id: "oxigraph-decimal-precision",
+        owner: Owner::Oxigraph,
+        description: "Oxigraph raises an error if the result of a multiplication or division has too \
+                      many decimal places. According to XPath, such results are rounded or truncated",
+        kinds: &[FailureKind::WrongResult],
+        message: r"^(oxigraph|query|server|quads|update)\n(?s).*unexpected [^\n]*decimal",
+        case: &[
+            r"(?i)\s[*/]\s|\bAVG\b",
+            r"\d\.\d|\s/\s|(?i)xsd:decimal|\bAVG\b",
+        ],
         not_in_case: &[],
     },
     KnownIssue {
@@ -449,7 +471,7 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         description: "Oxigraph does not use the longest match for tokens (e.g., it accepts GROUPBY, \
                       PREFIX:<p:>, GRAPH:{}, ?x<?a&&?b>?y, and - 1 as a literal)",
         kinds: &[FailureKind::Acceptance],
-        message: r"^(valid|memory)\n.*(row values defined here|found `(<[^>]*>|[A-Za-z0-9]{6,}|[A-Za-z]+:|-|\{|end of input)`|found `(true|false)[A-Za-z]+`|Prefix '(NAMED|SILENT)' not found|function or aggregate: (LIMIT|OFFSET)\d+|expected BY, found `BY(ASC|DESC))",
+        message: r"^(valid|memory)\n.*(row values defined here|found `(<[^>]*>|[A-Za-z0-9]{6,}|NOTIN|[A-Za-z]+:|-|\{|end of input)`|found `(true|false)[A-Za-z]+`|Prefix '(NAMED|SILENT)' not found|function or aggregate: (LIMIT|OFFSET)\d+|expected BY, found `BY(ASC|DESC))",
         case: &[],
         not_in_case: &[],
     },
