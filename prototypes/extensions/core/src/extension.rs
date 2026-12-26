@@ -11,8 +11,11 @@ pub const RDF_FUSION_VERSION: &str = env!("RF_RDF_FUSION_VERSION");
 pub const RUSTC_VERSION: &str = env!("RF_RUSTC_VERSION");
 pub const TARGET: &str = env!("RF_TARGET");
 
-/// The function that an extension implements. It returns the handlers with their names.
-pub type RegisterFn = fn() -> Result<Vec<(String, Arc<dyn HttpHandler>)>, FfiError>;
+/// The handlers of an extension with their names.
+pub type Handlers = Vec<(String, Arc<dyn HttpHandler>)>;
+
+/// The function that an extension implements.
+pub type RegisterFn = fn() -> Result<Handlers, FfiError>;
 
 /// Implements [`Manifest::register`] for an extension.
 ///

@@ -2,6 +2,7 @@
 
 use async_trait::async_trait;
 use http::{HeaderValue, Method, StatusCode, header};
+use rdf_fusion_ext_core::extension::Handlers;
 use rdf_fusion_ext_core::http::{Body, HttpClient, HttpHandler, Request, Response};
 use rdf_fusion_ext_core::object::FfiError;
 use serde_json::Value;
@@ -9,7 +10,7 @@ use std::sync::Arc;
 
 rdf_fusion_ext_core::export_web_extension!("yasgui", register);
 
-fn register() -> Result<Vec<(String, Arc<dyn HttpHandler>)>, FfiError> {
+fn register() -> Result<Handlers, FfiError> {
     Ok(vec![("yasgui".to_owned(), Arc::new(Yasgui))])
 }
 
