@@ -44,7 +44,9 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
                       returns a solution if no graph matches, and does not bind the graph",
         kinds: &[FailureKind::WrongResult],
         message: r"^(oxigraph|query|server|quads|update)\n",
-        case: &[r"(?i)\bGRAPH\s+\S+\s*\{[\s{]*(\}|FILTER\b|BIND\b|OPTIONAL\b|MINUS\b)"],
+        case: &[
+            r"(?i)\bGRAPH\s+\S+\s*\{[\s{]*(\}|FILTER\b|BIND\b|OPTIONAL\b|MINUS\b)|\bGRAPH\s.*\bUNION\s*\{[\s{]*(\}|FILTER\b|BIND\b|OPTIONAL\b|MINUS\b)",
+        ],
         not_in_case: &[],
     },
     KnownIssue {
@@ -56,6 +58,15 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         kinds: &[FailureKind::WrongResult],
         message: r"^(oxigraph|query|server|quads|update)\n(unexpected [^\n]*(\n|$))+",
         case: &[r"[^|]\|[^|]"],
+        not_in_case: &[],
+    },
+    KnownIssue {
+        id: "oxigraph-path-alternative-duplicates-in-aggregate",
+        owner: Owner::Oxigraph,
+        description: "See oxigraph-path-alternative-duplicates. The solutions are aggregated",
+        kinds: &[FailureKind::WrongResult],
+        message: r"^(oxigraph|query|server|quads|update)\n",
+        case: &[r"[^|]\|[^|]", r"(?i)\b(COUNT|SUM|AVG|GROUP_CONCAT)\s*\("],
         not_in_case: &[],
     },
     KnownIssue {
@@ -144,10 +155,10 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
     KnownIssue {
         id: "oxigraph-substr-out-of-range",
         owner: Owner::Oxigraph,
-        description: "Oxigraph raises an error for SUBSTR with the smallest integer",
+        description: "Oxigraph raises an error for SUBSTR with the smallest or largest integer",
         kinds: &[FailureKind::WrongResult],
         message: r"^(oxigraph|query|server|quads|update)\n",
-        case: &[r"(?i)\bSUBSTR\b", r"-9223372036854775808"],
+        case: &[r"(?i)\bSUBSTR\b", r"922337203685477580[78]"],
         not_in_case: &[],
     },
     KnownIssue {
@@ -385,6 +396,15 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         not_in_case: &[],
     },
     KnownIssue {
+        id: "oxigraph-projection-of-renamed-group",
+        owner: Owner::Oxigraph,
+        description: "Oxigraph accepts the projection of ?x with GROUP BY (?x AS ?y). Only ?y is grouped",
+        kinds: &[FailureKind::Acceptance],
+        message: r"^(valid|memory)\n.*is projected but not grouped or aggregated",
+        case: &[r"(?i)GROUP\s*BY[^{}]*\(\s*[?$]\w+\s*AS\b"],
+        not_in_case: &[],
+    },
+    KnownIssue {
         id: "sparql-12-repeated-unary-operators",
         owner: Owner::Disputed,
         description: "RDF Fusion accepts repeated unary operators such as !!?x. The grammar of SPARQL \
@@ -429,7 +449,7 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         description: "Oxigraph does not use the longest match for tokens (e.g., it accepts GROUPBY, \
                       PREFIX:<p:>, GRAPH:{}, ?x<?a&&?b>?y, and - 1 as a literal)",
         kinds: &[FailureKind::Acceptance],
-        message: r"^(valid|memory)\n.*(row values defined here|found `(<[^>]*>|[A-Za-z0-9]{6,}|[A-Za-z]+:|-|\{|end of input)`|found `(true|false)[A-Za-z]+`|Prefix 'NAMED' not found|function or aggregate: (LIMIT|OFFSET)\d+|expected BY, found `BY(ASC|DESC))",
+        message: r"^(valid|memory)\n.*(row values defined here|found `(<[^>]*>|[A-Za-z0-9]{6,}|[A-Za-z]+:|-|\{|end of input)`|found `(true|false)[A-Za-z]+`|Prefix '(NAMED|SILENT)' not found|function or aggregate: (LIMIT|OFFSET)\d+|expected BY, found `BY(ASC|DESC))",
         case: &[],
         not_in_case: &[],
     },
@@ -525,7 +545,7 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         description: "RDF Fusion rejects SELECT (1 AS ?x) if the pattern contains ?x, even if ?x is not \
                       visible because of a GROUP BY",
         kinds: &[FailureKind::Acceptance],
-        message: r"^valid\n.*already (in-scope and cannot be reassigned|exists in schema)",
+        message: r"^(valid|memory)\n.*already (in-scope and cannot be reassigned|exists in schema)",
         case: &[r"(?i)GROUP\s*BY|COUNT|SUM|AVG|MIN|MAX|SAMPLE|GROUP_CONCAT"],
         not_in_case: &[],
     },

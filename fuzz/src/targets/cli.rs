@@ -226,7 +226,9 @@ impl CliCase {
                     String::from_utf8_lossy(&response.body)
                 ))
             };
-            check_results("server", data, oxigraph, query, actual)?;
+            // The server resolves relative IRIs against a fixed base IRI.
+            let query = format!("BASE <http://localhost:7878> {query}");
+            check_results("server", data, oxigraph, &query, actual)?;
         }
         if let Ok(Some(status)) = server.try_wait() {
             return Err(internal_error("serve", format!("exited early: {status}")));
