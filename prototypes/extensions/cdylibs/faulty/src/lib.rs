@@ -3,7 +3,8 @@
 //! The variable `FAULT` selects a fault while the library is loaded. The predicates
 //! `<http://example.org/fault/...>` and the functions `ext:fault-...` select a fault at runtime.
 
-use arrow::array::{Array, RecordBatch};
+use arrow::array::{Array, AsArray, RecordBatch};
+use arrow::compute::filter_record_batch;
 use async_trait::async_trait;
 use datafusion::common::{exec_err, plan_err};
 use datafusion::execution::SendableRecordBatchStream;
@@ -15,6 +16,7 @@ use rdf_fusion_ext_sdk::Result;
 use rdf_fusion_ext_sdk::abi::{HostApi, MAGIC, Manifest, Str, Tier, status};
 use rdf_fusion_ext_sdk::context::{Environment, HostServices};
 use rdf_fusion_ext_sdk::extension::{Registrar, export, manifest};
+use rdf_fusion_ext_sdk::filter::ScanFilter;
 use rdf_fusion_ext_sdk::index::{Index, IndexFactory, IndexMaintainer};
 use rdf_fusion_ext_sdk::rules::{BgpReplacement, BgpRule, BgpView};
 use rdf_fusion_ext_sdk::scan::{BoundScan, Pushdown, Scan, ScanRequest, ScanSource};
@@ -215,6 +217,7 @@ impl ScanSource for FaultSource {
             batch: RecordBatch::try_new(schema, vec![value])?,
             environment: self.environment.clone(),
             services: Arc::clone(&self.services),
+            filters: Vec::new(),
         })))
     }
 }
@@ -225,6 +228,7 @@ struct FaultScan {
     batch: RecordBatch,
     environment: Environment,
     services: Arc<dyn HostServices>,
+    filters: Vec<ScanFilter>,
 }
 
 #[async_trait]
@@ -237,19 +241,25 @@ impl Scan for FaultScan {
         self.batch.schema()
     }
 
-    async fn bind(&self, _: Pushdown) -> Result<Arc<dyn BoundScan>> {
+    async fn bind(&self, pushdown: Pushdown) -> Result<Arc<dyn BoundScan>> {
         assert_ne!(self.fault, "bind-panic", "panic in bind");
-        Ok(Arc::new(self.clone()))
+        Ok(Arc::new(Self {
+            filters: pushdown.filters,
+            ..self.clone()
+        }))
     }
 }
 
-/// Reports to the host when the stream is dropped.
-struct ReportDrop(Arc<dyn HostServices>);
+const WAIT_TIMEOUT: Duration = Duration::from_millis(300);
 
-impl Drop for ReportDrop {
-    fn drop(&mut self) {
-        self.0.log(2, "faulty", "stream dropped");
+fn evaluate(filters: &[ScanFilter], batch: &RecordBatch) -> Result<RecordBatch> {
+    let mut batch = batch.clone();
+    for filter in filters {
+        let mask = filter.expr.evaluate(&batch)?;
+        let mask = mask.into_array(batch.num_rows())?;
+        batch = filter_record_batch(&batch, mask.as_boolean())?;
     }
+    Ok(batch)
 }
 
 thread_local! {
@@ -267,12 +277,14 @@ impl BoundScan for FaultScan {
             "stream-error" => {
                 stream::iter([Ok(batch), exec_err!("error in stream")]).boxed()
             }
-            // Never ends, but reacts to cancellation.
+            // Never ends. The reservation shows the host whether the stream still exists.
             "endless" => {
-                let guard = ReportDrop(Arc::clone(&self.services));
+                let pool = &self.environment.runtime_env.memory_pool;
+                let reservation = MemoryConsumer::new("faulty").register(pool);
+                reservation.try_grow(1)?;
                 stream::repeat(batch)
                     .then(move |batch| {
-                        let _guard = &guard;
+                        let _reservation = &reservation;
                         async move {
                             tokio::time::sleep(Duration::from_millis(1)).await;
                             Ok(batch)
@@ -306,6 +318,31 @@ impl BoundScan for FaultScan {
                         Ok(batch.clone())
                     })
                     .boxed()
+            }
+            // Checks for a new version of the filters before each batch.
+            "live-filter" => {
+                let filters = self.filters.clone();
+                stream::repeat(batch)
+                    .map(move |batch| {
+                        for live in filters.iter().filter_map(|f| f.live.as_ref()) {
+                            live.refresh();
+                        }
+                        evaluate(&filters, &batch)
+                    })
+                    .boxed()
+            }
+            // Waits for complete filters, but not forever.
+            "wait-for-filter" => {
+                let filters = self.filters.clone();
+                stream::once(async move {
+                    for live in filters.iter().filter_map(|f| f.live.as_ref()) {
+                        let wait = live.wait_complete();
+                        // Without the filter, the scan returns all rows.
+                        let _ = tokio::time::timeout(WAIT_TIMEOUT, wait).await;
+                    }
+                    evaluate(&filters, &batch)
+                })
+                .boxed()
             }
             "logging" => {
                 tracing::error!("message of the extension via tracing");

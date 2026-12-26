@@ -38,7 +38,7 @@ fn mismatches_are_reported() {
             &[],
             "ABI version: the extension uses '2', but '1' is required",
         ),
-        ("struct-size", &[], "ABI version"),
+        ("struct-size", &[], "size of the manifest"),
         (
             "target",
             &[],
@@ -238,32 +238,47 @@ fn single_threaded_runtime_of_the_host() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn cancellation_reaches_the_extension() {
-    let engine = faulty().build().await;
-    let QueryResults::Solutions(mut solutions) =
-        engine.query(&fault("endless")).await.expect("Valid query")
-    else {
+    let runtime_env = rdf_fusion_execution::default_runtime_env_builder()
+        .with_memory_pool(Arc::new(GreedyMemoryPool::new(1024 * 1024 * 1024)))
+        .build_arc()
+        .expect("Valid runtime");
+    let pool = Arc::clone(&runtime_env.memory_pool);
+    let setup = faulty().with(|builder| builder.with_runtime_env(runtime_env));
+    let engine = setup.build().await;
+    // The streams of the extension hold a reservation until they are dropped. Tasks of the host may
+    // still run for a short time after the result has been dropped.
+    let assert_dropped = async || {
+        for _ in 0..500 {
+            if pool.reserved() == 0 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("The stream of the extension still exists");
+    };
+
+    let results = engine.query(&fault("endless")).await.expect("Valid query");
+    let QueryResults::Solutions(mut solutions) = results else {
         panic!("Expected solutions");
     };
-    solutions
-        .next()
-        .await
-        .expect("Is endless")
-        .expect("Is valid");
-    // The plan holds the extension object, so the count shows whether the stream was dropped.
-    let started = datafusion::common::instant::Instant::now();
+    let solution = solutions.next().await.expect("Is endless");
+    solution.expect("Is valid");
+    assert_ne!(pool.reserved(), 0);
     drop(solutions);
-    assert!(started.elapsed() < Duration::from_secs(1));
+    assert_dropped().await;
 
     let limited = format!("{} LIMIT 150", fault("endless"));
-    let result =
-        tokio::time::timeout(Duration::from_secs(20), try_csv(&engine, &limited));
-    let result = result.await.expect("Is cancelled").expect("Valid query");
+    let timeout = Duration::from_secs(20);
+    let result = tokio::time::timeout(timeout, try_csv(&engine, &limited)).await;
+    let result = result.expect("Is cancelled").expect("Valid query");
     assert_eq!(result.trim().lines().count(), 151);
+    assert_dropped().await;
 
     let timeout = Duration::from_millis(50);
     let endless = fault("endless");
     let result = tokio::time::timeout(timeout, try_csv(&engine, &endless)).await;
     assert!(result.is_err());
+    assert_dropped().await;
     assert_works(&engine).await;
 }
 
