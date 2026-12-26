@@ -45,7 +45,10 @@ pub struct PushdownArgs {
 }
 
 pub fn data() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../bench/data/bsbm-1000")
+    let products = std::env::var("BSBM_PRODUCTS").unwrap_or_else(|_| "1000".to_owned());
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../bench/data")
+        .join(format!("bsbm-{products}"))
 }
 
 fn parquet_directory() -> PathBuf {
@@ -68,7 +71,11 @@ pub async fn prepare() -> anyhow::Result<()> {
             "string"
                 .parse()
                 .map_err(|_| anyhow::anyhow!("Invalid encoding"))?,
-            context.options().storage.parquet.sort_orders.clone(),
+            // Both are necessary for switching the quad table at runtime.
+            ["NATIVE(GPOS)", "NATIVE(GSPO)", "NATIVE(GOSP)"]
+                .map(|order| order.parse())
+                .into_iter()
+                .collect::<Result<_, _>>()?,
         )?;
         let input =
             Url::from_file_path(std::fs::canonicalize(data().join("dataset.nt"))?);
@@ -173,6 +180,8 @@ fn variants(hdt: bool) -> Vec<(&'static str, Mode, ScanTransport)> {
     let default = ScanOptions::default();
     let mut result = vec![
         ("compiled in", Mode::Static, ScanTransport::default()),
+        // Shows the noise.
+        ("compiled in, again", Mode::Static, ScanTransport::default()),
         (
             "FFI_ExecutionPlan",
             Mode::Dynamic,
@@ -263,19 +272,24 @@ pub async fn pushdown(args: &PushdownArgs) -> anyhow::Result<()> {
     }
 
     println!(
-        "| Template | Variant | Median [ms] | Noise | vs. compiled in | Rows | MB |"
+        "| Template | Variant | Median [ms] | Planning [ms] | Noise | vs. compiled in | Rows | MB |"
     );
-    println!("| --- | --- | --: | --: | --: | --: | --: |");
-    let mut totals = vec![(0.0, 0, 0); engines.len()];
+    println!("| --- | --- | --: | --: | --: | --: | --: | --: |");
+    let mut totals = vec![(0.0, 0.0, 0, 0); engines.len()];
     for (template, queries) in &queries {
         let mut times = vec![Vec::new(); engines.len()];
+        let mut planning = vec![Vec::new(); engines.len()];
         let mut scans = vec![Scanned::default(); engines.len()];
         for repetition in 0..=args.repetitions {
-            for query in queries {
+            for (position, query) in queries.iter().enumerate() {
                 let mut expected = None;
-                for (idx, (name, engine)) in engines.iter().enumerate() {
+                for offset in 0..engines.len() {
+                    // Each variant runs at each position.
+                    let idx = (offset + repetition + position) % engines.len();
+                    let (name, engine) = &engines[idx];
                     let started = Instant::now();
                     let (results, plan) = engine.explain(query).await?;
+                    let planned = started.elapsed().as_secs_f64() * 1000.0;
                     let rows = drain(results).await?;
                     let elapsed = started.elapsed().as_secs_f64() * 1000.0;
                     anyhow::ensure!(
@@ -291,6 +305,7 @@ pub async fn pushdown(args: &PushdownArgs) -> anyhow::Result<()> {
                         }
                     } else {
                         times[idx].push(elapsed);
+                        planning[idx].push(planned);
                     }
                 }
             }
@@ -301,23 +316,25 @@ pub async fn pushdown(args: &PushdownArgs) -> anyhow::Result<()> {
         let mut baseline = None;
         for (idx, (name, _)) in engines.iter().enumerate() {
             let (value, noise) = median(&mut times[idx]);
+            let (plan, _) = median(&mut planning[idx]);
             let baseline = *baseline.get_or_insert(value);
             println!(
-                "| {template} | {name} | {value:.2} | {:.0}% | {:+.0}% | {} | {:.2} |",
+                "| {template} | {name} | {value:.2} | {plan:.2} | {:.0}% | {:+.0}% | {} | {:.2} |",
                 noise * 100.0,
                 (value / baseline - 1.0) * 100.0,
                 scans[idx].rows / queries.len(),
                 scans[idx].bytes as f64 / queries.len() as f64 / 1e6,
             );
             totals[idx].0 += value;
-            totals[idx].1 += scans[idx].rows / queries.len();
-            totals[idx].2 += scans[idx].bytes / queries.len();
+            totals[idx].1 += plan;
+            totals[idx].2 += scans[idx].rows / queries.len();
+            totals[idx].3 += scans[idx].bytes / queries.len();
         }
     }
     let baseline = totals.first().context("No variant")?.0;
-    for ((name, _), (time, rows, bytes)) in engines.iter().zip(totals) {
+    for ((name, _), (time, plan, rows, bytes)) in engines.iter().zip(totals) {
         println!(
-            "| **sum** | {name} | {time:.2} | | {:+.0}% | {rows} | {:.2} |",
+            "| **sum** | {name} | {time:.2} | {plan:.2} | | {:+.0}% | {rows} | {:.2} |",
             (time / baseline - 1.0) * 100.0,
             bytes as f64 / 1e6
         );

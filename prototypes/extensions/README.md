@@ -45,6 +45,12 @@ RDF_FUSION_EXT_OUTSIDE=$PWD/outside/rust/target/debug/libext_outside.so \
 
 ```shell
 cargo build --release --workspace
-target/release/rdf-fusion-ext-bench prepare
+# The same layout as in `bench/justfile`.
+RDF_FUSION_STORAGE_PARQUET_PAGE_STATISTICS_COLUMNS=3 \
+  DATAFUSION_EXECUTION_PARQUET_DATA_PAGE_ROW_COUNT_LIMIT=8192 \
+  DATAFUSION_EXECUTION_PARQUET_MAX_ROW_GROUP_SIZE=131072 \
+  target/release/rdf-fusion-ext-bench prepare
 target/release/rdf-fusion-ext-bench pushdown explore
+# Uses `bench/data/bsbm-10000`, see `just bench prepare-bsbm 10000`.
+BSBM_PRODUCTS=10000 target/release/rdf-fusion-ext-bench pushdown bi
 ```
