@@ -521,6 +521,41 @@ async fn test_delete_where_with_graph_variable() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Graphs that are created within an update are visible to the following operations.
+#[tokio::test]
+async fn test_named_graphs_of_transaction() -> Result<(), Box<dyn Error>> {
+    const G1: &str = "http://example.com/g1";
+    for encoding in [
+        QuadStorageEncodingName::PlainTerm,
+        QuadStorageEncodingName::ObjectId,
+    ] {
+        for (operations, expected) in [
+            ("DROP NAMED", 1),
+            ("DROP ALL", 0),
+            ("CLEAR NAMED", 1),
+            (
+                "DROP NAMED; INSERT DATA { GRAPH <http://example.com/g1> { <a:b> <a:b> 1 } }",
+                2,
+            ),
+        ] {
+            let store = delta_store(encoding).await?;
+            store
+                .update(
+                    "INSERT DATA {
+                        <a:b> <a:b> 1 .
+                        GRAPH <http://example.com/g0> { <a:b> <a:b> 1 }
+                    }",
+                )
+                .await?;
+            store
+                .update(&format!("ADD DEFAULT TO <{G1}>; {operations}"))
+                .await?;
+            assert_eq!(store.len().await?, expected, "{operations}");
+        }
+    }
+    Ok(())
+}
+
 /// The quads must be inserted after the target graph has been cleared.
 #[tokio::test]
 async fn test_copy_keeps_the_order_of_the_operations() -> Result<(), Box<dyn Error>> {
