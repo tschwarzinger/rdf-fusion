@@ -8,7 +8,7 @@ use datafusion::physical_plan::{ExecutionPlan, displayable};
 use rdf_fusion_ext_host::{Engine, EngineBuilder};
 use rdf_fusion_ext_sdk::extension::ImportOptions;
 use rdf_fusion_ext_sdk::filter::FilterFormat;
-use rdf_fusion_ext_sdk::scan_exec::{ExtensionScanExec, FilterMode, ScanOptions};
+use rdf_fusion_ext_sdk::scan_exec::{FilterMode, ScanOptions};
 use rdf_fusion_ext_sdk::storage::ScanTransport;
 use std::fmt::Write;
 use std::sync::Arc;
@@ -22,6 +22,10 @@ const MODES: [FilterMode; 6] = [
     FilterMode::Late(FilterFormat::Columns),
     FilterMode::Late(FilterFormat::Protobuf),
 ];
+
+/// The last join has two columns and few rows on the build side.
+const TWO_COLUMNS: &str =
+    "SELECT ?x ?y { ?x a ex:Rare ; ex:next ?y ; ex:label ?l . ?y ex:label ?l }";
 
 /// Contains unbound variables in optional parts, duplicates, and different numbers of matches.
 fn data() -> String {
@@ -100,15 +104,6 @@ fn sorted(csv: &str) -> Vec<&str> {
     lines
 }
 
-fn scans(plan: &Arc<dyn ExecutionPlan>, visit: &mut impl FnMut(&ExtensionScanExec)) {
-    if let Some(scan) = plan.downcast_ref::<ExtensionScanExec>() {
-        visit(scan);
-    }
-    for child in plan.children() {
-        scans(child, visit);
-    }
-}
-
 async fn assert_queries(engine: &Engine, expected: &[String], context: &str) {
     for (query, expected) in QUERIES.iter().zip(expected) {
         let query = format!("PREFIX ex: <http://example.org/> {query}");
@@ -176,6 +171,13 @@ async fn filters_reach_the_extension() {
     let builder = EngineBuilder::new().expect("Valid environment");
     write_parquet(builder, &data(), &url, "string", &["GSPO", "GPOS"]).await;
 
+    let compiled = Setup::new(Mode::Static, "ext_storage", |registrar, services| {
+        rdf_fusion_ext_usecases::parquet_storage::register(registrar, services)
+    });
+    let compiled = compiled.with(|builder| {
+        configure(builder, false).with_extension_storage("parquet", url.as_str())
+    });
+    let compiled = compiled.build().await;
     for filters in MODES {
         let scan = ScanOptions {
             filters,
@@ -186,14 +188,47 @@ async fn filters_reach_the_extension() {
             ..ImportOptions::default()
         };
         let engine = setup(&url, options, scan, false).build().await;
+        // The number of scanned rows is not deterministic with a limit.
+        let queries = QUERIES.iter().filter(|query| !query.contains("LIMIT"));
+        for query in queries.chain([&TWO_COLUMNS]) {
+            let query = format!("PREFIX ex: <http://example.org/> {query}");
+            let (expected, plan) = scanned_rows(&compiled, &query).await;
+            let (actual, _) = scanned_rows(&engine, &query).await;
+            if query.contains(TWO_COLUMNS) {
+                assert!(plan.contains("struct("), "{plan}");
+            }
+            // Hash joins with a large build side use their hash table as filter. It cannot leave
+            // the host. The extension only receives the range.
+            let is_transferable = !plan.contains("hash_lookup");
+            match filters {
+                FilterMode::Live(_) | FilterMode::Late(_) if is_transferable => {
+                    assert_eq!(actual, expected, "{filters:?} {query}");
+                }
+                _ => assert!(actual >= expected, "{filters:?} {query}"),
+            }
+        }
+        // The selective join must depend on the mode. Otherwise, the test proves nothing.
         let query = format!("PREFIX ex: <http://example.org/> {}", QUERIES[0]);
-        let (results, plan) = engine.explain(&query).await.expect("Valid query");
-        common::to_csv(results).await.expect("Valid query");
-        let mut fetched = 0;
-        scans(&plan, &mut |scan| fetched += scan.fetched_snapshots());
-        println!(
-            "{filters:?}: fetched={fetched}\n{}",
-            displayable(plan.as_ref()).indent(false)
-        );
+        let (rows, _) = scanned_rows(&engine, &query).await;
+        let has_filter = matches!(filters, FilterMode::Live(_) | FilterMode::Late(_));
+        assert_eq!(rows < 100, has_filter, "{filters:?}: {rows}");
     }
+}
+
+/// Executes the query and returns the number of rows that all scans return and the plan.
+async fn scanned_rows(engine: &Engine, query: &str) -> (usize, String) {
+    fn sum(plan: &Arc<dyn ExecutionPlan>) -> usize {
+        let children = plan.children();
+        if children.is_empty() {
+            let metrics = plan.metrics().unwrap_or_default();
+            return metrics.output_rows().unwrap_or(0);
+        }
+        children.into_iter().map(sum).sum()
+    }
+    let (results, plan) = engine.explain(query).await.expect("Valid query");
+    common::to_csv(results).await.expect("Valid query");
+    (
+        sum(&plan),
+        displayable(plan.as_ref()).indent(true).to_string(),
+    )
 }

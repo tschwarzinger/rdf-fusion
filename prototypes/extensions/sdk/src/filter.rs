@@ -606,6 +606,9 @@ pub struct FfiScanFilter {
     pub snapshot: FfiFilterSnapshot,
     /// The columns that the filter may use, now or later.
     pub columns: SVec<u32>,
+    /// Whether the filter comes from another operator (e.g., a hash join), even if it does not change
+    /// anymore. Scans use such filters more often, as the values are only known at runtime.
+    pub is_dynamic: bool,
     /// Only set if the filter may still change.
     pub live: crate::data::FfiOption<FfiLiveFilter>,
 }
@@ -624,6 +627,7 @@ impl FfiScanFilter {
         Ok(Self {
             snapshot: FfiFilterSnapshot::try_new(&filter.expr, filter.format)?,
             columns: columns.into_iter().collect(),
+            is_dynamic: filter.is_dynamic(),
             live: live.into(),
         })
     }
@@ -632,12 +636,13 @@ impl FfiScanFilter {
         let Self {
             snapshot,
             columns,
+            is_dynamic,
             live,
         } = self;
         let expr = snapshot.into_expr(schema)?;
-        let Some(live) = Option::<FfiLiveFilter>::from(live) else {
+        if !is_dynamic {
             return Ok(ScanFilter { expr, live: None });
-        };
+        }
         let children = columns
             .iter()
             .map(|idx| {
@@ -646,6 +651,13 @@ impl FfiScanFilter {
             })
             .collect();
         let mirror = Arc::new(DynamicFilterPhysicalExpr::new(children, expr));
+        let Some(live) = Option::<FfiLiveFilter>::from(live) else {
+            mirror.mark_complete();
+            return Ok(ScanFilter {
+                expr: mirror,
+                live: None,
+            });
+        };
         Ok(ScanFilter {
             expr: Arc::clone(&mirror) as _,
             live: Some(Arc::new(FilterMirror {
