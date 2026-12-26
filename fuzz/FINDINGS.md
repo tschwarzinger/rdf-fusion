@@ -13,7 +13,7 @@ test.
 - **Wrong results**: property paths that are joined with other patterns, `NOT EXISTS` without shared variables,
   outer variables in `EXISTS`, `ORDER BY` for large results and unions, sorting of numbers, decimal
   multiplications and divisions with zero or many decimal places, filters above global aggregates,
-  `COUNT(DISTINCT ...)` from statistics, `OPTIONAL` filters with several encodings, errors in `sameTerm`,
+  `COUNT(DISTINCT ...)` from statistics, `OPTIONAL` filters with several encodings, errors in `sameTerm`, `STRDT`/`STRLANG` of concatenated strings,
   `MIN`/`MAX` with dynamic filters or `NaN`, and truncated durations.
 - **Internal errors**: `EXISTS` outside of filters, expressions with aggregates in `HAVING` and `ORDER BY`, `DISTINCT`
   with arbitrary sort conditions, repeated variables, and filters without columns.
@@ -54,6 +54,7 @@ RDF Fusion and Oxigraph differ, but the specification allows both or is unclear.
 
 None of these have been reported. See the issues with the owner `Oxigraph` for all of them.
 
+- Nested groups in `GRAPH ?g { ... }` already bind `?g`. For example, `MINUS` treats it as a shared variable.
 - Decimal multiplications and divisions raise an error if the result has too many decimal places, e.g., `0 / 2.5` or
   `(1/3) * (1/3)`.
 - Alternatives in property paths (`:p|:p`) lose duplicates.

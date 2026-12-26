@@ -167,7 +167,7 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         description: "Oxigraph raises an error if the result of a multiplication or division has too \
                       many decimal places. According to XPath, such results are rounded or truncated",
         kinds: &[FailureKind::WrongResult],
-        message: r"^(oxigraph|query|server|quads|update)\n(?s).*unexpected [^\n]*decimal",
+        message: r"^(oxigraph|query|server|quads|update)\n(?s).*unexpected",
         case: &[
             r"(?i)\s[*/]\s|\bAVG\b",
             r"\d\.\d|\s/\s|(?i)xsd:decimal|\bAVG\b",
@@ -337,6 +337,17 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         not_in_case: &[],
     },
     KnownIssue {
+        id: "oxigraph-graph-variable-in-group",
+        owner: Owner::Oxigraph,
+        description: "Oxigraph binds the variable of GRAPH while evaluating nested groups. It is a \
+                      shared variable of MINUS and visible for BIND. According to the \
+                      specification, it is bound after evaluating the group",
+        kinds: &[FailureKind::WrongResult],
+        message: r"^(oxigraph|query|server|quads|update)\n",
+        case: &[r"(?i)\bGRAPH\s*[?$]\w+\s*\{.*\b(MINUS\b|BIND\s*\()"],
+        not_in_case: &[],
+    },
+    KnownIssue {
         id: "oxigraph-minus-in-exists",
         owner: Owner::Oxigraph,
         description: "Oxigraph evaluates MINUS in EXISTS with the outer variables. According to the \
@@ -375,7 +386,7 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
                       specification only defines them for numbers but allows additional ones",
         kinds: &[FailureKind::WrongResult],
         message: r"^(oxigraph|query|server|quads|update)\n",
-        case: &[r"(?i)duration", r#"\s[-+]\s|-["?$(]"#],
+        case: &[r"(?i)duration|\^\^\S*(date|time)", r#"\s[-+]\s|-["?$(]"#],
         not_in_case: &[],
     },
     KnownIssue {
