@@ -6,14 +6,18 @@
 //! this module convert between both names. They are only used if a custom family exists and become
 //! obsolete once RDF Fusion allows families whose id is known at runtime.
 
-use arrow::array::{Array, ArrayRef, make_array};
-use arrow::datatypes::{DataType, Field, FieldRef};
+use arrow::array::{Array, ArrayRef, BooleanArray, make_array};
+use arrow::datatypes::{DataType, Field, FieldRef, Schema};
 use datafusion::common::ScalarValue;
 use datafusion::logical_expr::function::{AccumulatorArgs, StateFieldsArgs};
 use datafusion::logical_expr::type_coercion::functions::fields_with_udf;
 use datafusion::logical_expr::{
-    Accumulator, AggregateUDF, AggregateUDFImpl, ColumnarValue, ReturnFieldArgs,
-    ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl, Signature,
+    Accumulator, AggregateUDF, AggregateUDFImpl, ColumnarValue, EmitTo,
+    GroupsAccumulator, ReturnFieldArgs, ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl,
+    Signature,
+};
+use datafusion::physical_expr::{
+    GroupsAccumulatorAdapter, PhysicalExpr, PhysicalSortExpr,
 };
 use rdf_fusion_common::DFResult;
 use rdf_fusion_encoding::typed_family::TypedFamilyId;
@@ -93,10 +97,27 @@ fn relabel_array(array: &ArrayRef, data_type: DataType) -> DFResult<ArrayRef> {
     Ok(make_array(unsafe { data.build_unchecked() }))
 }
 
+/// Replaces the names in the type of the field by those of `encodings`.
+pub fn relabel_field(field: &FieldRef, encodings: &RdfFusionEncodings) -> FieldRef {
+    match has_custom_families(encodings) {
+        true => Labels(encodings.clone()).field(field),
+        false => Arc::clone(field),
+    }
+}
+
+/// Whether the names in the values (and not only in the types) are replaced.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ValueNames {
+    Replace,
+    /// The function accepts any names and returns the announced type.
+    Keep,
+}
+
 /// Wraps `function` such that its arguments and results use the names of `encodings`.
 pub fn relabel_scalar(
     function: Arc<ScalarUDF>,
     encodings: &RdfFusionEncodings,
+    values: ValueNames,
 ) -> Arc<ScalarUDF> {
     if !has_custom_families(encodings) {
         return function;
@@ -104,21 +125,26 @@ pub fn relabel_scalar(
     Arc::new(ScalarUDF::new_from_impl(RelabelledScalar {
         inner: function,
         labels: Labels(encodings.clone()),
+        values,
     }))
 }
 
 /// Wraps `function` such that its arguments and results use the names of `encodings`.
+///
+/// `with_groups` adds a [`GroupsAccumulator`] to functions that only have an [`Accumulator`].
 pub fn relabel_aggregate(
     function: Arc<AggregateUDF>,
     encodings: &RdfFusionEncodings,
+    with_groups: bool,
 ) -> Arc<AggregateUDF> {
-    if !has_custom_families(encodings) {
+    if !has_custom_families(encodings) && !with_groups {
         return function;
     }
     Arc::new(AggregateUDF::new_from_impl(RelabelledAggregate {
         signature: Signature::user_defined(function.signature().volatility),
         inner: function,
         labels: Labels(encodings.clone()),
+        with_groups,
     }))
 }
 
@@ -144,6 +170,7 @@ macro_rules! compare_by_inner {
 struct RelabelledScalar {
     inner: Arc<ScalarUDF>,
     labels: Labels,
+    values: ValueNames,
 }
 
 compare_by_inner!(RelabelledScalar);
@@ -183,6 +210,9 @@ impl ScalarUDFImpl for RelabelledScalar {
     }
 
     fn invoke_with_args(&self, args: ScalarFunctionArgs) -> DFResult<ColumnarValue> {
+        if self.values == ValueNames::Keep {
+            return self.inner.invoke_with_args(args);
+        }
         // The names that the caller has announced. `datafusion-ffi` checks this in debug builds.
         let return_type = args.return_field.data_type().clone();
         let result = self.inner.invoke_with_args(ScalarFunctionArgs {
@@ -220,9 +250,28 @@ struct RelabelledAggregate {
     inner: Arc<AggregateUDF>,
     signature: Signature,
     labels: Labels,
+    with_groups: bool,
 }
 
 compare_by_inner!(RelabelledAggregate);
+
+impl RelabelledAggregate {
+    fn call<R>(
+        &self,
+        args: AccumulatorArgs<'_>,
+        f: impl FnOnce(AccumulatorArgs<'_>) -> R,
+    ) -> R {
+        let expr_fields = args
+            .expr_fields
+            .iter()
+            .map(|field| self.labels.field(field));
+        f(AccumulatorArgs {
+            return_field: self.labels.field(&args.return_field),
+            expr_fields: &expr_fields.collect::<Vec<_>>(),
+            ..args
+        })
+    }
+}
 
 impl AggregateUDFImpl for RelabelledAggregate {
     fn name(&self) -> &str {
@@ -274,19 +323,128 @@ impl AggregateUDFImpl for RelabelledAggregate {
     }
 
     fn accumulator(&self, args: AccumulatorArgs<'_>) -> DFResult<Box<dyn Accumulator>> {
-        let expr_fields = args
-            .expr_fields
-            .iter()
-            .map(|field| self.labels.field(field));
-        let inner = self.inner.accumulator(AccumulatorArgs {
-            return_field: self.labels.field(&args.return_field),
-            expr_fields: &expr_fields.collect::<Vec<_>>(),
-            ..args
-        })?;
         Ok(Box::new(RelabelledAccumulator {
+            inner: self.call(args, |args| self.inner.accumulator(args))?,
+            labels: self.labels.clone(),
+        }))
+    }
+
+    fn groups_accumulator_supported(&self, args: AccumulatorArgs<'_>) -> bool {
+        self.with_groups
+            || self.call(args, |args| self.inner.groups_accumulator_supported(args))
+    }
+
+    fn create_groups_accumulator(
+        &self,
+        args: AccumulatorArgs<'_>,
+    ) -> DFResult<Box<dyn GroupsAccumulator>> {
+        let inner = self.call(args, |args| {
+            let is_supported = self.inner.groups_accumulator_supported(args.clone());
+            if is_supported || !self.with_groups {
+                return self.inner.create_groups_accumulator(args);
+            }
+            let function = Arc::clone(&self.inner);
+            let args = OwnedArgs::new(&args);
+            let factory = move || function.accumulator(args.borrow());
+            Ok(Box::new(GroupsAccumulatorAdapter::new(factory)) as _)
+        })?;
+        Ok(Box::new(RelabelledGroupsAccumulator {
             inner,
             labels: self.labels.clone(),
         }))
+    }
+}
+
+/// [`AccumulatorArgs`] without references.
+struct OwnedArgs {
+    return_field: FieldRef,
+    schema: Schema,
+    ignore_nulls: bool,
+    order_bys: Vec<PhysicalSortExpr>,
+    is_reversed: bool,
+    name: String,
+    is_distinct: bool,
+    exprs: Vec<Arc<dyn PhysicalExpr>>,
+    expr_fields: Vec<FieldRef>,
+}
+
+impl OwnedArgs {
+    fn new(args: &AccumulatorArgs<'_>) -> Self {
+        Self {
+            return_field: Arc::clone(&args.return_field),
+            schema: args.schema.clone(),
+            ignore_nulls: args.ignore_nulls,
+            order_bys: args.order_bys.to_vec(),
+            is_reversed: args.is_reversed,
+            name: args.name.to_owned(),
+            is_distinct: args.is_distinct,
+            exprs: args.exprs.to_vec(),
+            expr_fields: args.expr_fields.to_vec(),
+        }
+    }
+
+    fn borrow(&self) -> AccumulatorArgs<'_> {
+        AccumulatorArgs {
+            return_field: Arc::clone(&self.return_field),
+            schema: &self.schema,
+            ignore_nulls: self.ignore_nulls,
+            order_bys: &self.order_bys,
+            is_reversed: self.is_reversed,
+            name: &self.name,
+            is_distinct: self.is_distinct,
+            exprs: &self.exprs,
+            expr_fields: &self.expr_fields,
+        }
+    }
+}
+
+struct RelabelledGroupsAccumulator {
+    inner: Box<dyn GroupsAccumulator>,
+    labels: Labels,
+}
+
+impl GroupsAccumulator for RelabelledGroupsAccumulator {
+    fn update_batch(
+        &mut self,
+        values: &[ArrayRef],
+        group_indices: &[usize],
+        opt_filter: Option<&BooleanArray>,
+        total_num_groups: usize,
+    ) -> DFResult<()> {
+        let values = self.labels.arrays(values)?;
+        self.inner
+            .update_batch(&values, group_indices, opt_filter, total_num_groups)
+    }
+
+    fn evaluate(&mut self, emit_to: EmitTo) -> DFResult<ArrayRef> {
+        self.labels.array(&self.inner.evaluate(emit_to)?)
+    }
+
+    fn state(&mut self, emit_to: EmitTo) -> DFResult<Vec<ArrayRef>> {
+        self.inner.state(emit_to)
+    }
+
+    fn merge_batch(
+        &mut self,
+        values: &[ArrayRef],
+        group_indices: &[usize],
+        total_num_groups: usize,
+    ) -> DFResult<()> {
+        self.inner
+            .merge_batch(values, group_indices, total_num_groups)
+    }
+
+    fn convert_to_state(
+        &self,
+        values: &[ArrayRef],
+        opt_filter: Option<&BooleanArray>,
+    ) -> DFResult<Vec<ArrayRef>> {
+        self.inner
+            .convert_to_state(&self.labels.arrays(values)?, opt_filter)
+    }
+
+    fn size(&self) -> usize {
+        self.inner.size()
     }
 }
 

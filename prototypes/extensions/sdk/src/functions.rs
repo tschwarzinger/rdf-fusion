@@ -8,11 +8,12 @@
 //! The first problem is fixed by transferring the signature separately, the second one by
 //! [`FfiKernel`], which is bound to the argument types once.
 
+use crate::compact::{ArrayTemplate, FfiCompactArray};
 use crate::context::{FfiPlanContext, PlanContext};
 use crate::data::{FfiArray, FfiSchema};
 use crate::ffi_object;
 use crate::object::FfiResult;
-use crate::relabel::{relabel_aggregate, relabel_scalar};
+use crate::relabel::{ValueNames, relabel_aggregate, relabel_field, relabel_scalar};
 use arrow::array::{Array, ArrayRef};
 use arrow::datatypes::{DataType, Field, FieldRef};
 use datafusion::common::config::ConfigOptions;
@@ -131,7 +132,7 @@ fn import_signature(
 #[repr(C)]
 #[derive(Debug)]
 pub struct FfiDatum {
-    array: FfiArray,
+    array: FfiCompactArray,
     is_scalar: bool,
 }
 
@@ -140,6 +141,7 @@ pub struct FfiDatum {
 pub struct Kernel {
     function: Arc<ScalarUDF>,
     arg_fields: Vec<FieldRef>,
+    arg_templates: Vec<ArrayTemplate>,
     return_field: FieldRef,
     config: Arc<ConfigOptions>,
 }
@@ -167,9 +169,9 @@ fn call_kernel(
     number_rows: usize,
 ) -> DFResult<FfiDatum> {
     let args = args
-        .zip(&kernel.arg_fields)
-        .map(|(arg, field)| {
-            let array = arg.array.into_array(field.data_type())?;
+        .zip(&kernel.arg_templates)
+        .map(|(arg, template)| {
+            let array = arg.array.into_array(template)?;
             Ok(match arg.is_scalar {
                 true => ColumnarValue::Scalar(ScalarValue::try_from_array(&array, 0)?),
                 false => ColumnarValue::Array(array),
@@ -189,11 +191,11 @@ fn call_kernel(
 fn export_value(value: &ColumnarValue) -> DFResult<FfiDatum> {
     Ok(match value {
         ColumnarValue::Array(array) => FfiDatum {
-            array: FfiArray::new(array),
+            array: FfiCompactArray::new(array),
             is_scalar: false,
         },
         ColumnarValue::Scalar(scalar) => FfiDatum {
-            array: FfiArray::new(&scalar.to_array()?),
+            array: FfiCompactArray::new(&scalar.to_array()?),
             is_scalar: true,
         },
     })
@@ -210,7 +212,13 @@ pub struct WithFamilies<T> {
     pub families: Arc<[TypedFamilyRef]>,
 }
 
-type FunctionWithEncodings = Arc<(Arc<ScalarUDF>, PlanContext)>;
+#[derive(Clone, Debug)]
+pub struct ExportedScalar {
+    function: Arc<ScalarUDF>,
+    /// Accepts the names of the host in types, see [`crate::relabel`].
+    relabelled: Arc<ScalarUDF>,
+    context: PlanContext,
+}
 
 ffi_object! {
     FfiScalarFactory for WithFamilies<ScalarFactory> {
@@ -219,8 +227,17 @@ ffi_object! {
                 .import(&this.families)
                 .and_then(|context| {
                     let function = (this.inner)(&context)?;
-                    let function = relabel_scalar(function, context.encodings());
-                    Ok(FfiScalar::new(Arc::new((function, context))))
+                    let encodings = context.encodings();
+                    let relabelled = relabel_scalar(
+                        Arc::clone(&function),
+                        encodings,
+                        ValueNames::Replace,
+                    );
+                    Ok(FfiScalar::new(ExportedScalar {
+                        function,
+                        relabelled,
+                        context,
+                    }))
                 })
                 .into()
         }
@@ -228,12 +245,15 @@ ffi_object! {
 }
 
 ffi_object! {
-    FfiScalar for FunctionWithEncodings {
+    FfiScalar for ExportedScalar {
         fn function(this) -> FfiResult<crate::data::FfiOption<FFI_ScalarUDF>> {
-            FfiResult::Ok(crate::data::FfiOption::Some(Arc::clone(&this.0).into()))
+            FfiResult::Ok(crate::data::FfiOption::Some(Arc::clone(&this.relabelled).into()))
         }
         fn signature(this) -> FfiResult<SVec<FfiSignature>> {
-            export_signature(&this.0.signature().type_signature, this.1.encodings())
+            export_signature(
+                &this.function.signature().type_signature,
+                this.context.encodings(),
+            )
                 .map(|signature| signature.as_slice().into())
                 .into()
         }
@@ -244,15 +264,23 @@ ffi_object! {
             return_field: FfiSchema,
         ) -> FfiResult<FfiKernel> {
             let bind = || {
-                let arg_fields = arg_fields
-                    .iter()
-                    .map(|field| Ok(Arc::new(Field::try_from(&field.0)?)))
-                    .collect::<DFResult<Vec<_>>>()?;
+                // Arrays do not contain names. If the arguments get the names of the extension here,
+                // the arrays do not have to be converted.
+                let import = |field: &FfiSchema| -> DFResult<FieldRef> {
+                    let field = Arc::new(Field::try_from(&field.0)?);
+                    Ok(relabel_field(&field, this.context.encodings()))
+                };
+                let arg_fields =
+                    arg_fields.iter().map(import).collect::<DFResult<Vec<_>>>()?;
                 Ok(FfiKernel::new(Kernel {
-                    function: Arc::clone(&this.0),
+                    function: Arc::clone(&this.function),
+                    arg_templates: arg_fields
+                        .iter()
+                        .map(|field| ArrayTemplate::new(field.data_type()))
+                        .collect(),
                     arg_fields,
-                    return_field: Arc::new(Field::try_from(&return_field.0)?),
-                    config: Arc::clone(this.1.environment.config.options()),
+                    return_field: import(&return_field)?,
+                    config: Arc::clone(this.context.environment.config.options()),
                 }))
             };
             bind().into()
@@ -286,7 +314,11 @@ pub fn import_scalar(
         mode,
         kernel: RwLock::new(None),
     }));
-    Ok(relabel_scalar(function, context.encodings()))
+    let names = match mode {
+        CallMode::DataFusionFfi => ValueNames::Replace,
+        CallMode::Kernel => ValueNames::Keep,
+    };
+    Ok(relabel_scalar(function, context.encodings(), names))
 }
 
 #[derive(Debug)]
@@ -304,6 +336,7 @@ struct ImportedScalar {
 struct BoundKernel {
     arg_fields: Vec<FieldRef>,
     return_field: FieldRef,
+    return_template: ArrayTemplate,
     kernel: FfiKernel,
 }
 
@@ -355,6 +388,7 @@ impl ImportedScalar {
             unsafe { (self.scalar.bind)(&self.scalar, arg_fields, return_field) };
         let kernel = Arc::new(BoundKernel {
             arg_fields: args.arg_fields.clone(),
+            return_template: ArrayTemplate::new(args.return_field.data_type()),
             return_field: Arc::clone(&args.return_field),
             kernel: kernel.into_result()?,
         });
@@ -416,7 +450,7 @@ impl ScalarUDFImpl for ImportedScalar {
             )
         };
         let FfiDatum { array, is_scalar } = result.into_result()?;
-        let array: ArrayRef = array.into_array(kernel.return_field.data_type())?;
+        let array: ArrayRef = array.into_array(&kernel.return_template)?;
         if is_scalar {
             return Ok(ColumnarValue::Scalar(ScalarValue::try_from_array(
                 &array, 0,
@@ -441,7 +475,8 @@ ffi_object! {
                 .import(&this.families)
                 .and_then(|context| {
                     let function = (this.inner)(&context)?;
-                    Ok(relabel_aggregate(function, context.encodings()).into())
+                    // Without the adapter, the host would call the extension for each group.
+                    Ok(relabel_aggregate(function, context.encodings(), true).into())
                 })
                 .into()
         }
@@ -457,7 +492,7 @@ pub fn import_aggregate(
     let function = unsafe { (factory.create)(factory, context_ffi) }.into_result()?;
     let function: Arc<dyn AggregateUDFImpl> = (&function).into();
     let function = Arc::new(AggregateUDF::new_from_shared_impl(function));
-    Ok(relabel_aggregate(function, context.encodings()))
+    Ok(relabel_aggregate(function, context.encodings(), false))
 }
 
 //

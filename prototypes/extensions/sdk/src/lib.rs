@@ -4,6 +4,7 @@
 
 pub mod abi;
 pub mod codec;
+pub mod compact;
 pub mod context;
 pub mod data;
 pub mod encodings;

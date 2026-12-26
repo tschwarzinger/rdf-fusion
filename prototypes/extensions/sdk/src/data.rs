@@ -3,7 +3,7 @@
 use crate::ffi_object;
 use crate::object::{ErrorKind, FfiError, FfiResult, current_runtime};
 use arrow::array::{
-    Array, ArrayRef, RecordBatch, RecordBatchOptions, StructArray, make_array,
+    Array, ArrayData, ArrayRef, RecordBatch, RecordBatchOptions, StructArray, make_array,
 };
 use arrow::datatypes::{DataType, Field, Schema, SchemaRef};
 use arrow::ffi::{FFI_ArrowArray, FFI_ArrowSchema, from_ffi_and_data_type};
@@ -50,17 +50,25 @@ pub struct FfiArray(pub FFI_ArrowArray);
 
 impl FfiArray {
     pub fn new(array: &ArrayRef) -> Self {
-        Self(FFI_ArrowArray::new(&array.to_data()))
+        Self::from_data(&array.to_data())
+    }
+
+    pub fn from_data(data: &ArrayData) -> Self {
+        Self(FFI_ArrowArray::new(data))
     }
 
     pub fn into_array(self, data_type: &DataType) -> DFResult<ArrayRef> {
+        Ok(make_array(self.into_data(data_type)?))
+    }
+
+    pub fn into_data(self, data_type: &DataType) -> DFResult<ArrayData> {
         let data = unsafe { from_ffi_and_data_type(self.0, data_type.clone()) }?;
-        Ok(make_array(aligned(data)))
+        Ok(aligned(data))
     }
 }
 
 /// Buffers that were allocated by another library may not be aligned as arrow-rs expects.
-fn aligned(mut data: arrow::array::ArrayData) -> arrow::array::ArrayData {
+fn aligned(mut data: ArrayData) -> ArrayData {
     data.align_buffers();
     data
 }
