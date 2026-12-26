@@ -22,7 +22,9 @@ use rdf_fusion_common::{
 use rdf_fusion_encoding::plain_term::{
     PlainTermArray, PlainTermEncodingField, PlainTermType,
 };
-use rdf_fusion_encoding::quads_to_plain_term_dataframe;
+use rdf_fusion_encoding::{
+    quads_to_plain_term_dataframe, quads_to_plain_term_record_batch,
+};
 use rdf_fusion_extensions::storage::graph_target_to_plain_term_dataframe;
 use rdf_fusion_storage::rdf_files::BlankNodeRenamer;
 use std::collections::HashMap;
@@ -138,6 +140,9 @@ pub async fn evaluate_update(
                         })?
                         .for_tokio_async_reader(reader);
 
+                    // Parse the entire document before changing the transaction. Otherwise, a
+                    // failing `LOAD SILENT` would insert a part of the document.
+                    let mut batches = Vec::new();
                     let mut quads = Vec::new();
                     let destination = destination.clone();
 
@@ -152,18 +157,16 @@ pub async fn evaluate_update(
                         quads.push(quad);
 
                         if quads.len() >= 1000 {
-                            let df = quads_to_plain_term_dataframe(
-                                ctx.session_context(),
-                                &quads,
-                            );
-                            transaction.insert(df).await?;
+                            batches.push(quads_to_plain_term_record_batch(&quads));
                             quads.clear();
                         }
                     }
 
                     if !quads.is_empty() {
-                        let df =
-                            quads_to_plain_term_dataframe(ctx.session_context(), &quads);
+                        batches.push(quads_to_plain_term_record_batch(&quads));
+                    }
+                    if !batches.is_empty() {
+                        let df = ctx.session_context().read_batches(batches)?;
                         transaction.insert(df).await?;
                     }
                     Ok::<(), QueryEvaluationError>(())

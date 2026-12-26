@@ -22,6 +22,8 @@ use rdf_fusion_execution::RdfFusionContextBuilder;
 use rdf_fusion_execution::sparql::{OptimizationLevel, QueryOptions};
 use rdf_fusion_storage::rdf_files::RdfFileScanOptions;
 use std::error::Error;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
 use std::sync::Arc;
 use tokio::fs::File;
 
@@ -554,6 +556,61 @@ async fn test_named_graphs_of_transaction() -> Result<(), Box<dyn Error>> {
         }
     }
     Ok(())
+}
+
+/// A document with an error must not be loaded partially, even if the error is ignored.
+#[tokio::test]
+async fn test_failing_silent_load_has_no_effect() -> Result<(), Box<dyn Error>> {
+    let mut document = String::new();
+    for i in 0..2500 {
+        document.push_str(&format!("<a:s> <a:p> \"{i}\" .\n"));
+    }
+    let valid = serve_n_triples(document.clone())?;
+    let invalid = serve_n_triples(document + "invalid")?;
+
+    for store in [
+        Store::new_in_memory(),
+        delta_store(QuadStorageEncodingName::PlainTerm).await?,
+        delta_store(QuadStorageEncodingName::ObjectId).await?,
+    ] {
+        assert!(store.update(&format!("LOAD <{invalid}>")).await.is_err());
+        assert_eq!(store.len().await?, 0);
+
+        // The other operations are still executed.
+        store
+            .update(&format!(
+                "LOAD SILENT <{invalid}>; INSERT DATA {{ <a:s> <a:p> <a:o> }}"
+            ))
+            .await?;
+        assert_eq!(store.len().await?, 1);
+
+        store.update(&format!("LOAD <{valid}>")).await?;
+        assert_eq!(store.len().await?, 2501);
+    }
+    Ok(())
+}
+
+/// Serves `document` until the end of the test process and returns its URL.
+fn serve_n_triples(document: String) -> std::io::Result<String> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let url = format!("http://{}/", listener.local_addr()?);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let request = BufReader::new(&stream).lines();
+            request
+                .take_while(|line| !line.as_ref().unwrap().is_empty())
+                .for_each(drop);
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/n-triples\r\n\
+                Content-Length: {}\r\nConnection: close\r\n\r\n{document}",
+                document.len()
+            )
+            .unwrap();
+        }
+    });
+    Ok(url)
 }
 
 /// The quads must be inserted after the target graph has been cleared.

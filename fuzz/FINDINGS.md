@@ -18,7 +18,7 @@ test.
 - **Internal errors**: `EXISTS` outside of filters, expressions with aggregates in `HAVING` and `ORDER BY`, `DISTINCT`
   with arbitrary sort conditions, repeated variables, and filters without columns.
 - **Updates**: the order of operations in Delta Lake transactions, `CLEAR NAMED`, `DELETE WHERE { GRAPH ?g { ... } }`,
-  and `USING` together with `WITH`.
+  `USING` together with `WITH`, and documents that were loaded partially by a failing `LOAD SILENT`.
 - **Parser**: valid queries that were rejected, invalid queries that were accepted, and pretty-printed queries with
   another meaning.
 - **Corrupt files**: panics while reading Parquet files, Delta tables, and invalid RDF documents.
@@ -34,7 +34,6 @@ test.
 - `BIND` in `EXISTS` to an outer variable that a nested group uses is rejected.
 - The planning time doubles with each level of nested `EXISTS` filters, since the analyzer of DataFusion visits the
   subqueries twice.
-- A failing `SILENT` operation can leave its partial changes in the transaction.
 - Large `xsd:double` values lose precision when they are cast to `xsd:decimal`.
 - The server resolves relative IRIs in queries against `http://localhost:7878`, independent of its address.
 - `SERVICE` and numbers that are out of range are not supported.
