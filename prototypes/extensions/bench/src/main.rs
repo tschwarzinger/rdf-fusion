@@ -4,6 +4,7 @@
 //! machine affect all of them. Each command prints a table in Markdown.
 
 mod bsbm;
+mod files;
 mod micro;
 mod usecases;
 
@@ -40,6 +41,8 @@ enum Command {
         #[arg(long, default_value = "")]
         filter: String,
     },
+    /// Compares object stores, indexes in Parquet files, and query languages.
+    Files,
     /// The time for creating an engine.
     Load,
 }
@@ -118,6 +121,7 @@ async fn main() -> anyhow::Result<()> {
         Command::Streams => micro::streams().await,
         Command::Filters => micro::filters(),
         Command::Usecases { filter } => usecases::run(&filter).await,
+        Command::Files => files::run().await,
         Command::Load => micro::load().await,
     }
 }
