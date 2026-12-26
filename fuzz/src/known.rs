@@ -5,6 +5,7 @@
 use crate::case::Case;
 use crate::failure::{Failure, FailureKind};
 use regex::Regex;
+use std::sync::LazyLock;
 
 /// Who has to act on an issue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -376,7 +377,7 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
                       error in SPARQL 1.1. Oxigraph returns false",
         kinds: &[FailureKind::WrongResult],
         message: r"^(oxigraph|query|server|quads|update)\n",
-        case: &[r"(?i)[^<>]=|\bIN\b"],
+        case: &[r"(?i)\s!?=\s|\bIN\b"],
         not_in_case: &[],
     },
     KnownIssue {
@@ -387,6 +388,16 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         kinds: &[FailureKind::WrongResult],
         message: r"^(oxigraph|query|server|quads|update)\n",
         case: &[r"(?i)duration|\^\^\S*(date|time)", r#"\s[-+]\s|-["?$(]"#],
+        not_in_case: &[],
+    },
+    KnownIssue {
+        id: "min-max-of-equal-values",
+        owner: Owner::Disputed,
+        description: "MIN and MAX can return any of several terms with equal values, e.g., \
+                      \"P1D\"^^xsd:duration and \"P1D\"^^xsd:dayTimeDuration",
+        kinds: &[FailureKind::WrongResult],
+        message: r"\n\(the rows only differ in data types\)$",
+        case: &[r"(?i)\b(MIN|MAX)\b"],
         not_in_case: &[],
     },
     KnownIssue {
@@ -494,7 +505,7 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         description: "Oxigraph does not use the longest match for tokens (e.g., it accepts GROUPBY, \
                       PREFIX:<p:>, GRAPH:{}, ?x<?a&&?b>?y, and - 1 as a literal)",
         kinds: &[FailureKind::Acceptance],
-        message: r"^(valid|memory)\n.*(row values defined here|found `(<[^>]*>|[A-Za-z0-9]{6,}|NOTIN|[A-Za-z]+:|-|\{|end of input)`|found `(true|false)[A-Za-z]+`|Prefix '(NAMED|SILENT|GRAPH|DEFAULT|ALL)' not found|function or aggregate: (LIMIT|OFFSET)\d+|expected BY, found `BY[A-Za-z]+`)",
+        message: r"^(valid|memory)\n.*(row values defined here|found `(<[^>]*>|[A-Za-z0-9]{6,}|NOTIN|[A-Za-z]+:|[-+]|\.\d+|\{|end of input)`|found `(true|false)[A-Za-z]+`|Prefix '(NAMED|SILENT|GRAPH|DEFAULT|ALL)' not found|function or aggregate: (LIMIT|OFFSET)\d+|expected BY, found `BY[A-Za-z]+`)",
         case: &[],
         not_in_case: &[],
     },
@@ -647,9 +658,29 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
     },
 ];
 
+/// Returns whether the missing and unexpected rows are equal except for the data types of literals.
+fn rows_only_differ_in_data_types(message: &str) -> bool {
+    static DATA_TYPE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\^\^<[^>]*>").expect("Valid regex"));
+    let rows = |prefix: &str| {
+        let mut rows = message
+            .lines()
+            .filter_map(|line| line.strip_prefix(prefix))
+            .map(|row| DATA_TYPE.replace_all(row, "").into_owned())
+            .collect::<Vec<_>>();
+        rows.sort_unstable();
+        rows
+    };
+    let missing = rows("missing ");
+    !missing.is_empty() && missing == rows("unexpected ")
+}
+
 /// Returns the known issue that is the reason for a failure of a (minimized) case.
 pub fn find_known_issue(case: &Case, failure: &Failure) -> Option<&'static KnownIssue> {
-    let message = format!("{}\n{}", failure.check, failure.message);
+    let mut message = format!("{}\n{}", failure.check, failure.message);
+    if rows_only_differ_in_data_types(&failure.message) {
+        message.push_str("\n(the rows only differ in data types)");
+    }
     // Only the last step of a sequence of updates is relevant.
     let text = match failure.message.split_once("\nafter Update(") {
         Some((_, step)) => step.replace("\\\"", "\""),

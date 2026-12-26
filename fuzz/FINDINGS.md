@@ -13,8 +13,8 @@ test.
 - **Wrong results**: property paths that are joined with other patterns, `NOT EXISTS` without shared variables,
   outer variables in `EXISTS`, `ORDER BY` for large results and unions, sorting of numbers, decimal
   multiplications and divisions with zero or many decimal places, filters above global aggregates,
-  `COUNT(DISTINCT ...)` from statistics, `OPTIONAL` filters with several encodings, errors in `sameTerm`, `STRDT`/`STRLANG` of concatenated strings,
-  `MIN`/`MAX` with dynamic filters or `NaN`, and truncated durations.
+  `COUNT(DISTINCT ...)` from statistics, `OPTIONAL` filters with several encodings, errors in `sameTerm`,
+  `STRDT`/`STRLANG` of concatenated strings, `MIN`/`MAX` with dynamic filters or `NaN`, and truncated durations.
 - **Internal errors**: `EXISTS` outside of filters, expressions with aggregates in `HAVING` and `ORDER BY`, `DISTINCT`
   with arbitrary sort conditions, repeated variables, and filters without columns.
 - **Updates**: the order of operations in Delta Lake transactions, `CLEAR NAMED`, and `USING` together with `WITH`.
@@ -47,7 +47,9 @@ RDF Fusion and Oxigraph differ, but the specification allows both or is unclear.
 - Ungrouped variables in `HAVING` and `ORDER BY` are rejected. The specification can be read as using a sample.
 - Unknown functions are rejected while parsing instead of raising an error for each solution.
 - `SELECT (1 AS ?x)` is rejected if the grouped pattern contains `?x`.
-- Negated property sets return duplicates like Oxigraph and unlike the definition in the specification.
+- Negated property sets (`!:p`) return a set of solutions, as defined in the specification. Oxigraph returns a solution
+  for each triple.
+- `MIN` and `MAX` return any of the terms with equal values (e.g., `1` and `1.0`). The result can depend on the storage.
 - Comparisons of literals with incompatible datatypes (e.g., `"a" = 1`) are errors, as in SPARQL 1.1.
 
 ## Possible bugs in Oxigraph
@@ -68,6 +70,7 @@ None of these have been reported. See the issues with the owner `Oxigraph` for a
 - The effective boolean value of ill-typed literals raises an error.
 - The parser rejects `GROUP BY` for `ASK`, `CONSTRUCT`, and `DESCRIBE`, the projection of `GROUP BY` aliases, `!()`, and
   names with characters above U+FFFF.
+- The parser rejects `SELECT` expressions that use the variable of a previous aggregate.
 - The parser accepts missing white space (`GROUPBY`), aggregates in `FILTER`, and quads without separators.
 
 ## Possible bugs in DataFusion, Arrow, and Parquet
