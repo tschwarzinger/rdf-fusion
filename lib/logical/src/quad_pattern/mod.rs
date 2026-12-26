@@ -155,8 +155,9 @@ fn filters_on_repeated_variables(
     patterns: [Option<TermPattern>; 4],
 ) -> DFResult<Vec<Expr>> {
     use rdf_fusion_common::quads::{COL_OBJECT, COL_PREDICATE, COL_SUBJECT};
-    use std::collections::HashMap;
-    let mut mappings: HashMap<String, Vec<&str>> = HashMap::new();
+    // Preserve column order (`graph`, `subject`, `predicate`, `object`) so the emitted filter
+    // expressions have a deterministic order across runs.
+    let mut mappings: Vec<(String, Vec<&str>)> = Vec::with_capacity(4);
     let quad_columns = [COL_GRAPH, COL_SUBJECT, COL_PREDICATE, COL_OBJECT];
     for (col_name, quad_pattern) in quad_columns.iter().zip(patterns.iter()) {
         let var = match quad_pattern {
@@ -170,12 +171,16 @@ fn filters_on_repeated_variables(
         };
 
         if let Some(var) = var {
-            mappings.entry(var).or_default().push(*col_name);
+            if let Some((_, columns)) = mappings.iter_mut().find(|(v, _)| v == &var) {
+                columns.push(*col_name);
+            } else {
+                mappings.push((var, vec![*col_name]));
+            }
         }
     }
 
     let mut result = Vec::new();
-    for columns in mappings.into_values() {
+    for (_, columns) in mappings {
         if columns.len() > 1 {
             let first_col = col(columns[0]);
             for other_col in columns.iter().skip(1) {

@@ -1,22 +1,14 @@
 mod fast_join_selection;
 mod single_pass_projection_pushdown;
-mod skippable_aggregate_statistics;
 mod skippable_ensure_requirements;
 mod skippable_filter_pushdown;
-mod skippable_limit_pushdown;
-mod skippable_limited_distinct_aggregation;
-mod skippable_optimize_aggregate_order;
-mod skippable_pushdown_sort;
+mod skippable_rule;
 
 pub use fast_join_selection::FastJoinSelection;
 pub use single_pass_projection_pushdown::SinglePassProjectionPushdown;
-pub use skippable_aggregate_statistics::SkippableAggregateStatistics;
 pub use skippable_ensure_requirements::SkippableEnsureRequirements;
 pub use skippable_filter_pushdown::SkippableFilterPushdown;
-pub use skippable_limit_pushdown::SkippableLimitPushdown;
-pub use skippable_limited_distinct_aggregation::SkippableLimitedDistinctAggregation;
-pub use skippable_optimize_aggregate_order::SkippableOptimizeAggregateOrder;
-pub use skippable_pushdown_sort::SkippablePushdownSort;
+pub use skippable_rule::SkippableRule;
 
 use crate::sparql::OptimizationLevel;
 use datafusion::common::tree_node::{TreeNode, TreeNodeRecursion};
@@ -196,27 +188,28 @@ fn create_essential_physical_optimizers() -> Vec<PhysicalOptimizerRuleRef> {
 /// returns duplicate groups. The check is cheap (tens of microseconds for BSBM queries).
 ///
 /// Rules that did not change the plans of the evaluated queries (BSBM, W3C test suite) but
-/// can apply to SPARQL queries are kept. For example, [`SkippableLimitPushdown`] and
-/// [`SkippablePushdownSort`] apply to the Parquet quad scans, which support limits and sort orders.
+/// can apply to SPARQL queries are kept. For example, [`SkippableRule::limit_pushdown`] and
+/// [`SkippableRule::pushdown_sort`] apply to the Parquet quad scans, which support limits and sort
+/// orders.
 ///
-/// [`SinglePassProjectionPushdown`] runs once after [`SkippableLimitPushdown`] rather than before
-/// and after it (as in [`PhysicalOptimizer::new`]), since the intermediate rules between
+/// [`SinglePassProjectionPushdown`] runs once after [`SkippableRule::limit_pushdown`] rather than
+/// before and after it (as in [`PhysicalOptimizer::new`]), since the intermediate rules between
 /// DataFusion's two projection pushdown passes are omitted here and `LimitPushdown` passes through
 /// projections.
 fn create_default_physical_optimizers() -> Vec<PhysicalOptimizerRuleRef> {
     vec![
         Arc::new(OutputRequirements::new_add_mode()),
-        Arc::new(SkippableAggregateStatistics::new()),
+        Arc::new(SkippableRule::aggregate_statistics()),
         Arc::new(FastJoinSelection::new()),
-        Arc::new(SkippableLimitedDistinctAggregation::new()),
+        Arc::new(SkippableRule::limited_distinct_aggregation()),
         Arc::new(SkippableFilterPushdown::new()),
         Arc::new(SkippableEnsureRequirements::new()),
         Arc::new(CombinePartialFinalAggregate::new()),
-        Arc::new(SkippableOptimizeAggregateOrder::new()),
+        Arc::new(SkippableRule::optimize_aggregate_order()),
         Arc::new(OutputRequirements::new_remove_mode()),
-        Arc::new(SkippableLimitPushdown::new()),
+        Arc::new(SkippableRule::limit_pushdown()),
         Arc::new(SinglePassProjectionPushdown::new()),
-        Arc::new(SkippablePushdownSort::new()),
+        Arc::new(SkippableRule::pushdown_sort()),
         Arc::new(EnsureCooperative::new()),
         Arc::new(SkippableFilterPushdown::new_post_optimization()),
         Arc::new(SanityCheckPlan::new()),
