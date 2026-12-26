@@ -1,0 +1,4 @@
+PREFIX : <http://example.org/>
+SELECT (STRDT(CONCAT(?a, "b"), :dt) AS ?x) (STRLANG(CONCAT(?a, "b"), "de") AS ?y) (STRDT(CONCAT(?a), :dt) AS ?z) {
+  VALUES ?a { "a"@en }
+}

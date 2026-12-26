@@ -1,7 +1,7 @@
 use crate::scalar::args::ScalarSparqlFunctionArgs;
 use crate::scalar::error::SparqlUDFCreationError;
 use crate::scalar::signature::SparqlUDFTypeSignatureBuilder;
-use datafusion::arrow::array::StringArray;
+use datafusion::arrow::array::{Array, StringArray};
 use datafusion::arrow::buffer::NullBuffer;
 use datafusion::arrow::datatypes::DataType;
 use datafusion::common::exec_err;
@@ -128,18 +128,21 @@ impl StrLangSparqlUDF {
             let lhs_type = lhs_parts.term_type.value(i);
             let rhs_type = rhs_parts.term_type.value(i);
 
-            if lhs_type == i8::from(PlainTermType::Literal)
+            if lhs_parts.struct_array.is_valid(i)
+                && rhs_parts.struct_array.is_valid(i)
+                && lhs_type == i8::from(PlainTermType::Literal)
                 && rhs_type == i8::from(PlainTermType::Literal)
             {
-                let lhs_lang = lhs_parts.language_tag.value(i);
+                // The value of a null language tag is arbitrary.
+                let lhs_has_lang = lhs_parts.language_tag.is_valid(i);
                 let lhs_dt = lhs_parts.data_type.value(i);
                 let rhs_lang_val = rhs_parts.value.value(i).to_lowercase();
-                let rhs_lang_tag = rhs_parts.language_tag.value(i);
+                let rhs_has_lang = rhs_parts.language_tag.is_valid(i);
                 let rhs_dt = rhs_parts.data_type.value(i);
 
-                if lhs_lang.is_empty()
+                if !lhs_has_lang
                     && (lhs_dt.is_empty() || lhs_dt == xsd::STRING.as_str())
-                    && rhs_lang_tag.is_empty()
+                    && !rhs_has_lang
                     && (rhs_dt.is_empty() || rhs_dt == xsd::STRING.as_str())
                     && Literal::new_language_tagged_literal("", &rhs_lang_val).is_ok()
                 {
