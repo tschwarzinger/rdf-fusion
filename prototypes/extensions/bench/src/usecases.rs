@@ -135,6 +135,16 @@ const USE_CASES: &[UseCase] = &[
         query: "SELECT ?x ?n { ?x ex:years 7 ; ex:knows ?y . ?y ex:name ?n }",
     },
     UseCase {
+        name: "view (does not match)",
+        setup: |builder, mode| {
+            add(builder, mode, "indexes").with_index(
+                "path-view",
+                "http://example.org/knows http://example.org/name",
+            )
+        },
+        query: "SELECT ?y { ex:p1 ex:knows ?x . ?x ex:years ?y }",
+    },
+    UseCase {
         name: "physical rule, protobuf (short query)",
         setup: |builder, mode| {
             add(
@@ -211,7 +221,7 @@ async fn load(engine: &Engine, data: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub async fn run() -> anyhow::Result<()> {
+pub async fn run(filter: &str) -> anyhow::Result<()> {
     let data = data(20_000);
     let plain = build(EngineBuilder::new()?).await?;
     load(&plain, &data).await?;
@@ -221,6 +231,9 @@ pub async fn run() -> anyhow::Result<()> {
     );
     println!("| --- | --: | --: | --: | --: |");
     for UseCase { name, setup, query } in USE_CASES {
+        if !name.contains(filter) {
+            continue;
+        }
         let query = format!("{PREFIX} {query}");
         let mut engines = Vec::new();
         for mode in [Mode::Static, Mode::Dynamic] {
@@ -229,10 +242,15 @@ pub async fn run() -> anyhow::Result<()> {
             engines.push(engine);
         }
         let mut times = [Vec::new(), Vec::new(), Vec::new()];
+        let started = Instant::now();
         for repetition in 0..45 {
-            for (idx, engine) in
-                [&engines[0], &engines[1], &plain].into_iter().enumerate()
-            {
+            if repetition >= 11 && started.elapsed().as_secs() >= 5 {
+                break;
+            }
+            for offset in 0..3 {
+                // Each variant runs at each position.
+                let idx = (offset + repetition) % 3;
+                let engine = [&engines[0], &engines[1], &plain][idx];
                 let started = Instant::now();
                 // Without the extension, some queries are invalid or return nothing.
                 let rows = match engine.query(&query).await {
@@ -256,7 +274,10 @@ pub async fn run() -> anyhow::Result<()> {
             (dynamic / compiled - 1.0) * 100.0
         );
     }
-    transactions(&data).await
+    if filter.is_empty() {
+        transactions(&data).await?;
+    }
+    Ok(())
 }
 
 /// The cost of loading data with a storage, indexes, and validators.

@@ -19,7 +19,9 @@ use rdf_fusion_encoding::EncodingArray;
 use rdf_fusion_encoding::plain_term::PlainTermArrayElementBuilder;
 use rdf_fusion_ext_host::{Engine, EngineBuilder};
 use rdf_fusion_ext_sdk::extension::ImportOptions;
-use rdf_fusion_ext_sdk::filter::{FfiFilterSnapshot, FilterFormat};
+use rdf_fusion_ext_sdk::filter::{
+    FfiFilterSnapshot, FfiLiveFilter, FilterFormat, LiveFilter,
+};
 use rdf_fusion_ext_sdk::functions::CallMode;
 use rdf_fusion_ext_sdk::storage::ScanTransport;
 use rdf_fusion_storage::rdf_files::RdfFileScanOptions;
@@ -235,6 +237,7 @@ async fn drain(
 pub fn filters() -> anyhow::Result<()> {
     println!("| Values | Type | Format | Size [kB] | Export [us] | Import [us] |");
     println!("| --: | --- | --- | --: | --: | --: |");
+    let mut check = 0.0;
     for size in [1_i32, 10, 150, 1_000, 10_000, 100_000] {
         for (name, values) in [
             (
@@ -280,8 +283,16 @@ pub fn filters() -> anyhow::Result<()> {
                     (both - export_time) / 1e3
                 );
             }
+            if size == 1 {
+                let live = LiveFilter::new(filter, FilterFormat::Columns);
+                let live = FfiLiveFilter::new(Arc::new(live));
+                check = measure(|| {
+                    black_box(unsafe { (live.generation)(&live) });
+                });
+            }
         }
     }
+    println!("\nChecking whether a filter has changed takes {check:.0} ns.");
     Ok(())
 }
 

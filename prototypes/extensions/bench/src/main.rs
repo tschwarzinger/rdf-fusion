@@ -33,8 +33,13 @@ enum Command {
     Streams,
     /// Cost of transferring filters.
     Filters,
-    /// Compares each use case compiled in and loaded at runtime.
-    Usecases,
+    /// Compares each use case compiled in and loaded at runtime. `RDF_FUSION_EXT_VIEW` changes the
+    /// cases "view" from the rule for graph patterns to the rule for entire plans.
+    Usecases {
+        /// Only runs the cases whose name contains this text.
+        #[arg(long, default_value = "")]
+        filter: String,
+    },
     /// The time for creating an engine.
     Load,
 }
@@ -112,7 +117,7 @@ async fn main() -> anyhow::Result<()> {
         Command::Functions => micro::functions().await,
         Command::Streams => micro::streams().await,
         Command::Filters => micro::filters(),
-        Command::Usecases => usecases::run().await,
+        Command::Usecases { filter } => usecases::run(&filter).await,
         Command::Load => micro::load().await,
     }
 }

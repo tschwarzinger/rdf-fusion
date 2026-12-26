@@ -39,6 +39,9 @@ pub struct PushdownArgs {
     /// Only runs this query template.
     #[arg(long)]
     template: Option<u32>,
+    /// Runs this query instead of the BSBM queries.
+    #[arg(long)]
+    query: Option<String>,
     /// Uses the HDT-like storage instead of Parquet.
     #[arg(long)]
     hdt: bool,
@@ -106,6 +109,9 @@ fn directory_url(path: &Path) -> anyhow::Result<Url> {
 
 /// The queries of each template.
 fn queries(args: &PushdownArgs) -> anyhow::Result<BTreeMap<u32, Vec<String>>> {
+    if let Some(query) = &args.query {
+        return Ok(BTreeMap::from([(0, vec![query.clone()])]));
+    }
     let path = data().join(format!("queries-{}.csv", args.kind));
     let mut result: BTreeMap<u32, Vec<String>> = BTreeMap::new();
     for record in csv::Reader::from_path(path)?.records() {
@@ -116,7 +122,8 @@ fn queries(args: &PushdownArgs) -> anyhow::Result<BTreeMap<u32, Vec<String>>> {
         }
         let queries = result.entry(id).or_default();
         if queries.len() < args.queries {
-            queries.push(record[2].to_owned());
+            // The comments have lost their line breaks.
+            queries.push(record[2].replace(" #", ""));
         }
     }
     Ok(result)
