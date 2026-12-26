@@ -97,7 +97,12 @@ fn template(rng: &mut Rng, vocabulary: &Vocabulary, blank_nodes: bool) -> String
         } else {
             term(rng, &["?o", "?x", "?s"], RESOURCES)
         };
-        write_quad(rng, &mut result, &format!("{subject} {predicate} {object}"));
+        let triple = format!("{subject} {predicate} {object}");
+        if rng.chance(20) {
+            let _ = write!(result, "GRAPH ?g {{ {triple} }} ");
+        } else {
+            write_quad(rng, &mut result, &triple);
+        }
     }
     result
 }
