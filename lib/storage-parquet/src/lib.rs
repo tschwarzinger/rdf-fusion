@@ -14,6 +14,7 @@ pub mod dataset;
 mod loader;
 mod page_selection;
 mod parquet_sink;
+mod plain_term_predicate;
 mod pruned_predicate;
 pub mod pruning;
 mod reader;
