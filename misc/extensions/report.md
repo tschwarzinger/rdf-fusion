@@ -43,7 +43,8 @@ functions. Keep everything else compiled in for now. For filters, use
 | | RDF formats, HTTP endpoints, CLI commands | Embedded indexes (hook of the Parquet writer) |
 | | | Object stores (possibly in the `object_store` crate) |
 
-All interfaces of the last two columns also work at runtime in the prototype. The reasons for the
+Everything in the last two columns also works at runtime in the prototype, except for RDF formats, HTTP endpoints, and
+CLI commands, which were only assessed. The reasons for the
 placement are maintenance, missing demand, and the refactorings of section 8.
 
 ## 2. Extension points
