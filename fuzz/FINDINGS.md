@@ -17,14 +17,14 @@ test.
   `STRDT`/`STRLANG` of concatenated strings, `MIN`/`MAX` with dynamic filters or `NaN`, and truncated durations.
 - **Internal errors**: `EXISTS` outside of filters, expressions with aggregates in `HAVING` and `ORDER BY`, `DISTINCT`
   with arbitrary sort conditions, repeated variables, and filters without columns.
-- **Updates**: the order of operations in Delta Lake transactions, `CLEAR NAMED`, and `USING` together with `WITH`.
+- **Updates**: the order of operations in Delta Lake transactions, `CLEAR NAMED`, `DELETE WHERE { GRAPH ?g { ... } }`,
+  and `USING` together with `WITH`.
 - **Parser**: valid queries that were rejected, invalid queries that were accepted, and pretty-printed queries with
   another meaning.
 - **Corrupt files**: panics while reading Parquet files, Delta tables, and invalid RDF documents.
 
 ## Open in RDF Fusion
 
-- `DELETE WHERE { GRAPH ?g { ... } }` does not delete anything.
 - `GRAPH` with a group that starts with the empty group (e.g., `{}`, `BIND`, or `OPTIONAL`) returns a solution if no
   graph matches and does not bind the graph variable.
 - `GRAPH ?g { SELECT ?s { ... } }` matches the triple patterns against different graphs if the subquery does not

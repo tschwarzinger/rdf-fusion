@@ -1880,7 +1880,7 @@ impl GraphPatternRewriter {
                         ActiveGraph::Union(vec![named_node.into()])
                     }
                 };
-                context = context.with_active_graph(active_graph);
+                context.active_graph = active_graph;
             }
 
             let mut patterns = Vec::new();
@@ -2088,15 +2088,6 @@ struct GraphContext {
 impl GraphContext {
     /// Creates a fresh context evaluated against `active_graph`.
     fn new(active_graph: ActiveGraph) -> Self {
-        Self {
-            active_graph,
-            graph_name_var: None,
-        }
-    }
-
-    /// Returns a copy of this context narrowed to `active_graph` (clearing the graph-name
-    /// variable, as the graph name changes together with the active graph).
-    fn with_active_graph(&self, active_graph: ActiveGraph) -> Self {
         Self {
             active_graph,
             graph_name_var: None,

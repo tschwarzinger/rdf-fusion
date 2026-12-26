@@ -505,6 +505,22 @@ async fn test_clear_named_graphs_without_named_graphs() -> Result<(), Box<dyn Er
     Ok(())
 }
 
+#[tokio::test]
+async fn test_delete_where_with_graph_variable() -> Result<(), Box<dyn Error>> {
+    let store = Store::new_in_memory();
+    store
+        .update(
+            "PREFIX : <http://example.com/>
+            INSERT DATA { :s :p 1 . GRAPH :g1 { :s :p 1 } GRAPH :g2 { :s :p 2 } }",
+        )
+        .await?;
+    store
+        .update("DELETE WHERE { GRAPH ?g { ?s ?p 1 } }")
+        .await?;
+    assert_eq!(store.len().await?, 2);
+    Ok(())
+}
+
 /// The quads must be inserted after the target graph has been cleared.
 #[tokio::test]
 async fn test_copy_keeps_the_order_of_the_operations() -> Result<(), Box<dyn Error>> {
