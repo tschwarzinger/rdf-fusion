@@ -41,14 +41,23 @@ const { chromium } = require("playwright");
     await page.waitForTimeout(300);
     return page.locator(".CodeMirror-hint").allTextContents();
   };
+  const accept = async () => {
+    await page.keyboard.press("Enter");
+    return page.evaluate(() => window.yasgui.getTab().getYasqe().getValue());
+  };
   assert.deepStrictEqual(await type("sel"), ["SELECT"]);
-  await page.keyboard.press("Enter");
-  const value = await page.evaluate(() => window.yasgui.getTab().getYasqe().getValue());
-  assert.strictEqual(value, "SELECT");
+  assert.strictEqual(await accept(), "SELECT");
   assert.deepStrictEqual(await type("SELECT * { ?s ?p ?o . OP"), ["OPTIONAL"]);
-  assert.deepStrictEqual(await type("SELECT * { FILTER(STRS"), ["STRSTARTS"]);
+  // `STR` is a keyword as well.
+  assert.deepStrictEqual(await type("SELECT * { FILTER(strs"), ["STRSTARTS"]);
+  assert.strictEqual(await accept(), "SELECT * { FILTER(STRSTARTS");
+  assert.deepStrictEqual(await type("INS"), ["INSERT"]);
+  // Closed strings and IRIs with `#` do not prevent completions.
+  assert.deepStrictEqual(await type('SELECT * { ?s <http://a#b> "c" . OP'), ["OPTIONAL"]);
   assert.deepStrictEqual(await type("SELECT * { ?s a ?SEL"), []);
-  assert.deepStrictEqual(await type("SELECT * { ?s a <SEL"), []);
+  for (const text of ["<STRS", "ex:STRS", '"STRS', '"a STRS', "# STRS", "?STRS"]) {
+    assert.deepStrictEqual(await type(`SELECT * { FILTER(${text}`), [], text);
+  }
 
   // Typing an IRI must not contact another server.
   await page.evaluate(() => {
