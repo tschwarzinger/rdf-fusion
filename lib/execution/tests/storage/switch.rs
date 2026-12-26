@@ -45,6 +45,8 @@ pub(super) struct SwitchTest {
 pub(super) struct QueryResult {
     /// The sorted solutions.
     pub(super) solutions: Vec<String>,
+    /// The executed plan.
+    pub(super) execution_plan: Arc<dyn ExecutionPlan>,
     /// The executed plan, with metrics.
     pub(super) plan: String,
     /// The executed plan, without metrics.
@@ -304,6 +306,7 @@ impl SwitchTest {
         collect_plan_summary(plan, &mut joins, &mut scans);
         QueryResult {
             solutions,
+            execution_plan: Arc::clone(plan),
             plan: DisplayableExecutionPlan::with_metrics(plan.as_ref())
                 .indent(true)
                 .to_string(),

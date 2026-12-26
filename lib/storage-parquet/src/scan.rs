@@ -1,3 +1,4 @@
+use crate::hash_lookups::skip_hash_lookups;
 use crate::join_keys::{JoinKeys, KeyedScan, has_dynamic_filter};
 use crate::switch::{QuadTableSwitch, SwitchDecision};
 use datafusion::arrow::datatypes::SchemaRef;
@@ -87,7 +88,8 @@ impl Pushdown {
 /// the scan (e.g., `bytes_scanned_planning` for eager pruning).
 ///
 /// If the dynamic filter of a hash join restricts a column to a few values, the scan uses them for
-/// pruning before it starts (see `KeyedScan`).
+/// pruning before it starts (see `KeyedScan`). If the predicate only
+/// consists of filters with a hash table lookup instead, they are only used for pruning (see `skip_hash_lookups`).
 ///
 /// If the storage has multiple quad tables, the scan may switch to another quad table at execution
 /// time, once the dynamic filter of a hash join restricts a column to a few values (see
@@ -110,6 +112,9 @@ pub struct ParquetQuadScanExec {
     /// The scan that is executed instead of `inner` if a dynamic filter contains join keys. It is
     /// created on the first poll of any partition and shared by all partitions.
     keyed_scan: Arc<OnceCell<Option<KeyedScan>>>,
+    /// The scan that is executed instead of `inner` if there are no join keys, but only
+    /// dynamic filters with a hash table lookup (see [`skip_hash_lookups`]). Shared by all partitions.
+    unkeyed_scan: Arc<OnceLock<Option<Arc<DataSourceExec>>>>,
 }
 
 impl ParquetQuadScanExec {
@@ -127,6 +132,7 @@ impl ParquetQuadScanExec {
             pushdowns: Vec::new(),
             join_keys: Arc::new(OnceLock::new()),
             keyed_scan: Arc::new(OnceCell::new()),
+            unkeyed_scan: Arc::new(OnceLock::new()),
         })
     }
 
@@ -224,6 +230,14 @@ impl ParquetQuadScanExec {
             .as_ref()
     }
 
+    /// Returns the scan to execute if there are no join keys.
+    fn unkeyed_scan(&self) -> &Arc<DataSourceExec> {
+        self.unkeyed_scan
+            .get_or_init(|| skip_hash_lookups(&self.inner))
+            .as_ref()
+            .unwrap_or(&self.inner)
+    }
+
     /// Limits the number of partitions, such that each partition is estimated to scan at least
     /// `repartition_file_min_size` bytes.
     ///
@@ -293,6 +307,7 @@ impl ParquetQuadScanExec {
             pushdowns: self.pushdowns.clone(),
             join_keys: Arc::new(OnceLock::new()),
             keyed_scan: Arc::new(OnceCell::new()),
+            unkeyed_scan: Arc::new(OnceLock::new()),
         }))
     }
 }
@@ -514,7 +529,7 @@ impl ExecutionPlan for ParquetQuadScanExec {
                 if let Some(switch) = switch {
                     switch.keep_without_join_keys();
                 }
-                return planned.inner.execute(partition, context);
+                return planned.unkeyed_scan().execute(partition, context);
             };
 
             let keyed = planned.keyed_scan(keys, &context).await;
@@ -535,7 +550,7 @@ impl ExecutionPlan for ParquetQuadScanExec {
             }
             yield_to_siblings().await;
             keyed
-                .map_or(&planned.inner, |keyed| &keyed.scan)
+                .map_or_else(|| planned.unkeyed_scan(), |keyed| &keyed.scan)
                 .execute(partition, context)
         })
         .try_flatten();
@@ -783,6 +798,11 @@ impl DisplayAs for ParquetQuadScanExec {
             && let Some(Some(keyed)) = self.keyed_scan.get()
         {
             write!(f, ", join_keys={keyed}")?;
+        }
+        if t == DisplayFormatType::Verbose
+            && let Some(Some(_)) = self.unkeyed_scan.get()
+        {
+            write!(f, ", hash_lookup=[only used for pruning]")?;
         }
 
         // By default, only a switch is shown. The verbose format also explains why a scan kept

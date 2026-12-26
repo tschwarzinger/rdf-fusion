@@ -412,7 +412,10 @@ async fn create_switch_test() -> SwitchTest {
     .await
 }
 
-async fn create_switch_test_with(ntriples: String, orders: &[&str]) -> SwitchTest {
+pub(super) async fn create_switch_test_with(
+    ntriples: String,
+    orders: &[&str],
+) -> SwitchTest {
     create_test_in(SwitchTest::session_context(), ntriples, orders).await
 }
 
@@ -481,6 +484,7 @@ async fn test_join_keys_prune_pages_of_planned_scan() {
         &["NATIVE(GPOS)", "NATIVE(GSPO)", "NATIVE(GOSP)"],
     ] {
         let env = create_switch_test_with(ntriples.clone(), orders).await;
+        let mut bytes_with_keys = 0;
         for max_in_list_size in ["20", "150"] {
             let run = env
                 .query(sparql)
@@ -498,6 +502,7 @@ async fn test_join_keys_prune_pages_of_planned_scan() {
                 "{orders:?}: decoded {} rows",
                 run.result.rows_decoded
             );
+            bytes_with_keys = run.result.bytes_scanned;
         }
 
         // Without the keys, almost all authors are scanned.
@@ -510,7 +515,7 @@ async fn test_join_keys_prune_pages_of_planned_scan() {
             .run()
             .await;
         assert_eq!(without_keys.result.solutions.len(), 600);
-        assert!(without_keys.result.rows_decoded > 19_000);
+        assert!(bytes_with_keys * 5 < without_keys.result.bytes_scanned);
     }
 }
 

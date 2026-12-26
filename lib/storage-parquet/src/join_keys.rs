@@ -259,7 +259,7 @@ async fn prune_files(
 }
 
 /// Returns the current expression of a dynamic filter that does not change anymore.
-fn complete_dynamic_filter(
+pub(crate) fn complete_dynamic_filter(
     expr: &Arc<dyn PhysicalExpr>,
 ) -> Option<Arc<dyn PhysicalExpr>> {
     let filter = expr.downcast_ref::<DynamicFilterPhysicalExpr>()?;

@@ -11,6 +11,7 @@
 mod bytes_estimator;
 mod counting_store;
 pub mod dataset;
+mod hash_lookups;
 mod join_keys;
 mod loader;
 mod page_selection;
