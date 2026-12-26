@@ -147,6 +147,9 @@ impl<'a> SparqlParser<'a> {
                 if op.is_relational() && lhs_is_relational {
                     return Err(self.chained_relational_operator());
                 }
+                if op.is_arithmetic() && lhs_is_relational {
+                    return Err(self.relational_operand());
+                }
                 lhs_is_relational = op.is_relational();
                 self.count_expression_operator()?;
                 if op.is_arithmetic() {
@@ -165,7 +168,9 @@ impl<'a> SparqlParser<'a> {
                 if l_bp < min_bp {
                     break;
                 }
-                lhs_is_relational = false;
+                if lhs_is_relational {
+                    return Err(self.relational_operand());
+                }
                 self.count_expression_operator()?;
                 self.count_arithmetic_operator()?;
                 self.bump();
@@ -213,6 +218,15 @@ impl<'a> SparqlParser<'a> {
         SparqlSyntaxError::single(Diagnostic::error(
             self.current_span(),
             "Relational operators are non-associative and cannot be chained",
+        ))
+    }
+
+    /// The error for a relational expression that is followed by an arithmetic operator. This can only
+    /// happen for `IN`, as its right operand is a list.
+    fn relational_operand(&self) -> SparqlSyntaxError {
+        SparqlSyntaxError::single(Diagnostic::error(
+            self.current_span(),
+            "Relational expressions require parentheses to be operands of arithmetic operators",
         ))
     }
 
@@ -912,6 +926,10 @@ mod tests {
         assert!(is_invalid_expr("?a = ?b IN (?c)"));
         assert!(is_invalid_expr("?a IN (?b) = ?c"));
         assert!(is_invalid_expr("?a IN (?b) NOT IN (?c)"));
+        assert!(is_invalid_expr("?a IN (?b) * ?c"));
+        assert!(is_invalid_expr("?a NOT IN (?b) +1"));
+        assert_eq!(render_e("(?a IN (?b)) * ?c"), "((?a IN (?b)) * ?c)");
+        assert_eq!(render_e("?a IN (?b) && ?c"), "((?a IN (?b)) && ?c)");
 
         // A parenthesized expression is a primary expression.
         assert_eq!(render_e("(1 = 2) = 3"), "((1 = 2) = 3)");
