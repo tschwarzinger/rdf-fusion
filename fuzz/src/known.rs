@@ -482,7 +482,7 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         description: "Oxigraph does not use the longest match for tokens (e.g., it accepts GROUPBY, \
                       PREFIX:<p:>, GRAPH:{}, ?x<?a&&?b>?y, and - 1 as a literal)",
         kinds: &[FailureKind::Acceptance],
-        message: r"^(valid|memory)\n.*(row values defined here|found `(<[^>]*>|[A-Za-z0-9]{6,}|NOTIN|[A-Za-z]+:|-|\{|end of input)`|found `(true|false)[A-Za-z]+`|Prefix '(NAMED|SILENT)' not found|function or aggregate: (LIMIT|OFFSET)\d+|expected BY, found `BY(ASC|DESC))",
+        message: r"^(valid|memory)\n.*(row values defined here|found `(<[^>]*>|[A-Za-z0-9]{6,}|NOTIN|[A-Za-z]+:|-|\{|end of input)`|found `(true|false)[A-Za-z]+`|Prefix '(NAMED|SILENT|GRAPH|DEFAULT|ALL)' not found|function or aggregate: (LIMIT|OFFSET)\d+|expected BY, found `BY(ASC|DESC))",
         case: &[],
         not_in_case: &[],
     },
