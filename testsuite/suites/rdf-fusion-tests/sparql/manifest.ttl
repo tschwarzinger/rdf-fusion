@@ -85,6 +85,7 @@
         :exists_with_optional_without_match
         :components_of_date_and_time
         :datatype_of_error
+        :path_with_inverse_and_repeated_variable
     ) .
 
 :complex_expression_in_order_by rdf:type mf:QueryEvaluationTest ;
@@ -625,3 +626,10 @@
          [ qt:query  <datatype_of_error.rq> ;
            qt:data   <datatype_of_error.ttl> ] ;
     mf:result  <datatype_of_error.srx> .
+
+:path_with_inverse_and_repeated_variable rdf:type mf:QueryEvaluationTest ;
+    mf:name "Property path that returns to its start joined with another pattern" ;
+    mf:action
+         [ qt:query  <path_with_inverse_and_repeated_variable.rq> ;
+           qt:data   <path_with_inverse_and_repeated_variable.ttl> ] ;
+    mf:result  <path_with_inverse_and_repeated_variable.srx> .

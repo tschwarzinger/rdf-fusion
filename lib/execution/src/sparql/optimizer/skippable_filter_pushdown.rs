@@ -1,5 +1,8 @@
+use datafusion::common::JoinType;
 use datafusion::common::config::ConfigOptions;
-use datafusion::common::tree_node::{TreeNode, TreeNodeRecursion};
+use datafusion::common::tree_node::{Transformed, TreeNode, TreeNodeRecursion};
+use datafusion::physical_expr::PhysicalExpr;
+use datafusion::physical_expr::expressions::Column;
 use datafusion::physical_optimizer::filter_pushdown::FilterPushdown;
 use datafusion::physical_optimizer::optimizer::ConfigOnlyContext;
 use datafusion::physical_optimizer::{PhysicalOptimizerContext, PhysicalOptimizerRule};
@@ -35,7 +38,8 @@ use std::sync::Arc;
 ///   in `config`), the pass is a no-op.
 ///
 /// In addition, the post-optimization phase removes dynamic filters that can block the query (see
-/// [`remove_blocking_dynamic_filters`]).
+/// [`remove_blocking_dynamic_filters`]). Both phases ensure that filters are not pushed to the wrong
+/// columns of semi joins (see [`rename_conflicting_columns`]).
 #[derive(Debug)]
 pub struct SkippableFilterPushdown {
     inner: FilterPushdown,
@@ -98,6 +102,91 @@ impl Default for SkippableFilterPushdown {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Renames the columns of the side of a semi join that is not part of its output if the names conflict
+/// with the join keys.
+///
+/// [`FilterPushdown`] pushes filters on join keys to both sides of a semi join, as the keys are equal.
+/// However, it finds the column on the other side by the name of the key and not by the join condition.
+/// For example, a filter on `a` is pushed to the wrong column for the condition `lhs.a = rhs.b AND
+/// lhs.b = rhs.a`. The property path `^:p` creates such a condition.
+fn rename_conflicting_columns(
+    plan: Arc<dyn ExecutionPlan>,
+) -> DFResult<Transformed<Arc<dyn ExecutionPlan>>> {
+    let Some(join) = plan.downcast_ref::<HashJoinExec>() else {
+        return Ok(Transformed::no(plan));
+    };
+    let is_left = match join.join_type() {
+        JoinType::LeftSemi => true,
+        JoinType::RightSemi => false,
+        _ => return Ok(Transformed::no(plan)),
+    };
+    let other = if is_left { join.right() } else { join.left() };
+    let other_schema = other.schema();
+
+    let has_conflict = join.on().iter().any(|(left, right)| {
+        let (key, other_key) = if is_left {
+            (left, right)
+        } else {
+            (right, left)
+        };
+        key.downcast_ref::<Column>().is_some_and(|key| {
+            other_schema.index_of(key.name()).is_ok_and(|index| {
+                other_key
+                    .downcast_ref::<Column>()
+                    .is_none_or(|other_key| other_key.index() != index)
+            })
+        })
+    });
+    if !has_conflict {
+        return Ok(Transformed::no(plan));
+    }
+
+    let new_name = |index: usize| format!("__semi_join_{index}");
+    let columns = other_schema.fields().iter().enumerate().map(|(i, field)| {
+        let column = Arc::new(Column::new(field.name(), i)) as Arc<dyn PhysicalExpr>;
+        (column, new_name(i))
+    });
+    let renamed: Arc<dyn ExecutionPlan> = Arc::new(ProjectionExec::try_new(
+        columns.collect::<Vec<_>>(),
+        Arc::clone(other),
+    )?);
+    let rename_key = |key: &Arc<dyn PhysicalExpr>| {
+        Arc::clone(key)
+            .transform(|expr| {
+                Ok(match expr.downcast_ref::<Column>() {
+                    Some(column) => {
+                        let index = column.index();
+                        let column = Column::new(&new_name(index), index);
+                        Transformed::yes(Arc::new(column) as Arc<dyn PhysicalExpr>)
+                    }
+                    None => Transformed::no(expr),
+                })
+            })
+            .map(|key| key.data)
+    };
+
+    let mut on = Vec::with_capacity(join.on().len());
+    for (left, right) in join.on() {
+        on.push(if is_left {
+            (Arc::clone(left), rename_key(right)?)
+        } else {
+            (rename_key(left)?, Arc::clone(right))
+        });
+    }
+    let children = if is_left {
+        vec![Arc::clone(join.left()), renamed]
+    } else {
+        vec![renamed, Arc::clone(join.right())]
+    };
+    let join = join
+        .builder()
+        .with_new_children(children)?
+        .with_on(on)
+        .recompute_properties()
+        .build_exec()?;
+    Ok(Transformed::yes(join))
 }
 
 /// Removes the dynamic filters of joins that may wait forever.
@@ -211,6 +300,9 @@ impl PhysicalOptimizerRule for SkippableFilterPushdown {
         if self.can_skip(&plan, context.config_options())? {
             return Ok(plan);
         }
+        let plan = plan
+            .transform_up(rename_conflicting_columns)
+            .map(|plan| plan.data)?;
         let plan = self.inner.optimize_with_context(plan, context)?;
         if self.is_post {
             remove_blocking_dynamic_filters(plan, false)
@@ -236,7 +328,7 @@ mod tests {
     };
     use datafusion::common::ScalarValue;
     use datafusion::logical_expr::Operator;
-    use datafusion::physical_expr::expressions::{BinaryExpr, Column, Literal};
+    use datafusion::physical_expr::expressions::{BinaryExpr, Literal};
     use datafusion::physical_plan::empty::EmptyExec;
 
     #[test]
