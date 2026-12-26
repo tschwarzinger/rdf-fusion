@@ -472,7 +472,7 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         owner: Owner::RdfFusion,
         description: "RDF Fusion rejects numbers that are out of range (e.g., 9999999999999999999)",
         kinds: &[FailureKind::Acceptance],
-        message: r"^valid\n.*Invalid (integer|decimal) literal",
+        message: r"^valid\n.*Invalid (integer|decimal|numeric) literal",
         case: &[r"\d{16,}"],
         not_in_case: &[],
     },
@@ -484,6 +484,16 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         kinds: &[FailureKind::Acceptance],
         message: r"^(valid|memory)\n.*(row values defined here|found `(<[^>]*>|[A-Za-z0-9]{6,}|NOTIN|[A-Za-z]+:|-|\{|end of input)`|found `(true|false)[A-Za-z]+`|Prefix '(NAMED|SILENT)' not found|function or aggregate: (LIMIT|OFFSET)\d+|expected BY, found `BY(ASC|DESC))",
         case: &[],
+        not_in_case: &[],
+    },
+    KnownIssue {
+        id: "oxigraph-longest-match-of-keywords",
+        owner: Owner::Oxigraph,
+        description: "See oxigraph-longest-match. Oxigraph parses FILTERxsd: and GRAPH: as a keyword \
+                      and a prefixed name",
+        kinds: &[FailureKind::Acceptance],
+        message: r"^valid\n.*expected a predicate",
+        case: &[r"(FILTER|BIND|GRAPH|SERVICE|MINUS|VALUES|OPTIONAL)[A-Za-z]*:"],
         not_in_case: &[],
     },
     KnownIssue {
