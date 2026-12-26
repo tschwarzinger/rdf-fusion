@@ -31,7 +31,7 @@ use rdf_fusion_ext_sdk::rules::{
 use rdf_fusion_ext_sdk::scan_exec::ScanOptions;
 use rdf_fusion_ext_sdk::storage::ScanTransport;
 use rdf_fusion_extensions::storage::QuadStorage;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use url::Url;
@@ -249,7 +249,14 @@ impl EngineBuilder {
 
         let mut registrar = Registrar::default();
         let mut infos = Vec::new();
+        // The same library may be part of the environment and the command line.
+        let mut paths = HashSet::new();
         for extension in &self.extensions {
+            if let ExtensionSpec::Library(path) = extension
+                && !paths.insert(path.canonicalize().unwrap_or_else(|_| path.clone()))
+            {
+                continue;
+            }
             infos.push(match extension {
                 ExtensionSpec::Library(path) => load(
                     path,

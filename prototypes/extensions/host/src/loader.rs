@@ -141,10 +141,17 @@ pub fn load(
         return Err(LoadError::Incompatible {
             path: path.to_owned(),
             name,
-            mismatches: vec![Mismatch {
-                property: "ABI version",
-                extension: abi_version.to_string(),
-                host: ABI_VERSION.to_string(),
+            mismatches: vec![match abi_version != ABI_VERSION {
+                true => Mismatch {
+                    property: "ABI version",
+                    extension: abi_version.to_string(),
+                    host: ABI_VERSION.to_string(),
+                },
+                false => Mismatch {
+                    property: "size of the manifest",
+                    extension: struct_size.to_string(),
+                    host: format!("at least {}", size_of::<Manifest>()),
+                },
             }],
         });
     }
@@ -204,8 +211,8 @@ fn check(manifest: &Manifest, policy: Policy) -> Vec<Mismatch> {
 
     compare("target platform", str(manifest.target), TARGET.to_owned());
     if manifest.tier != Tier::Stable as u32 {
-        // The structs of `datafusion-ffi` contain a version, but there is no guarantee that minor
-        // versions do not change them. The protobuf messages are not stable either.
+        // `datafusion-ffi` only guarantees compatibility within a major version. The structs did not
+        // change between 55.0 and 55.3.
         compare(
             "DataFusion version",
             major(str(manifest.datafusion_version)),

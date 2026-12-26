@@ -57,8 +57,8 @@ impl Str {
 pub enum Tier {
     /// Only uses C structs and the Arrow C data interface. Must match: ABI version and target.
     Stable = 0,
-    /// Uses structs of `datafusion-ffi` and plans. Must match in addition: the exact DataFusion
-    /// version, the major Arrow version, the plan format, and the encodings.
+    /// Uses structs of `datafusion-ffi` and plans. Must match in addition: the major versions of
+    /// DataFusion and Arrow, the plan format, and the encodings.
     DataFusion = 1,
 }
 
