@@ -181,6 +181,15 @@ impl Environment {
         let runtime_env = RuntimeEnvBuilder::new()
             .with_memory_pool(services.memory_pool())
             .build_arc()?;
+        // The same default as in `rdf_fusion_execution::default_runtime_env_builder`. Without it,
+        // each read of a local file waits for a blocking thread.
+        #[cfg(unix)]
+        runtime_env.register_object_store(
+            &Url::parse("file:///").expect("Valid URL"),
+            Arc::new(
+                rdf_fusion_storage::os_page_cache::OsPageCacheObjectStore::default(),
+            ),
+        );
         Ok(Self {
             services,
             config,

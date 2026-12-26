@@ -28,7 +28,7 @@ use stabby::string::String as SString;
 use stabby::vec::Vec as SVec;
 use std::any::Any;
 use std::fmt::Debug;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// Produces rows. The payload has been created by the same extension (e.g., by a
 /// [`BgpRule`](crate::rules::BgpRule)) and is opaque for the host.
@@ -313,7 +313,8 @@ impl ScanSource for ForeignScanSource {
 pub struct ForeignScan {
     inner: FfiScan,
     schema: SchemaRef,
-    description: String,
+    /// The optimizer asks for the statistics many times, and each call decodes them.
+    statistics: OnceLock<Statistics>,
 }
 
 impl ForeignScan {
@@ -321,10 +322,9 @@ impl ForeignScan {
         let schema = unsafe { (inner.schema)(&inner) }
             .into_result()?
             .to_schema()?;
-        let description = unsafe { (inner.description)(&inner) }.into_result()?;
         Ok(Self {
             schema,
-            description: description.to_string(),
+            statistics: OnceLock::new(),
             inner,
         })
     }
@@ -363,7 +363,11 @@ impl ForeignScan {
 #[async_trait]
 impl Scan for ForeignScan {
     fn description(&self) -> String {
-        self.description.clone()
+        let description = unsafe { (self.inner.description)(&self.inner) };
+        match description.into_result() {
+            Ok(description) => description.to_string(),
+            Err(error) => error.to_string(),
+        }
     }
 
     fn schema(&self) -> SchemaRef {
@@ -387,10 +391,14 @@ impl Scan for ForeignScan {
     }
 
     fn statistics(&self) -> DFResult<Statistics> {
+        if let Some(statistics) = self.statistics.get() {
+            return Ok(statistics.clone());
+        }
         let bytes = unsafe { (self.inner.statistics)(&self.inner) }.into_result()?;
         let statistics = protobuf::Statistics::decode(bytes.as_slice())
             .map_err(|error| exec_datafusion_err!("Invalid statistics: {error}"))?;
-        (&statistics).try_into()
+        let statistics = Statistics::try_from(&statistics)?;
+        Ok(self.statistics.get_or_init(|| statistics).clone())
     }
 
     fn repartitioned(&self, target_partitions: usize) -> DFResult<Option<Arc<dyn Scan>>> {

@@ -25,6 +25,7 @@ rdf-fusion-encoding.workspace = true
 rdf-fusion-extensions.workspace = true
 rdf-fusion-functions.workspace = true
 rdf-fusion-logical.workspace = true
+rdf-fusion-storage.workspace = true
 stabby.workspace = true
 tokio.workspace = true
 tracing.workspace = true
