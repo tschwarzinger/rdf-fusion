@@ -600,51 +600,99 @@ fn quad_schema() -> SchemaRef {
     Arc::clone(QuadStorageEncoding::PlainTerm.quad_schema().inner())
 }
 
+/// The maximum number of lookups that the dynamic filters create for each lookup of the pattern.
+///
+/// Every filter that is applied multiplies the number of lookups by the number of its terms. For
+/// example, two joins with 150 keys each would create 22,500 lookups, most of which usually do not
+/// find any quad. The limit is above the number of keys of a single join (up to 150 for each of its
+/// partitions by default).
+const MAX_LOOKUPS_OF_DYNAMIC_FILTERS: usize = 1024;
+
 impl MemoryQuadScan {
     /// Restricts the lookups to the join keys of the build sides of the joins above the scan.
     ///
     /// A hash join pushes a dynamic filter `column IN (values)` into its probe side if the build
     /// side is small. For such a filter on a produced column, each lookup is replaced by one lookup
-    /// per value.
+    /// per value. At most one column per filter is looked up, as looking up multiple columns
+    /// would create the cross product of their values. The filters with the fewest values are
+    /// applied first, until there are too many lookups (see [`MAX_LOOKUPS_OF_DYNAMIC_FILTERS`]).
     ///
-    /// Returns the filters that cannot be applied as lookups (e.g., a hash table lookup for large
-    /// build sides). These filters are evaluated on the produced batches, such that rows that
-    /// cannot match do not flow into the operators above the scan (e.g., other joins). This is
-    /// not necessary for correctness, as the joins check every row.
+    /// Returns the filters that are not entirely applied as lookups (e.g., a hash table lookup for
+    /// large build sides). These filters are evaluated on the produced batches, such that rows
+    /// that cannot match do not flow into the operators above the scan (e.g., other joins). This
+    /// is not necessary for correctness, as the joins check every row.
     fn apply_dynamic_filters(
         &mut self,
         filters: &[Arc<DynamicFilterPhysicalExpr>],
     ) -> Vec<Arc<dyn PhysicalExpr>> {
+        let mut filters = filters
+            .iter()
+            .filter_map(|filter| filter.current().ok())
+            .filter(|filter| !is_true_literal(filter))
+            .map(|filter| {
+                let conditions = in_list_terms(&filter);
+                (filter, conditions)
+            })
+            .collect::<Vec<_>>();
+        filters.sort_by_key(|(_, conditions)| {
+            conditions.iter().map(|(_, terms)| terms.len()).min()
+        });
+
+        let mut num_lookups = 1;
         let mut residual = Vec::new();
-        for filter in filters {
-            let Ok(filter) = filter.current() else {
-                continue;
-            };
-            if is_true_literal(&filter) {
-                continue;
-            }
-
+        for (filter, conditions) in filters {
             // A dynamic filter of a hash join is `<bounds> AND <membership>`, where the membership
-            // check is either an `IN` list or a hash table lookup. If an `IN` list is applied as
-            // lookups, the remaining conjuncts (the bounds) are implied and the filter must not be
-            // evaluated again.
-            let mut applied = false;
-            for (column, terms) in in_list_terms(&filter) {
-                let Some((component, _)) = self.columns.get(column) else {
-                    continue;
-                };
-                applied = true;
-                self.lookups = std::mem::take(&mut self.lookups)
-                    .into_iter()
-                    .flat_map(|constants| constants.restrict(*component, &terms))
-                    .collect();
-            }
-
-            if !applied {
+            // check is either an `IN` list or a hash table lookup. If a single `IN` list is applied
+            // as lookups, the remaining conjuncts (the bounds) are implied and the filter must not
+            // be evaluated again.
+            let is_single_in_list = conditions.len() == 1;
+            let applied = self.apply_most_selective(conditions, &mut num_lookups);
+            if !(applied && is_single_in_list) {
                 residual.push(filter);
             }
         }
         residual
+    }
+
+    /// Replaces each lookup by one lookup per term of the condition (column and terms) with the
+    /// fewest terms. Returns `false` without changing the lookups if no condition can be used.
+    ///
+    /// `num_lookups` is the number of lookups that dynamic filters created for each lookup of the
+    /// pattern.
+    fn apply_most_selective(
+        &mut self,
+        conditions: Vec<(usize, Vec<Term>)>,
+        num_lookups: &mut usize,
+    ) -> bool {
+        let condition = conditions
+            .into_iter()
+            .filter_map(|(column, terms)| {
+                let (component, _) = self.columns.get(column)?;
+                Some((*component, terms))
+            })
+            // The scan already only finds a single term (per lookup) for a constant component. All
+            // lookups have the same constant components.
+            .filter(|(component, _)| {
+                !self
+                    .lookups
+                    .iter()
+                    .any(|constants| constants.is_constant(*component))
+            })
+            .min_by_key(|(_, terms)| terms.len());
+        let Some((component, terms)) = condition else {
+            return false;
+        };
+
+        let new_num_lookups = num_lookups.saturating_mul(terms.len());
+        if new_num_lookups > MAX_LOOKUPS_OF_DYNAMIC_FILTERS {
+            return false;
+        }
+        *num_lookups = new_num_lookups;
+        self.lookups = std::mem::take(&mut self.lookups)
+            .into_iter()
+            .flat_map(|constants| constants.restrict(component, &terms))
+            .collect();
+        true
     }
 }
 
@@ -672,19 +720,20 @@ fn filter_batch(
 }
 
 impl PatternConstants {
-    /// Returns the lookups that find the quads of `self` whose `component` is one of `terms`.
-    fn restrict(self, component: QuadComponent, terms: &[Term]) -> Vec<Self> {
-        let is_constant = match component {
+    /// Returns whether `component` is a constant.
+    fn is_constant(&self, component: QuadComponent) -> bool {
+        match component {
             QuadComponent::GraphName => self.graph.is_some(),
             QuadComponent::Subject => self.subject.is_some(),
             QuadComponent::Predicate => self.predicate.is_some(),
             QuadComponent::Object => self.object.is_some(),
-        };
-        if is_constant {
-            // The scan already only finds a single term for this component.
-            return vec![self];
         }
+    }
 
+    /// Returns the lookups that find the quads of `self` whose `component`, which must not be
+    /// constant, is one of `terms`.
+    fn restrict(self, component: QuadComponent, terms: &[Term]) -> Vec<Self> {
+        debug_assert!(!self.is_constant(component));
         terms
             .iter()
             .filter_map(|term| {
@@ -809,5 +858,289 @@ fn estimate_num_rows(pattern: &QuadPattern) -> usize {
         (false, false, false) => 1_000_000_000,
         (false, true, false) => 1_000_000,
         (false, false, true) => 10_000,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::memory::MemoryQuadStorage;
+    use datafusion::arrow::array::StructArray;
+    use datafusion::arrow::datatypes::{DataType, Field, Fields};
+    use datafusion::functions::core::r#struct as struct_func;
+    use datafusion::physical_expr::ScalarFunctionExpr;
+    use datafusion::physical_expr::expressions::{CaseExpr, lit};
+    use rdf_fusion_common::{Dataset, Quad};
+    use std::ops::Range;
+
+    const SUBJECT: usize = 0;
+    const OBJECT: usize = 1;
+
+    fn node(i: usize) -> NamedNode {
+        NamedNode::new_unchecked(format!("http://example.com/{i}"))
+    }
+
+    fn predicate() -> NamedNode {
+        NamedNode::new_unchecked("http://example.com/p")
+    }
+
+    /// Every node is connected to itself and the next two nodes.
+    fn snapshot() -> MemoryQuadStorageSnapshot {
+        let mut dataset = Dataset::new();
+        for i in 0..700 {
+            for j in 0..3 {
+                dataset.insert(&Quad::new(
+                    node(i),
+                    predicate(),
+                    node(i + j),
+                    GraphName::DefaultGraph,
+                ));
+            }
+        }
+        MemoryQuadStorageSnapshot::new(
+            MemoryQuadStorage::from_dataset(dataset).current_state(),
+            Arc::default(),
+        )
+    }
+
+    /// Scans `?s ex:p ?o`.
+    fn scan(constants: PatternConstants) -> MemoryQuadScan {
+        MemoryQuadScan {
+            lookups: vec![PatternConstants {
+                predicate: Some(predicate()),
+                ..constants
+            }],
+            named_graphs_only: false,
+            columns: vec![
+                (QuadComponent::Subject, "s".to_owned()),
+                (QuadComponent::Object, "o".to_owned()),
+            ],
+            estimated_rows: 0,
+        }
+    }
+
+    fn column(index: usize) -> Arc<dyn PhysicalExpr> {
+        Arc::new(Column::new(["s", "o"][index], index))
+    }
+
+    fn nodes(range: Range<usize>) -> ArrayRef {
+        let mut builder = PlainTermArrayElementBuilder::with_capacity(range.len());
+        for i in range {
+            builder.append_named_node(node(i).as_ref());
+        }
+        builder.finish().into_array_ref()
+    }
+
+    /// `column IN (nodes)`, like the filter of a join on a single column.
+    fn in_list(index: usize, range: Range<usize>) -> Arc<dyn PhysicalExpr> {
+        let schema = scan(PatternConstants::default()).schema();
+        Arc::new(
+            InListExpr::try_new_from_array(column(index), nodes(range), false, &schema)
+                .unwrap(),
+        )
+    }
+
+    /// `struct(s, o) IN ((node, node), ..)`, like the filter of a join on two columns.
+    fn struct_in_list(range: Range<usize>) -> Arc<dyn PhysicalExpr> {
+        let schema = scan(PatternConstants::default()).schema();
+        let config = Arc::new(ConfigOptions::default());
+        let columns = vec![column(SUBJECT), column(OBJECT)];
+        let tuple =
+            ScalarFunctionExpr::try_new(struct_func(), columns, &schema, config).unwrap();
+        let DataType::Struct(fields) = tuple.data_type(&schema).unwrap() else {
+            panic!("Expected a struct");
+        };
+        let fields = fields
+            .iter()
+            .map(|field| field.as_ref().clone().with_nullable(true))
+            .collect::<Vec<Field>>();
+        let values = StructArray::new(
+            Fields::from(fields),
+            vec![nodes(range.clone()), nodes(range)],
+            None,
+        );
+        Arc::new(
+            InListExpr::try_new_from_array(
+                Arc::new(tuple),
+                Arc::new(values),
+                false,
+                &schema,
+            )
+            .unwrap(),
+        )
+    }
+
+    /// `CASE WHEN .. THEN s IN (..) .. ELSE false END`, like the filter of a partitioned join.
+    fn partitioned_in_list(partitions: &[Range<usize>]) -> Arc<dyn PhysicalExpr> {
+        let when_then = partitions
+            .iter()
+            .map(|range| {
+                (
+                    in_list(SUBJECT, range.clone()),
+                    in_list(SUBJECT, range.clone()),
+                )
+            })
+            .collect();
+        Arc::new(CaseExpr::try_new(None, when_then, Some(lit(false))).unwrap())
+    }
+
+    struct Applied {
+        num_lookups: usize,
+        num_residual_filters: usize,
+        num_quads: usize,
+    }
+
+    /// Applies the `filters` to the `scan`. Asserts that the scan finds the same quads as
+    /// evaluating the filters for all quads, without duplicates.
+    fn apply(mut scan: MemoryQuadScan, filters: &[Arc<dyn PhysicalExpr>]) -> Applied {
+        let snapshot = snapshot();
+        let quads = |scan: &MemoryQuadScan, filters: &[Arc<dyn PhysicalExpr>]| {
+            let components = [QuadComponent::Subject, QuadComponent::Object];
+            let mut builder =
+                ProjectedQuadsBuilder::new(&components, 10_000, scan.schema());
+            for quad in matching_quads(&snapshot, scan) {
+                builder.append(quad);
+            }
+            let batch = filter_batch(builder.finish().unwrap(), filters).unwrap();
+            let columns = batch
+                .columns()
+                .iter()
+                .map(|column| {
+                    let column = PLAIN_TERM_ENCODING
+                        .try_new_array(Arc::clone(column))
+                        .unwrap();
+                    DefaultPlainTermDecoder::decode_terms(&column)
+                        .map(|term| term.unwrap().to_string())
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>();
+            let mut rows = (0..batch.num_rows())
+                .map(|row| (columns[0][row].clone(), columns[1][row].clone()))
+                .collect::<Vec<_>>();
+            rows.sort();
+            rows
+        };
+        let expected = quads(&scan, filters);
+
+        let dynamic_filters = filters
+            .iter()
+            .map(|filter| {
+                let dynamic = DynamicFilterPhysicalExpr::new(
+                    vec![column(SUBJECT), column(OBJECT)],
+                    lit(true),
+                );
+                dynamic.update(Arc::clone(filter)).unwrap();
+                Arc::new(dynamic)
+            })
+            .collect::<Vec<_>>();
+        let residual = scan.apply_dynamic_filters(&dynamic_filters);
+        let actual = quads(&scan, &residual);
+        assert_eq!(actual, expected);
+        Applied {
+            num_lookups: scan.lookups.len(),
+            num_residual_filters: residual.len(),
+            num_quads: actual.len(),
+        }
+    }
+
+    #[test]
+    fn single_in_list_is_applied_without_residual_filter() {
+        let applied = apply(
+            scan(PatternConstants::default()),
+            &[in_list(OBJECT, 10..160)],
+        );
+        assert_eq!(applied.num_lookups, 150);
+        assert_eq!(applied.num_residual_filters, 0);
+        assert_eq!(applied.num_quads, 450);
+    }
+
+    #[test]
+    fn few_values_of_multiple_filters_are_all_looked_up() {
+        let filters = [in_list(SUBJECT, 10..20), in_list(OBJECT, 10..13)];
+        let applied = apply(scan(PatternConstants::default()), &filters);
+        assert_eq!(applied.num_lookups, 30);
+        assert_eq!(applied.num_residual_filters, 0);
+        assert_eq!(applied.num_quads, 6);
+    }
+
+    #[test]
+    fn multiple_filters_do_not_create_too_many_lookups() {
+        // The lookups of both filters would be 150 * 140 = 21,000.
+        let filters = [in_list(SUBJECT, 0..150), in_list(OBJECT, 0..140)];
+        let applied = apply(scan(PatternConstants::default()), &filters);
+        // The filter with fewer values is applied, regardless of the order.
+        assert_eq!(applied.num_lookups, 140);
+        assert_eq!(applied.num_residual_filters, 1);
+        assert_eq!(applied.num_quads, 140 + 139 + 138);
+    }
+
+    #[test]
+    fn multiple_in_lists_of_a_filter_do_not_create_the_cross_product() {
+        let filter = Arc::new(BinaryExpr::new(
+            in_list(SUBJECT, 0..20),
+            Operator::And,
+            in_list(OBJECT, 0..10),
+        ));
+        let applied = apply(scan(PatternConstants::default()), &[filter]);
+        assert_eq!(applied.num_lookups, 10);
+        // The filter also restricts the subject.
+        assert_eq!(applied.num_residual_filters, 1);
+    }
+
+    #[test]
+    fn filter_on_constant_component_is_kept_as_residual_filter() {
+        // For example, after the first filter has been applied to the subject.
+        let filters = [in_list(SUBJECT, 0..10), in_list(SUBJECT, 5..20)];
+        let applied = apply(scan(PatternConstants::default()), &filters);
+        assert_eq!(applied.num_lookups, 10);
+        assert_eq!(applied.num_residual_filters, 1);
+        assert_eq!(applied.num_quads, 5 * 3);
+
+        let constants = PatternConstants {
+            subject: Some(node(3).into()),
+            ..PatternConstants::default()
+        };
+        let applied = apply(scan(constants), &[in_list(SUBJECT, 5..20)]);
+        assert_eq!(applied.num_lookups, 1);
+        assert_eq!(applied.num_residual_filters, 1);
+        assert_eq!(applied.num_quads, 0);
+    }
+
+    #[test]
+    fn limit_does_not_depend_on_the_number_of_lookups_of_the_pattern() {
+        // For example, the graphs of an active graph with many graphs.
+        let mut scan = scan(PatternConstants::default());
+        let graphs = std::iter::once(GraphName::DefaultGraph)
+            .chain((0..19).map(|i| GraphName::from(node(i))));
+        scan.lookups = graphs
+            .map(|graph| PatternConstants {
+                graph: Some(graph),
+                ..scan.lookups[0].clone()
+            })
+            .collect();
+        let applied = apply(scan, &[in_list(SUBJECT, 0..150)]);
+        assert_eq!(applied.num_lookups, 20 * 150);
+        assert_eq!(applied.num_residual_filters, 0);
+    }
+
+    #[test]
+    fn filter_of_two_column_join_does_not_create_the_cross_product() {
+        let applied = apply(scan(PatternConstants::default()), &[struct_in_list(0..150)]);
+        assert!(applied.num_lookups <= 150, "{}", applied.num_lookups);
+        // The lookups of a single column do not cover the filter.
+        assert_eq!(applied.num_residual_filters, 1);
+        assert_eq!(applied.num_quads, 150);
+    }
+
+    #[test]
+    fn filter_of_partitioned_join_creates_at_most_one_lookup_per_key() {
+        let partitions = [0..150, 150..300, 300..450, 450..600];
+        let applied = apply(
+            scan(PatternConstants::default()),
+            &[partitioned_in_list(&partitions)],
+        );
+        assert!(applied.num_lookups <= 600, "{}", applied.num_lookups);
+        assert_eq!(applied.num_residual_filters, 1);
+        assert_eq!(applied.num_quads, 600 * 3);
     }
 }
