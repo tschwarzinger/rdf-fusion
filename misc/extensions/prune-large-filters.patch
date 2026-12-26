@@ -1,0 +1,61 @@
+Experiment of section 3.7 of report.md. Not for production: it is switched on by RF_LARGE_PRUNE_ONLY=1.
+
+diff --git a/lib/storage-parquet/src/scan.rs b/lib/storage-parquet/src/scan.rs
+index 9a93d20..1dd00fd 100644
+--- a/lib/storage-parquet/src/scan.rs
++++ b/lib/storage-parquet/src/scan.rs
+@@ -448,7 +448,9 @@ impl ExecutionPlan for ParquetQuadScanExec {
+             .quad_table_switching;
+         let Some(switch) = self.quad_table_switch.clone().filter(|_| switching_enabled)
+         else {
+-            return self.inner.execute(partition, context);
++            let inner = Arc::clone(&self.inner);
++            let stream = futures::stream::once(async move { experiment_inner(&inner).execute(partition, context) }).try_flatten();
++            return Ok(Box::pin(RecordBatchStreamAdapter::new(self.schema(), stream)));
+         };
+ 
+         // The dynamic filters are only populated once the build side of the join is complete.
+@@ -469,7 +471,7 @@ impl ExecutionPlan for ParquetQuadScanExec {
+                             as SendableRecordBatchStream)
+                     }
+                 }
+-                _ => planned.inner.execute(partition, context),
++                _ => experiment_inner(&planned.inner).execute(partition, context),
+             }
+         })
+         .try_flatten();
+@@ -731,6 +733,34 @@ impl DisplayAs for ParquetQuadScanExec {
+ }
+ 
+ /// Helper function to check if a physical expression contains a Scalar UDF.
++fn experiment_inner(inner: &Arc<DataSourceExec>) -> Arc<DataSourceExec> {
++    use datafusion::common::tree_node::TreeNode;
++    use datafusion::datasource::physical_plan::{FileSource, ParquetSource};
++    use datafusion::physical_expr::split_conjunction;
++    let keep = || Arc::clone(inner);
++    if std::env::var("RF_LARGE_PRUNE_ONLY").is_err() {
++        return keep();
++    }
++    let Some(scan) = inner.data_source().downcast_ref::<FileScanConfig>() else { return keep() };
++    let Some(source) = scan.file_source().downcast_ref::<ParquetSource>() else { return keep() };
++    let Some(filter) = source.filter() else { return keep() };
++    let large = split_conjunction(&filter).into_iter().all(|f| {
++        let Some(dynamic) = f.downcast_ref::<DynamicFilterPhysicalExpr>() else { return false };
++        let Ok(current) = dynamic.current() else { return false };
++        let mut large = false;
++        let _ = current.apply(|e| {
++            large |= e.is::<datafusion::physical_plan::joins::HashTableLookupExpr>();
++            Ok(TreeNodeRecursion::Continue)
++        });
++        large
++    });
++    if !large {
++        return keep();
++    }
++    let source = Arc::new(source.clone().with_pushdown_filters(false));
++    DataSourceExec::from_data_source(FileScanConfigBuilder::from(scan.clone()).with_source(source).build())
++}
++
+ fn contains_udf(expr: &Arc<dyn PhysicalExpr>) -> bool {
+     if expr.is::<ScalarFunctionExpr>() {
+         return true;

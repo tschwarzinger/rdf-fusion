@@ -30,14 +30,13 @@ few general interfaces.
 5. **Compatibility is the main long-term cost.** All interfaces that use Arrow types or DataFusion
    plans break with each major version of DataFusion and each change of our encodings.
 
-**Recommendation.** Start with four interfaces: functions and aggregates, scan sources, BGP rules, and text
-functions as the only stable C interface. Require exactly the same RDF Fusion version, except for text
-functions. Keep everything else compiled in for now. For filters, use
+**Recommendation.** Start with three interfaces: functions and aggregates, scan sources, and BGP rules. Require the
+same major version of RDF Fusion (decision of the maintainers, see section 10; we recommended the exact version). Keep everything else compiled in for now. For filters, use
 **option (c)/(d): pass complete filters as Arrow columns when the scan starts**.
 
 | First version | Only when compiled in | Wait for upstream or a refactoring |
 | --- | --- | --- |
-| Scalar and aggregate functions, text functions (C) | Logical rules on entire plans | Physical rules and operators (filter pushdown through foreign nodes) |
+| Scalar and aggregate functions | Logical rules on entire plans | Physical rules and operators (filter pushdown through foreign nodes) |
 | Scan sources with filter, limit, and sort pushdown | Custom physical planner | Custom datatypes (typed families with an id at runtime) |
 | BGP rules (views, search, nearest neighbours) | Writable storage layers | Index tables (snapshot versions and changes in the core) |
 | | RDF formats, HTTP endpoints, CLI commands | Embedded indexes (hook of the Parquet writer) |
@@ -178,8 +177,32 @@ This is within the noise. It is also expected, as extensions only add entries to
 | Starting a scan without rows | 219 µs | 13 µs |
 | Starting a scan that returns one row | 280 µs | 35 µs |
 
-A library has 182 to 191 MB, 130 MB without symbols, and 47 MB compressed, as it contains all of DataFusion. This is
-the price of extensions in Rust that use DataFusion. The extension in C has 16 kB.
+The libraries of the prototype have 182 to 191 MB, or 130 MB without symbols. This is **not** the price of
+DataFusion, but of our SDK (measured, stripped, Linux x86-64):
+
+| Library | Size |
+| --- | --: |
+| `ext-functions` with the SDK of the prototype | 130 MB |
+| The same code with LTO, one codegen unit, and `opt-level = "s"` | 47 MB |
+| `datafusion-ffi`: a scalar function, an aggregate, and an execution plan \* | 10.1 MB |
+| `datafusion-ffi`: a scalar function, and `TypedFamilyEncoding` of RDF Fusion \* | 5.7 MB |
+| `datafusion-ffi`: a scalar function \* | 5.2 MB |
+| `datafusion-expr` without FFI: a scalar function \* | 3.7 MB (6.3 MB without LTO) |
+| Only `arrow-array` and the C data interface, in Rust \* | 0.8 MB (1.3 MB without LTO) |
+
+\* Minimal libraries with LTO and `opt-level = "s"`, built only for their size. They were not loaded.
+
+The library with LTO was loaded, and its functions work. Linking it took about 8 minutes.
+
+The linker removes unused code, and LTO does so more thoroughly. This is the "tree shaking" of Rust. It cannot remove what is
+reachable, and our SDK makes everything reachable: `PlanContext::new` and the registration of storages build a `SessionState`,
+which contains the SQL parser, all default functions, all file formats, and the planner. It does so for each
+extension, even for one with a single function. The SDK should therefore have a Cargo feature per interface (`functions`,
+`scan`, `storage`, etc.), and only `storage` may use a `SessionState`. We estimate 5 to 10 MB for functions and 10 to 20 MB for scans.
+
+An own interface instead of `datafusion-ffi` saves at most about 5 MB per library. This alone does not justify
+it. The better reason for own structs is speed and pushdown (sections 3.3 and 4), and they can use the same
+Arrow types.
 
 ### 3.3 Cost per call, batch, and row
 
@@ -219,11 +242,7 @@ The wrapper transfers the schema once, the stock stream with each batch.
 | BI, 3.6M triples | 969 ms | 861 ms (-11 %) | 968 ms (0 %) |
 
 **The results for BI are surprising.** The stock interface is *faster* than the storage compiled in, because
-it ignores the dynamic filters. They reduce the scanned rows from 7.0M to 1.3M, but not the data that is read (36.8 and
-36.4 MB), so the scan evaluates a filter on each row that the join would have removed anyway. The variant in
-which the host evaluates the filters is also slower than no filters at all (-6 % instead of -16 %). We conclude that
-the evaluation costs more than it saves, but did not profile it. This is a property of RDF Fusion (or DataFusion) and not of
-extensions. It deserves its own investigation.
+it ignores the dynamic filters. This is a property of RDF Fusion and not of extensions, see section 3.7.
 
 ### 3.5 Lost optimizations
 
@@ -278,6 +297,41 @@ batch.
 
 In absolute terms, most use cases cost 0.1 to 1.7 ms per query. The relative overhead is only high for queries
 that take about one millisecond.
+
+### 3.7 Why dynamic filters slow down BI queries
+
+This does not involve extensions. All numbers are measured on BSBM with 10,000 products and the storage compiled in.
+
+In BI query 8, dynamic filters reduce the scanned rows from 1.6M to 0.34M, but increase the time from 115 to 172 ms.
+The bytes read are identical, so no page is skipped. The scans became 81 ms slower in total (185 instead of 104 ms):
+
+- 37 ms are the evaluation of the filter: hashing each key and looking it up in the hash table of the join.
+- About 44 ms are the remaining decoding. We assume that decoding the key separately and copying the selected rows is slower
+  than decoding everything, but did not confirm this.
+- The joins save less, as they have to look up fewer rows, but this is their cheapest part.
+
+The loss is the same with one partition (53 ms) and four (about 50 ms). Each large scan of this query has a single
+partition, so the additional work is sequential, while the join above runs in parallel.
+
+All affected scans have a **large build side**. DataFusion then passes `hash_lookup` instead of an `IN` list. It matches
+20 % of the rows here. We compared two rules for the scan, which still use all filters to skip pages:
+
+| Evaluate dynamic filters per row | BI (8 templates) | Explore (11 templates) |
+| --- | --: | --: |
+| Always (current) | 865-887 ms | 310-316 ms |
+| Never | 794 ms (-8 %) | 479 ms (**+55 %**) |
+| Only without `hash_lookup` | 810-824 ms (**-7 to -8 %**) | no difference beyond noise |
+| No dynamic filters at all | 728 ms (-16 %) | 541 ms (+75 %) |
+
+With the third rule, the first run of explore showed +6 %, caused by templates 7 and 8, although they read the same rows.
+Three further runs of these templates, alternating between the variants, differed by at most about 5 % in both
+directions. We consider this noise. BI template 3 is 7 to 15 % slower with this rule, all others are equal or faster.
+
+**Recommendation:** evaluate a dynamic filter per row only if it is an `IN` list, and decide this when the filter is
+complete, as the quad table switch does. `scan.rs` always enables the evaluation at the moment (`with_pushdown_filters(true)` in
+`scan_builder.rs`), which also overrides the option of DataFusion. The experiment is in
+[`prune-large-filters.patch`](prune-large-filters.patch). The remaining gap to 728 ms is mostly template 4 and template 6
+and was not investigated. A rule based on the measured selectivity would be more precise, but is more complex.
 
 ## 4. Filter pushdown into foreign scans
 
@@ -462,8 +516,8 @@ Two lessons:
 
 **The simpler option.** Requiring exactly the same version is implemented as `--exact`. It costs one
 comparison and removes a class of errors that the other rules can miss, such as a changed meaning of a
-field. As RDF Fusion is experimental and has no stable encodings, we recommend this rule for the
-DataFusion tier *for now*. The more permissive rules should become the default when the encodings and
+field. As RDF Fusion is experimental and has no stable encodings, we recommended this rule for the
+DataFusion tier *for now*. The maintainers prefer the same major version, see section 10 for what this requires. The more permissive rules should become the default when the encodings and
 the plan format have not changed for a few releases. This does not mean that Rust types may cross the
 boundary: Rust does not guarantee the layout of types between two compilations, even with the same
 compiler.
@@ -525,7 +579,10 @@ Checks of versions are for reliability and not for security.
 
 ## 7. Proposed stable interface for the first version
 
-The first version consists of the manifest, one registration callback, and **four** interfaces. All
+The maintainers decided against a public C interface (section 10). `text-function/1` is therefore no part of the first version
+anymore, although the prototype still contains it.
+
+The first version consists of the manifest, one registration callback, and **three** interfaces. All
 other extension points can be added later under new names, without breaking existing extensions.
 
 ```c
@@ -543,7 +600,6 @@ typedef struct {
 
 | Interface | Tier | Content |
 | --- | --- | --- |
-| `text-function/1` | stable | Scalar functions on terms in N-Triples syntax, as Arrow `utf8` arrays |
 | `scalar-function/1`, `aggregate-function/1` | DataFusion | Functions on typed families with a signature |
 | `scan-source/1` | DataFusion | `plan(request) -> Scan`, `Scan::bind(filters, limit, sort)`, `BoundScan::execute` |
 | `bgp-rule/1` | DataFusion | BGP view -> replacements of patterns by scans |
@@ -697,12 +753,39 @@ These are drafts. Nothing has been posted.
 - "Outside of the workspace" is an extension in its own workspace with its own lock file (`outside/rust`), and one in C
   without Rust (`outside/c`). Both are in this repository.
 
-**Decisions for the maintainers:**
+**Decisions of the maintainers** (after the first version of this report)
 
-1. Is a library of 130 to 190 MB per extension, rebuilt for each release, acceptable? If not, only the C interface remains.
-2. Should the first version require exactly the same RDF Fusion version (our recommendation)?
-3. Should the snapshot version and the stream of changes (refactoring 1) be added to the core? It is useful without
-   extensions, e.g., for index tables that are compiled in.
-4. Should typed families with an id at runtime be supported? It is the precondition for custom datatypes.
-5. Should we post the upstream drafts? The first one has by far the largest effect.
-6. Dynamic filters slow down BI queries in the current version, independent of extensions. Should this be investigated?
+1. **Size.** 130 MB is too much, and also avoidable. The SDK gets a feature per interface (section 3.2).
+2. **Version.** Extensions must match the major version of RDF Fusion, instead of the exact version. There should be no public C
+   interface if it can be avoided. See below for what this requires.
+3. **Snapshot versions and changes.** Necessary, but delayed. Index tables are therefore no part of the first version.
+4. **Custom datatypes.** Families get an id like a Java package, e.g. `org.example.geo.wkt`. See below.
+5. **Upstream drafts.** Not posted for now.
+6. **Dynamic filters in BI queries.** Investigated, see section 3.7. The change itself is still open.
+
+**Same major version.** The struct layouts are not the difficult part, as they are `repr(C)` and tested with two
+compilers. RDF Fusion would have to promise for all releases of a major version:
+
+- the same major versions of DataFusion and Arrow. An update of DataFusion then requires a new major version of RDF Fusion
+- unchanged encodings (Arrow types of plain terms, typed families, and object ids) and plan messages
+- interfaces are only extended, never changed
+
+Before 1.0, a minor version (0.4 to 0.5) counts as major, as in Cargo. The loader keeps checking DataFusion, Arrow, and the
+encodings, such that a broken promise leads to an error and not to undefined behavior. A CI job that loads an extension built
+with the first release of the major version would enforce it.
+
+**No public C interface.** `text-function/1` is removed, and extensions are only written against the Rust SDK. The boundary itself
+must still consist of `extern "C"` functions and `repr(C)` structs, as Rust has no stable ABI. This becomes an internal detail
+of the SDK without a promise.
+
+**Ids of families.** The name is not the obstacle. `TypedFamilyId` already uses such names (`rdf-fusion.iri`) and has a variant
+for extensions. The obstacles are that `FAMILY_ID` is a constant of a Rust type, so the host needs one Rust type per foreign
+family, and that `TypedFamilyErased` is private. Proposal:
+
+- `TypedFamilyErased` becomes public, and `TypedFamilyRef` can be created from an object. The host can then create a family at
+  runtime. This removes the placeholders `foreign-family-N` and the limit of four families in the prototype.
+- The id is also the name of the field in the Arrow union. If both sides use the same name, fields do not have to be renamed.
+- The position in the union still depends on the loaded extensions. The host passes the ordered list of ids at registration.
+- `rdf-fusion.*` is reserved. Two extensions with the same id, or with the same datatype IRI, are an error at load time. The latter
+  is already checked by `TypedFamilyEncoding`.
+- The ids are never stored, as typed families only exist during the evaluation. Renaming one does not affect stored data.
