@@ -26,6 +26,7 @@ impl Decimal {
     /// The maximum number of digits of Arrow's `Decimal128`. Arrow does not cast larger numbers.
     pub const PRECISION: u8 = 38;
     pub const SCALE: i8 = 18;
+
     #[cfg(test)]
     pub const STEP: Self = Self { value: 1 };
 
@@ -92,35 +93,22 @@ impl Decimal {
     /// Returns `Err` in case of overflow ([FOAR0002](https://www.w3.org/TR/xpath-functions-31/#ERRFOAR0002)).
     #[inline]
     pub fn checked_mul(self, rhs: impl Into<Self>) -> ThinResult<Self> {
-        // Idea: we shift right as much as possible to keep as much precision as possible
-        // Do the multiplication and do the required left shift
-        let mut left = self.value;
-        let mut shift_left = 0_u32;
-        if left != 0 {
-            while left % 10 == 0 {
-                left /= 10;
-                shift_left += 1;
-            }
-        }
-
-        let mut right = rhs.into().value;
-        let mut shift_right = 0_u32;
-        if right != 0 {
-            while right % 10 == 0 {
-                right /= 10;
-                shift_right += 1;
-            }
-        }
-
-        // We do multiplication + shift
-        let shift = (shift_left + shift_right)
-            .checked_sub(DECIMAL_PART_DIGITS)
-            .ok_or(ThinError::ExpectedError)?;
+        // The product has twice as many decimal places as a decimal and may not fit into an `i128`.
+        // Therefore, the integer parts and the fractional parts are multiplied separately. All
+        // summands have the same sign, i.e., an overflow of a summand is an overflow of the result.
+        let left = self.value;
+        let right = rhs.into().value;
+        let (left_integer, left_fraction) =
+            (left / DECIMAL_PART_POW, left % DECIMAL_PART_POW);
+        let (right_integer, right_fraction) =
+            (right / DECIMAL_PART_POW, right % DECIMAL_PART_POW);
         Ok(Self {
-            value: left
+            value: left_integer
                 .checked_mul(right)
                 .ok_or(ThinError::ExpectedError)?
-                .checked_mul(10_i128.checked_pow(shift).ok_or(ThinError::ExpectedError)?)
+                .checked_add(left_fraction * right_integer)
+                .ok_or(ThinError::ExpectedError)?
+                .checked_add(left_fraction * right_fraction / DECIMAL_PART_POW)
                 .ok_or(ThinError::ExpectedError)?,
         })
     }
@@ -130,36 +118,31 @@ impl Decimal {
     /// Returns `Err` in case of division by 0 ([FOAR0001](https://www.w3.org/TR/xpath-functions-31/#ERRFOAR0001)) or overflow ([FOAR0002](https://www.w3.org/TR/xpath-functions-31/#ERRFOAR0002)).
     #[inline]
     pub fn checked_div(self, rhs: impl Into<Self>) -> ThinResult<Self> {
-        // Idea: we shift the dividend left as much as possible to keep as much precision as possible
-        // And we shift right the divisor as much as possible
-        // Do the multiplication and do the required shift
-        let mut left = self.value;
-        let mut shift_left = 0_u32;
-        if left != 0 {
-            while let Some(r) = left.checked_mul(10) {
-                left = r;
-                shift_left += 1;
-            }
-        }
-        let mut right = rhs.into().value;
-        let mut shift_right = 0_u32;
-        if right != 0 {
-            while right % 10 == 0 {
-                right /= 10;
-                shift_right += 1;
-            }
+        let left = self.value;
+        let right = rhs.into().value;
+        if right == 0 {
+            return ThinError::expected();
         }
 
-        // We do division + shift
-        let shift = (shift_left + shift_right)
-            .checked_sub(DECIMAL_PART_DIGITS)
+        let is_negative = (left < 0) != (right < 0);
+        let (left, right) = (left.unsigned_abs(), right.unsigned_abs());
+        let integer = left / right;
+        let remainder = left % right;
+        let fraction = match remainder.checked_mul(DECIMAL_PART_POW.unsigned_abs()) {
+            Some(remainder) => remainder / right,
+            None => fraction_of_large_division(remainder, right),
+        };
+        let value = integer
+            .checked_mul(DECIMAL_PART_POW.unsigned_abs())
+            .and_then(|integer| integer.checked_add(fraction))
             .ok_or(ThinError::ExpectedError)?;
+        let value = if is_negative {
+            0_i128.checked_sub_unsigned(value)
+        } else {
+            i128::try_from(value).ok()
+        };
         Ok(Self {
-            value: left
-                .checked_div(right)
-                .ok_or(ThinError::ExpectedError)?
-                .checked_div(10_i128.checked_pow(shift).ok_or(ThinError::ExpectedError)?)
-                .ok_or(ThinError::ExpectedError)?,
+            value: value.ok_or(ThinError::ExpectedError)?,
         })
     }
 
@@ -690,6 +673,26 @@ impl From<TooLargeForDecimalError> for ParseDecimalError {
 #[error("Value too large for :decimal internal representation")]
 pub struct TooLargeForDecimalError;
 
+/// Computes `remainder * 10^18 / divisor` with a long division for `remainder < divisor <= 2^127`.
+fn fraction_of_large_division(mut remainder: u128, divisor: u128) -> u128 {
+    let mut fraction = 0;
+    for _ in 0..DECIMAL_PART_DIGITS {
+        // `remainder * 10` may overflow, but the sum of two values below the divisor does not.
+        let mut digit = 0;
+        let mut next = 0;
+        for _ in 0..10 {
+            next += remainder;
+            if next >= divisor {
+                next -= divisor;
+                digit += 1;
+            }
+        }
+        fraction = fraction * 10 + digit;
+        remainder = next;
+    }
+    fraction
+}
+
 #[cfg(test)]
 #[allow(clippy::panic_in_result_fn)]
 mod tests {
@@ -803,6 +806,35 @@ mod tests {
                 .checked_mul(-1),
             Ok(Decimal::MAX)
         );
+
+        // Results with too many decimal places are truncated.
+        for (left, right, expected) in [
+            ("0", "2.5", "0"),
+            ("-2.5", "0", "0"),
+            (
+                "0.333333333333333333",
+                "0.333333333333333333",
+                "0.111111111111111110",
+            ),
+            (
+                "-1.333333333333333333",
+                "1.333333333333333333",
+                "-1.777777777777777776",
+            ),
+            ("0.0000000001", "0.0000000001", "0"),
+            ("100000000000000000000", "1.7", "170000000000000000000"),
+        ] {
+            assert_eq!(
+                Decimal::from_str(left)?.checked_mul(Decimal::from_str(right)?),
+                Ok(Decimal::from_str(expected)?),
+                "{left} * {right}"
+            );
+        }
+        assert_eq!(
+            Decimal::from_str("100000000000000000000")?
+                .checked_mul(Decimal::from_str("1.8")?),
+            ThinError::expected()
+        );
         Ok(())
     }
 
@@ -829,6 +861,33 @@ mod tests {
                 .unwrap()
                 .checked_div(-1),
             Ok(Decimal::MAX)
+        );
+
+        for (left, right, expected) in [
+            ("0", "2.5", "0"),
+            ("0", "-0.333333333333333333", "0"),
+            ("2", "3", "0.666666666666666666"),
+            ("-2", "3", "-0.666666666666666666"),
+            ("1", "0.333333333333333333", "3.000000000000000003"),
+            ("0.000000000000000001", "3", "0"),
+            (
+                "100000000000000000000",
+                "150000000000000000000",
+                "0.666666666666666666",
+            ),
+            ("1", "-150000000000000000000", "0"),
+        ] {
+            assert_eq!(
+                Decimal::from_str(left)?.checked_div(Decimal::from_str(right)?),
+                Ok(Decimal::from_str(expected)?),
+                "{left} / {right}"
+            );
+        }
+        assert_eq!(Decimal::MAX.checked_div(Decimal::MAX), Ok(Decimal::from(1)));
+        assert_eq!(
+            Decimal::from_str("100000000000000000000")?
+                .checked_div(Decimal::from_str("0.5")?),
+            ThinError::expected()
         );
         Ok(())
     }

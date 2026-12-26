@@ -1,0 +1,10 @@
+---
+source: testsuite/tests/parser/mod.rs
+expression: snapshot
+---
+Variant: Select
+Projection: id AS id, ENC_PT(product) AS product, ENC_PT(quotient) AS quotient
+  Projection: id, product, quotient
+    Extend: variable=?quotient, expression=DIV(ENC_TF(a), ENC_TF(b))
+      Extend: variable=?product, expression=MUL(ENC_TF(a), ENC_TF(b))
+        Values: (Struct({term_type:2,value:1,data_type:http://www.w3.org/2001/XMLSchema#integer,language_tag:}), Struct({term_type:2,value:0,data_type:http://www.w3.org/2001/XMLSchema#integer,language_tag:}), Struct({term_type:2,value:2.5,data_type:http://www.w3.org/2001/XMLSchema#decimal,language_tag:})), (Struct({term_type:2,value:2,data_type:http://www.w3.org/2001/XMLSchema#integer,language_tag:}), Struct({term_type:2,value:0.333333333333333333,data_type:http://www.w3.org/2001/XMLSchema#decimal,language_tag:}), Struct({term_type:2,value:0.333333333333333333,data_type:http://www.w3.org/2001/XMLSchema#decimal,language_tag:})), (Struct({term_type:2,value:3,data_type:http://www.w3.org/2001/XMLSchema#integer,language_tag:}), Struct({term_type:2,value:0.0,data_type:http://www.w3.org/2001/XMLSchema#decimal,language_tag:}), Struct({term_type:2,value:-0.5,data_type:http://www.w3.org/2001/XMLSchema#decimal,language_tag:})), (Struct({term_type:2,value:4,data_type:http://www.w3.org/2001/XMLSchema#integer,language_tag:}), Struct({term_type:2,value:1.5,data_type:http://www.w3.org/2001/XMLSchema#decimal,language_tag:}), Struct({term_type:2,value:0.25,data_type:http://www.w3.org/2001/XMLSchema#decimal,language_tag:}))

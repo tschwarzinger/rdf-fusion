@@ -1,0 +1,54 @@
+<?xml version="1.0"?>
+<sparql xmlns="http://www.w3.org/2005/sparql-results#">
+  <head>
+    <variable name="id"/>
+    <variable name="product"/>
+    <variable name="quotient"/>
+  </head>
+  <results>
+    <result>
+      <binding name="id">
+        <literal datatype="http://www.w3.org/2001/XMLSchema#integer">1</literal>
+      </binding>
+      <binding name="product">
+        <literal datatype="http://www.w3.org/2001/XMLSchema#decimal">0</literal>
+      </binding>
+      <binding name="quotient">
+        <literal datatype="http://www.w3.org/2001/XMLSchema#decimal">0</literal>
+      </binding>
+    </result>
+    <result>
+      <binding name="id">
+        <literal datatype="http://www.w3.org/2001/XMLSchema#integer">2</literal>
+      </binding>
+      <binding name="product">
+        <literal datatype="http://www.w3.org/2001/XMLSchema#decimal">0.11111111111111111</literal>
+      </binding>
+      <binding name="quotient">
+        <literal datatype="http://www.w3.org/2001/XMLSchema#decimal">1</literal>
+      </binding>
+    </result>
+    <result>
+      <binding name="id">
+        <literal datatype="http://www.w3.org/2001/XMLSchema#integer">3</literal>
+      </binding>
+      <binding name="product">
+        <literal datatype="http://www.w3.org/2001/XMLSchema#decimal">0</literal>
+      </binding>
+      <binding name="quotient">
+        <literal datatype="http://www.w3.org/2001/XMLSchema#decimal">0</literal>
+      </binding>
+    </result>
+    <result>
+      <binding name="id">
+        <literal datatype="http://www.w3.org/2001/XMLSchema#integer">4</literal>
+      </binding>
+      <binding name="product">
+        <literal datatype="http://www.w3.org/2001/XMLSchema#decimal">0.375</literal>
+      </binding>
+      <binding name="quotient">
+        <literal datatype="http://www.w3.org/2001/XMLSchema#decimal">6</literal>
+      </binding>
+    </result>
+  </results>
+</sparql>
