@@ -44,7 +44,8 @@ async fn physical_rule() {
             };
             let setup = planning(mode).with(|b| b.with_import_options(options));
             let engine = setup.build().await;
-            let (_, plan) = engine.explain(JOIN).await.expect("Valid query");
+            let (results, plan) = engine.explain(JOIN).await.expect("Valid query");
+            common::to_csv(results).await.expect("Valid query");
             let plan = displayable(plan.as_ref()).indent(false).to_string();
             println!("{mode:?} {physical_rules:?}\n{plan}");
             // The plan contains the node, and the host still knows its own nodes with protobuf.
@@ -52,6 +53,9 @@ async fn physical_rule() {
                 assert_eq!(plan.matches("trace").count(), 2, "{plan}");
                 assert!(plan.contains("HashJoinExec"), "{plan}");
             }
+            // The rule must not disconnect the filters of joins from the scans.
+            assert!(plan.contains("DynamicFilter"), "{plan}");
+            assert!(!plan.contains("DynamicFilter [ empty ]"), "{plan}");
             assert_eq!(sorted(&csv(&engine, JOIN).await), JOIN_RESULT);
             let order = format!("{JOIN} ORDER BY DESC(?name) ?a LIMIT 1 OFFSET 1");
             let result = csv(&engine, &order).await;

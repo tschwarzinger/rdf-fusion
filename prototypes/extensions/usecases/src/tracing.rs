@@ -51,6 +51,7 @@ impl PhysicalOptimizerRule for TraceRule {
             Ok(Transformed::yes(Arc::new(OperatorExec {
                 name: "trace".to_owned(),
                 payload: plan.name().as_bytes().to_vec(),
+                forwards_filters: true,
                 input: plan,
                 operator: Some(Arc::clone(&self.operator)),
             }) as _))

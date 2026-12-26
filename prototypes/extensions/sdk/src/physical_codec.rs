@@ -11,10 +11,14 @@ use crate::object::FfiResult;
 use datafusion::arrow::datatypes::{Schema, SchemaRef};
 use datafusion::common::tree_node::TreeNodeRecursion;
 use datafusion::common::{internal_datafusion_err, internal_err, not_impl_err};
+use datafusion::config::ConfigOptions;
 use datafusion::execution::{SendableRecordBatchStream, TaskContext};
 use datafusion::physical_expr::expressions::Column;
 use datafusion::physical_expr::{EquivalenceProperties, Partitioning, PhysicalSortExpr};
 use datafusion::physical_plan::execution_plan::{Boundedness, EmissionType};
+use datafusion::physical_plan::filter_pushdown::{
+    FilterDescription, FilterPushdownPhase,
+};
 use datafusion::physical_plan::{
     DisplayAs, DisplayFormatType, ExecutionPlan, ExecutionPlanProperties, PhysicalExpr,
     PlanProperties,
@@ -83,6 +87,9 @@ impl Operator for ForeignOperator {
 pub struct OperatorExec {
     pub name: String,
     pub payload: Vec<u8>,
+    /// Whether filters on the output may be applied to the input instead. This is wrong for some
+    /// operators, e.g., for a cache that is used by multiple queries.
+    pub forwards_filters: bool,
     pub input: Arc<dyn ExecutionPlan>,
     /// Not set in the extension that creates the node.
     pub operator: Option<Arc<dyn Operator>>,
@@ -177,6 +184,21 @@ impl ExecutionPlan for OperatorExec {
         vec![true]
     }
 
+    fn gather_filters_for_pushdown(
+        &self,
+        _: FilterPushdownPhase,
+        filters: Vec<Arc<dyn PhysicalExpr>>,
+        _: &ConfigOptions,
+    ) -> DFResult<FilterDescription> {
+        match self.forwards_filters {
+            true => FilterDescription::from_children(filters, &self.children()),
+            false => Ok(FilterDescription::all_unsupported(
+                &filters,
+                &self.children(),
+            )),
+        }
+    }
+
     fn apply_expressions(
         &self,
         _: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> DFResult<TreeNodeRecursion>,
@@ -191,6 +213,7 @@ impl ExecutionPlan for OperatorExec {
         Ok(Arc::new(Self {
             name: self.name.clone(),
             payload: self.payload.clone(),
+            forwards_filters: self.forwards_filters,
             input: children.remove(0),
             operator: self.operator.clone(),
         }))
@@ -290,6 +313,8 @@ struct OperatorMessage {
     name: String,
     #[prost(bytes = "vec", tag = "2")]
     payload: Vec<u8>,
+    #[prost(bool, tag = "3")]
+    forwards_filters: bool,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -414,6 +439,7 @@ impl PhysicalExtensionCodec for RdfFusionPhysicalCodec {
                 operator: self.operators.get(&message.name).cloned(),
                 name: message.name,
                 payload: message.payload,
+                forwards_filters: message.forwards_filters,
                 input: Arc::clone(&inputs[0]),
             })),
             PhysicalNodeKind::Pattern(message) => Ok(Arc::new(QuadPatternRefExec::new(
@@ -436,6 +462,7 @@ impl PhysicalExtensionCodec for RdfFusionPhysicalCodec {
             PhysicalNodeKind::Operator(OperatorMessage {
                 name: node.name.clone(),
                 payload: node.payload.clone(),
+                forwards_filters: node.forwards_filters,
             })
         } else if let Some(node) = node.downcast_ref::<QuadPatternRefExec>() {
             PhysicalNodeKind::Pattern(PatternRefMessage {

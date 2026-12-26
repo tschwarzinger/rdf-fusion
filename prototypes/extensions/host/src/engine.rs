@@ -396,8 +396,19 @@ impl EngineBuilder {
             }
             let mut physical: Vec<Arc<dyn PhysicalOptimizerRule + Send + Sync>> =
                 state.physical_optimizers().to_vec();
-            // The last rule checks whether the plan is valid.
-            let position = physical.len().saturating_sub(1);
+            // The last rule checks whether the plan is valid, and the one before connects the
+            // dynamic filters of joins with scans.
+            let position = match self.options.physical_rules {
+                // Proxies do not forward filters, so they are inserted afterwards.
+                rdf_fusion_ext_sdk::rules::PhysicalRuleMode::Opaque => {
+                    physical.len().saturating_sub(1)
+                }
+                // Decoding a plan creates new joins with new filters, but the scans are references
+                // and would retain their old filters, which are never set.
+                rdf_fusion_ext_sdk::rules::PhysicalRuleMode::Protobuf => {
+                    physical.len().saturating_sub(2)
+                }
+            };
             for rule in physical_rules.into_iter().rev() {
                 physical.insert(position, rule);
             }
