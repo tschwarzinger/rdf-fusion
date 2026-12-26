@@ -56,7 +56,7 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
                       the specification, an alternative is a UNION (e.g., :p|:p returns two solutions \
                       per triple)",
         kinds: &[FailureKind::WrongResult],
-        message: r"^(oxigraph|query|server|quads|update)\n(unexpected [^\n]*(\n|$))+$",
+        message: r"^(oxigraph|query|server|quads|update)\n(unexpected [^\n]*(\n|$))+([^mu]|$)",
         case: &[r"[^|]\|[^|]"],
         not_in_case: &[],
     },
@@ -79,7 +79,7 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         description: "The specification defines the solutions of a negated property set (e.g., !:p) as \
                       a set. Oxigraph returns a solution per triple",
         kinds: &[FailureKind::WrongResult],
-        message: r"^(oxigraph|query|server|quads|update)\n(missing [^\n]*(\n|$))+$",
+        message: r"^(oxigraph|query|server|quads|update)\n(missing [^\n]*(\n|$))+([^mu]|$)",
         case: &[r"!\s*(\^|:|<|a\b|\(\s*(\^|:|<|a\b|\)))"],
         not_in_case: &[],
     },
@@ -429,6 +429,18 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         not_in_case: &[],
     },
     KnownIssue {
+        id: "oxigraph-variable-of-previous-aggregate",
+        owner: Owner::Oxigraph,
+        description: "Oxigraph rejects expressions in SELECT that use the variable of a previous \
+                      aggregate (e.g., (MAX(?o) AS ?max) (?max + 1 AS ?next))",
+        kinds: &[FailureKind::Acceptance],
+        message: r"^invalid\n.*(contains an expression with a variable that is unbound|<unreported>)",
+        case: &[
+            r"(?i)\b(COUNT|SUM|AVG|MIN|MAX|SAMPLE|GROUP_CONCAT)\s*\([^{}]*\bAS\s*[?$]\w+[^{}]*\bAS\b",
+        ],
+        not_in_case: &[],
+    },
+    KnownIssue {
         id: "oxigraph-projection-of-renamed-group",
         owner: Owner::Oxigraph,
         description: "Oxigraph accepts the projection of ?x with GROUP BY (?x AS ?y). Only ?y is grouped",
@@ -482,7 +494,7 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
         description: "Oxigraph does not use the longest match for tokens (e.g., it accepts GROUPBY, \
                       PREFIX:<p:>, GRAPH:{}, ?x<?a&&?b>?y, and - 1 as a literal)",
         kinds: &[FailureKind::Acceptance],
-        message: r"^(valid|memory)\n.*(row values defined here|found `(<[^>]*>|[A-Za-z0-9]{6,}|NOTIN|[A-Za-z]+:|-|\{|end of input)`|found `(true|false)[A-Za-z]+`|Prefix '(NAMED|SILENT|GRAPH|DEFAULT|ALL)' not found|function or aggregate: (LIMIT|OFFSET)\d+|expected BY, found `BY(ASC|DESC))",
+        message: r"^(valid|memory)\n.*(row values defined here|found `(<[^>]*>|[A-Za-z0-9]{6,}|NOTIN|[A-Za-z]+:|-|\{|end of input)`|found `(true|false)[A-Za-z]+`|Prefix '(NAMED|SILENT|GRAPH|DEFAULT|ALL)' not found|function or aggregate: (LIMIT|OFFSET)\d+|expected BY, found `BY[A-Za-z]+`)",
         case: &[],
         not_in_case: &[],
     },
@@ -503,7 +515,7 @@ pub const KNOWN_ISSUES: &[KnownIssue] = &[
                       object ex:",
         kinds: &[FailureKind::Acceptance],
         message: r"^valid\n.*expected a term or variable",
-        case: &[r"\sa[A-Za-z]+:"],
+        case: &[r"[\s\[;]a[A-Za-z]*:"],
         not_in_case: &[],
     },
     KnownIssue {
