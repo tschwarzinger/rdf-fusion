@@ -1,7 +1,5 @@
 use datafusion::arrow::datatypes::DataType;
-use datafusion::common::tree_node::{
-    Transformed, TreeNode, TreeNodeRecursion, TreeNodeRewriter,
-};
+use datafusion::common::tree_node::{Transformed, TreeNode, TreeNodeRecursion};
 use datafusion::common::{ScalarValue, internal_err};
 use datafusion::logical_expr::expr::ScalarFunction;
 use datafusion::logical_expr::{
@@ -171,114 +169,79 @@ fn rewrite_plan_placeholders(
     resolved: &HashMap<ScalarValue, Option<ScalarValue>>,
 ) -> DFResult<LogicalPlan> {
     let transformed = plan.transform_up(|node| {
-        node.map_expressions(|expr| {
-            let mut rewriter = PlaceholderRewriter { resolved };
-            expr.rewrite(&mut rewriter)
-        })
+        node.map_expressions(|expr| rewrite_expr_placeholders(expr, resolved))
     })?;
     Ok(transformed.data)
 }
 
-struct PlaceholderRewriter<'a> {
-    resolved: &'a HashMap<ScalarValue, Option<ScalarValue>>,
+fn rewrite_subquery(
+    subquery: &mut Arc<LogicalPlan>,
+    resolved: &HashMap<ScalarValue, Option<ScalarValue>>,
+) -> DFResult<bool> {
+    let rewritten = rewrite_plan_placeholders(subquery.as_ref().clone(), resolved)?;
+    let changed = rewritten != **subquery;
+    if changed {
+        *subquery = Arc::new(rewritten);
+    }
+    Ok(changed)
 }
 
-impl TreeNodeRewriter for PlaceholderRewriter<'_> {
-    type Node = Expr;
-
-    fn f_down(&mut self, expr: Expr) -> DFResult<Transformed<Expr>> {
-        match expr {
-            Expr::BinaryExpr(BinaryExpr {
-                left,
-                op: op @ (Operator::Eq | Operator::NotEq),
-                right,
-            }) => {
-                if let Some(scalar) = try_extract_encode_object_id_constant(&right) {
-                    return resolve_binary_comparison(
-                        *left,
-                        op,
-                        scalar,
-                        false,
-                        self.resolved,
-                    );
-                }
-                if let Some(scalar) = try_extract_encode_object_id_constant(&left) {
-                    return resolve_binary_comparison(
-                        *right,
-                        op,
-                        scalar,
-                        true,
-                        self.resolved,
-                    );
-                }
-                Ok(Transformed::no(Expr::BinaryExpr(BinaryExpr::new(
-                    left, op, right,
-                ))))
+fn rewrite_expr_placeholders(
+    expr: Expr,
+    resolved: &HashMap<ScalarValue, Option<ScalarValue>>,
+) -> DFResult<Transformed<Expr>> {
+    expr.transform_down(|expr| match expr {
+        Expr::BinaryExpr(BinaryExpr {
+            left,
+            op: op @ (Operator::Eq | Operator::NotEq),
+            right,
+        }) => {
+            if let Some(scalar) = try_extract_encode_object_id_constant(&right) {
+                return resolve_binary_comparison(*left, op, scalar, false, resolved);
             }
-            other => Ok(Transformed::no(other)),
+            if let Some(scalar) = try_extract_encode_object_id_constant(&left) {
+                return resolve_binary_comparison(*right, op, scalar, true, resolved);
+            }
+            Ok(Transformed::no(Expr::BinaryExpr(BinaryExpr::new(
+                left, op, right,
+            ))))
         }
-    }
-
-    fn f_up(&mut self, expr: Expr) -> DFResult<Transformed<Expr>> {
-        match expr {
-            Expr::Exists(mut exists) => {
-                let sub = rewrite_plan_placeholders(
-                    exists.subquery.subquery.as_ref().clone(),
-                    self.resolved,
-                )?;
-                let changed = sub != *exists.subquery.subquery;
-                if changed {
-                    exists.subquery.subquery = Arc::new(sub);
-                }
-                Ok(Transformed::new(
-                    Expr::Exists(exists),
-                    changed,
-                    TreeNodeRecursion::Continue,
-                ))
-            }
-            Expr::InSubquery(mut in_sub) => {
-                let sub = rewrite_plan_placeholders(
-                    in_sub.subquery.subquery.as_ref().clone(),
-                    self.resolved,
-                )?;
-                let changed = sub != *in_sub.subquery.subquery;
-                if changed {
-                    in_sub.subquery.subquery = Arc::new(sub);
-                }
-                Ok(Transformed::new(
-                    Expr::InSubquery(in_sub),
-                    changed,
-                    TreeNodeRecursion::Continue,
-                ))
-            }
-            Expr::ScalarSubquery(mut sub) => {
-                let inner = rewrite_plan_placeholders(
-                    sub.subquery.as_ref().clone(),
-                    self.resolved,
-                )?;
-                let changed = inner != *sub.subquery;
-                if changed {
-                    sub.subquery = Arc::new(inner);
-                }
-                Ok(Transformed::new(
-                    Expr::ScalarSubquery(sub),
-                    changed,
-                    TreeNodeRecursion::Continue,
-                ))
-            }
-            other => {
-                if let Some(scalar) = try_extract_encode_object_id_constant(&other) {
-                    return match self.resolved.get(scalar) {
-                        Some(Some(oid)) => Ok(Transformed::yes(lit(oid.clone()))),
-                        _ => internal_err!(
-                            "ENCODE_OID placeholder for absent term outside equality comparison"
-                        ),
-                    };
-                }
-                Ok(Transformed::no(other))
-            }
+        Expr::Exists(mut exists) => {
+            let changed = rewrite_subquery(&mut exists.subquery.subquery, resolved)?;
+            Ok(Transformed::new(
+                Expr::Exists(exists),
+                changed,
+                TreeNodeRecursion::Continue,
+            ))
         }
-    }
+        Expr::InSubquery(mut in_sub) => {
+            let changed = rewrite_subquery(&mut in_sub.subquery.subquery, resolved)?;
+            Ok(Transformed::new(
+                Expr::InSubquery(in_sub),
+                changed,
+                TreeNodeRecursion::Continue,
+            ))
+        }
+        Expr::ScalarSubquery(mut sub) => {
+            let changed = rewrite_subquery(&mut sub.subquery, resolved)?;
+            Ok(Transformed::new(
+                Expr::ScalarSubquery(sub),
+                changed,
+                TreeNodeRecursion::Continue,
+            ))
+        }
+        other => {
+            if let Some(scalar) = try_extract_encode_object_id_constant(&other) {
+                return match resolved.get(scalar) {
+                    Some(Some(oid)) => Ok(Transformed::yes(lit(oid.clone()))),
+                    _ => internal_err!(
+                        "ENCODE_OID placeholder for absent term outside equality comparison"
+                    ),
+                };
+            }
+            Ok(Transformed::no(other))
+        }
+    })
 }
 
 fn resolve_binary_comparison(

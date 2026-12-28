@@ -101,7 +101,7 @@ async fn test_bgp_planner_complex_filter() {
     assert_plan_snapshot!(physical, @"
     ProjectionExec: expr=[city@0 as city, name@3 as name]
       DecodeObjectIdsExec: projections=[decode(city) as city, pop, code, decode(name) as name]
-        FilterExec: EBV(EQ(ENC_TF(STR(code@2)), 3:{value:75001,language:})) AND EBV(GT(ENC_TF(pop@1), 5:4:1000000))
+        FilterExec: EBV(GT(ENC_TF(pop@1), 5:4:1000000)) AND EBV(EQ(ENC_TF(STR(code@2)), 3:{value:75001,language:}))
           DecodeObjectIdsExec: projections=[city, decode(pop) as pop, decode(code) as code, name]
             HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(city@0, city@0)], projection=[city@0, pop@1, code@2, name@4]
               HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(city@0, city@0)], projection=[city@0, pop@1, code@3]
@@ -136,7 +136,7 @@ async fn test_bgp_planner_filter_on_join_column_bsbm_explore_5() {
       QuadPattern: triple_pattern=[?city <http://schema.org/name> ?name]
     ");
     assert_plan_snapshot!(physical, @"
-    FilterExec: EBV(EQ(ENC_TF(STR(name@2)), 3:{value:Paris,language:})) AND EBV(EQ(ENC_TF(STR(type@1)), 3:{value:http://schema.org/City,language:})) AND EBV(EQ(ENC_TF(STR(city@0)), 3:{value:http://www.wikidata.org/entity/Q90,language:})), projection=[city@0, name@2]
+    FilterExec: EBV(EQ(ENC_TF(STR(city@0)), 3:{value:http://www.wikidata.org/entity/Q90,language:})) AND EBV(EQ(ENC_TF(STR(name@2)), 3:{value:Paris,language:})) AND EBV(EQ(ENC_TF(STR(type@1)), 3:{value:http://schema.org/City,language:})), projection=[city@0, name@2]
       DecodeObjectIdsExec: projections=[decode(city) as city, decode(type) as type, decode(name) as name]
         HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(city@0, city@0)], projection=[city@0, type@1, name@3]
           ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[?city <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> ?type], blank_node_mode=Variable, file_groups={1 group: [[quad-tables/GPOS/<file>.parquet]]}, projection=[subject@1 as city, object@3 as type], file_type=parquet

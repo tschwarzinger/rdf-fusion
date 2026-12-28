@@ -8,7 +8,6 @@ use datafusion::logical_expr::{Expr, LogicalPlan, UserDefinedLogicalNodeCore};
 use itertools::Itertools;
 use rdf_fusion_common::DFResult;
 use rdf_fusion_encoding::TermEncoding;
-use rdf_fusion_encoding::object_id::is_object_id_data_type;
 use rdf_fusion_encoding::plain_term::PLAIN_TERM_ENCODING;
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
@@ -96,7 +95,6 @@ fn validate_filter_columns(
         let _ = expr.apply(|e| {
             if let Expr::Column(c) = e
                 && schema.field_from_column(c).is_err()
-                && !c.name.ends_with("__oid")
             {
                 invalid = Some(c.clone());
                 return Ok::<_, DataFusionError>(TreeNodeRecursion::Stop);
@@ -175,22 +173,14 @@ impl UserDefinedLogicalNodeCore for BgpNode {
                 .iter()
                 .zip(&self.patterns)
                 .all(|(lhs, rhs)| Arc::ptr_eq(lhs.schema(), rhs.schema()));
-        if same_input_schemas {
-            let has_object_id_columns = inputs.iter().any(|p| {
-                p.schema()
-                    .fields()
-                    .iter()
-                    .any(|f| is_object_id_data_type(f.data_type()))
+        if same_input_schemas && exprs == self.filters {
+            return Ok(Self {
+                patterns: inputs,
+                schema: Arc::clone(&self.schema),
+                filters: exprs,
+                projection: self.projection.clone(),
+                columns_to_decode: self.columns_to_decode.clone(),
             });
-            if !has_object_id_columns || exprs == self.filters {
-                return Ok(Self {
-                    patterns: inputs,
-                    schema: Arc::clone(&self.schema),
-                    filters: exprs,
-                    projection: self.projection.clone(),
-                    columns_to_decode: self.columns_to_decode.clone(),
-                });
-            }
         }
         Ok(Self::try_new(
             inputs,

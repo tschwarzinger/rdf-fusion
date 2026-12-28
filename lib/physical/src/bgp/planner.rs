@@ -11,7 +11,7 @@ use datafusion::common::{
     Result as DFResult, ScalarValue, Statistics, plan_err,
 };
 use datafusion::logical_expr::physical_planning_context::PhysicalPlanningContext;
-use datafusion::logical_expr::utils::{expr_to_columns, split_conjunction};
+use datafusion::logical_expr::utils::{conjunction, expr_to_columns, split_conjunction};
 use datafusion::logical_expr::{Expr, LogicalPlan, ScalarUDF, UserDefinedLogicalNode};
 use datafusion::physical_expr::PhysicalExpr;
 use datafusion::physical_expr::expressions::{Column as PhysicalColumn, Literal};
@@ -117,15 +117,20 @@ impl ExtensionPlanner for BgpPlanner {
             }
         }
 
-        // 2. Prepare Leaf Patterns
-        let prepared = self.prepare_and_sort_patterns(
+        let ctx = BgpPlanningContext {
             planner,
-            physical_inputs,
-            &flat_filters,
-            &bgp.columns_to_decode,
-            &needed_columns,
             session,
             planning_ctx,
+            decoding_udf: self.decoding_udf.as_ref(),
+            bgp,
+            top_level_needs: &top_level_needs,
+        };
+
+        // 2. Prepare Leaf Patterns
+        let prepared = ctx.prepare_and_sort_patterns(
+            physical_inputs,
+            &flat_filters,
+            &needed_columns,
         )?;
 
         let (mut patterns, mut pending_filters) = match prepared {
@@ -166,12 +171,9 @@ impl ExtensionPlanner for BgpPlanner {
             let mut exec = patterns.remove(0);
             decrement_remaining(&exec, &mut remaining_counts);
 
-            while let Some(next_idx) = self.find_next_join_pattern(
-                &exec,
-                &patterns,
-                &pending_filters,
-                &bgp.columns_to_decode,
-            ) {
+            while let Some(next_idx) =
+                ctx.find_next_join_pattern(&exec, &patterns, &pending_filters)
+            {
                 let next = patterns.remove(next_idx);
                 decrement_remaining(&next, &mut remaining_counts);
 
@@ -184,27 +186,19 @@ impl ExtensionPlanner for BgpPlanner {
                     None
                 };
 
-                exec = self.join_execs(
-                    planner,
+                exec = ctx.join_execs(
                     exec,
                     next,
-                    &top_level_needs,
                     &remaining_counts,
                     final_schema,
-                    &bgp.columns_to_decode,
                     &mut pending_filters,
-                    session,
-                    planning_ctx,
                 )?;
 
                 // Apply cross-column filters post-join
-                exec = self.apply_ready_filters(
-                    planner,
+                exec = ctx.apply_ready_filters(
                     exec,
                     &mut pending_filters,
                     &bgp.columns_to_decode,
-                    session,
-                    planning_ctx,
                 )?;
             }
 
@@ -228,27 +222,19 @@ impl ExtensionPlanner for BgpPlanner {
                 None
             };
 
-            exec = self.join_execs(
-                planner,
+            exec = ctx.join_execs(
                 exec,
                 next,
-                &top_level_needs,
                 &remaining_counts,
                 final_schema,
-                &bgp.columns_to_decode,
                 &mut pending_filters,
-                session,
-                planning_ctx,
             )?;
 
             // Apply cross-column filters post-join
-            exec = self.apply_ready_filters(
-                planner,
+            exec = ctx.apply_ready_filters(
                 exec,
                 &mut pending_filters,
                 &bgp.columns_to_decode,
-                session,
-                planning_ctx,
             )?;
         }
 
@@ -262,38 +248,15 @@ impl ExtensionPlanner for BgpPlanner {
         }
 
         // 5. Decode only what's needed for filters
-        exec =
-            self.decode_columns_for_filters(exec, bgp, &top_level_needs, &filter_needs)?;
+        exec = ctx.decode_columns(exec, Some(&top_level_needs), Some(&filter_needs))?;
 
-        // 6. Apply any remaining filters that were waiting on decoded strings
-        exec = self.apply_ready_filters(
-            planner,
-            exec,
-            &mut pending_filters,
-            &[],
-            session,
-            planning_ctx,
-        )?;
+        // 6. Apply all remaining filters (both those waiting on decoded terms and any final ones)
+        exec = ctx.apply_filters(exec, pending_filters)?;
 
-        // 7. Apply any final filters
-        for filter in pending_filters {
-            let df_schema = DFSchema::from_unqualified_fields(
-                exec.schema().fields().clone(),
-                HashMap::new(),
-            )?;
-            let phys_expr = planner.create_physical_expr(
-                &filter,
-                &df_schema,
-                session,
-                planning_ctx,
-            )?;
-            exec = Arc::new(FilterExec::try_new(phys_expr, exec)?);
-        }
+        // 7. Decode remaining columns
+        exec = ctx.decode_columns(exec, None, None)?;
 
-        // 8. Decode remaining columns
-        exec = self.decode_final_columns(exec, bgp)?;
-
-        // 9. Final Projection to align with bgp.schema
+        // 8. Final Projection to align with bgp.schema
         let exec_schema = exec.schema();
         let is_identity = exec_schema.fields().len() == bgp.schema.fields().len()
             && exec_schema
@@ -469,17 +432,24 @@ impl BgpPlanner {
             node.quad_pattern().triple_pattern
         )
     }
+}
 
-    #[allow(clippy::too_many_arguments)]
+/// Shared planning state for a single [`BgpNode`] invocation.
+struct BgpPlanningContext<'a> {
+    planner: &'a dyn PhysicalPlanner,
+    session: &'a dyn Session,
+    planning_ctx: &'a PhysicalPlanningContext,
+    decoding_udf: Option<&'a Arc<ScalarUDF>>,
+    bgp: &'a BgpNode,
+    top_level_needs: &'a HashSet<String>,
+}
+
+impl BgpPlanningContext<'_> {
     fn prepare_and_sort_patterns(
         &self,
-        planner: &dyn PhysicalPlanner,
         physical_inputs: &[Arc<dyn ExecutionPlan>],
         filters: &[Expr],
-        columns_to_decode: &[Column],
         needed_columns: &HashSet<String>,
-        session: &dyn Session,
-        planning_ctx: &PhysicalPlanningContext,
     ) -> DFResult<PreparedSortPatterns> {
         let mut patterns = Vec::with_capacity(physical_inputs.len());
         let mut pending_filters = filters.to_vec();
@@ -493,7 +463,7 @@ impl BgpPlanner {
             if let Precision::Exact(0) = stats.num_rows {
                 return Ok(None);
             }
-            input_bytes.push(self.pattern_scan_bytes(&stats)?);
+            input_bytes.push(pattern_scan_bytes(&stats));
         }
 
         for (exec, bytes) in physical_inputs.iter().zip(input_bytes) {
@@ -501,12 +471,9 @@ impl BgpPlanner {
 
             if !pending_filters.is_empty() {
                 current_exec = self.apply_ready_filters(
-                    planner,
                     current_exec,
                     &mut pending_filters,
-                    columns_to_decode,
-                    session,
-                    planning_ctx,
+                    &self.bgp.columns_to_decode,
                 )?;
             }
 
@@ -531,12 +498,9 @@ impl BgpPlanner {
 
             if !pending_filters.is_empty() {
                 current_exec = self.apply_ready_filters(
-                    planner,
                     current_exec,
                     &mut pending_filters,
-                    columns_to_decode,
-                    session,
-                    planning_ctx,
+                    &self.bgp.columns_to_decode,
                 )?;
             }
 
@@ -555,21 +519,11 @@ impl BgpPlanner {
         )))
     }
 
-    fn pattern_scan_bytes(&self, stats: &Statistics) -> DFResult<usize> {
-        if let Some(bytes) = stats.total_byte_size.get_value() {
-            return Ok(*bytes);
-        }
-        Ok(usize::MAX)
-    }
-
     fn apply_ready_filters(
         &self,
-        planner: &dyn PhysicalPlanner,
-        mut exec: Arc<dyn ExecutionPlan>,
+        exec: Arc<dyn ExecutionPlan>,
         pending_filters: &mut Vec<Expr>,
         columns_to_decode: &[Column],
-        session: &dyn Session,
-        planning_ctx: &PhysicalPlanningContext,
     ) -> DFResult<Arc<dyn ExecutionPlan>> {
         if pending_filters.is_empty() {
             return Ok(exec);
@@ -599,23 +553,322 @@ impl BgpPlanner {
             }
         });
 
-        for filter in ready_filters {
-            let df_schema = DFSchema::from_unqualified_fields(
-                exec.schema().fields().clone(),
-                HashMap::new(),
-            )?;
-            let phys_expr = planner.create_physical_expr(
-                &filter,
-                &df_schema,
-                session,
-                planning_ctx,
-            )?;
-            exec = Arc::new(FilterExec::try_new(phys_expr, exec)?);
-        }
-
-        Ok(exec)
+        self.apply_filters(exec, ready_filters)
     }
 
+    fn apply_filters(
+        &self,
+        exec: Arc<dyn ExecutionPlan>,
+        filters: Vec<Expr>,
+    ) -> DFResult<Arc<dyn ExecutionPlan>> {
+        let Some(combined) = conjunction(filters) else {
+            return Ok(exec);
+        };
+        let df_schema = DFSchema::from_unqualified_fields(
+            exec.schema().fields().clone(),
+            HashMap::new(),
+        )?;
+        let phys_expr = self.planner.create_physical_expr(
+            &combined,
+            &df_schema,
+            self.session,
+            self.planning_ctx,
+        )?;
+        Ok(Arc::new(FilterExec::try_new(phys_expr, exec)?))
+    }
+
+    fn join_execs(
+        &self,
+        left: Arc<dyn ExecutionPlan>,
+        right: Arc<dyn ExecutionPlan>,
+        remaining_columns: &HashMap<String, usize>,
+        final_schema: Option<&DFSchema>,
+        pending_filters: &mut Vec<Expr>,
+    ) -> DFResult<Arc<dyn ExecutionPlan>> {
+        let left_schema = left.schema();
+        let right_schema = right.schema();
+        let right_len = right_schema.fields().len();
+        let mut right_is_join_key = vec![false; right_len];
+        let mut on: JoinOn = Vec::new();
+        for (l_idx, l_field) in left_schema.fields().iter().enumerate() {
+            let col_name = l_field.name();
+
+            if let Ok(r_idx) = right_schema.index_of(col_name) {
+                right_is_join_key[r_idx] = true;
+                on.push((
+                    Arc::new(PhysicalColumn::new(col_name, l_idx)) as _,
+                    Arc::new(PhysicalColumn::new(col_name, r_idx)) as _,
+                ));
+            }
+        }
+
+        if !on.is_empty() {
+            let left_len = left_schema.fields().len();
+            let projection = if let Some(target) = final_schema {
+                let mut ordered = Vec::with_capacity(target.fields().len());
+                for field in target.fields() {
+                    let name = field.name();
+                    if let Ok(l_idx) = left_schema.index_of(name) {
+                        ordered.push(l_idx);
+                    } else if let Ok(r_idx) = right_schema.index_of(name) {
+                        ordered.push(left_len + r_idx);
+                    } else {
+                        return plan_err!("Column {name} not found in join inputs");
+                    }
+                }
+                ordered
+            } else {
+                let mut projection = Vec::with_capacity(left_len + right_len);
+
+                for (i, l_field) in left_schema.fields().iter().enumerate() {
+                    let base_name = l_field.name();
+                    if self.top_level_needs.contains(base_name)
+                        || remaining_columns.contains_key(base_name)
+                    {
+                        projection.push(i);
+                    }
+                }
+                for (r_idx, r_field) in right_schema.fields().iter().enumerate() {
+                    if !right_is_join_key[r_idx] {
+                        let base_name = r_field.name();
+                        if self.top_level_needs.contains(base_name)
+                            || remaining_columns.contains_key(base_name)
+                        {
+                            projection.push(left_len + r_idx);
+                        }
+                    }
+                }
+                projection
+            };
+
+            let partition_mode = if left.output_partitioning().partition_count() <= 1
+                && right.output_partitioning().partition_count() <= 1
+            {
+                PartitionMode::CollectLeft
+            } else {
+                PartitionMode::Partitioned
+            };
+
+            Ok(Arc::new(HashJoinExec::try_new(
+                left,
+                right,
+                on,
+                None,
+                &JoinType::Inner,
+                Some(projection),
+                partition_mode,
+                NullEquality::NullEqualsNothing,
+                false,
+            )?))
+        } else {
+            self.optimize_cross_join(left, right, remaining_columns, pending_filters)
+        }
+    }
+
+    /// Handles CrossJoin fallbacks. Promotes to a NestedLoopJoinExec if filters are present.
+    ///
+    /// Evaluating a filter on columns that must be decoded (object ids) decodes these columns.
+    /// Hence, filters that require decoding a column of the `remaining_columns` (i.e., a column
+    /// that is joined with a pattern later on) are not evaluated in the join. Otherwise, the later
+    /// join would compare decoded terms with object ids.
+    fn optimize_cross_join(
+        &self,
+        mut left: Arc<dyn ExecutionPlan>,
+        mut right: Arc<dyn ExecutionPlan>,
+        remaining_columns: &HashMap<String, usize>,
+        pending_filters: &mut Vec<Expr>,
+    ) -> DFResult<Arc<dyn ExecutionPlan>> {
+        let mut eligible_filters = Vec::new();
+        let mut decode_left = HashSet::new();
+        let mut decode_right = HashSet::new();
+        let use_oids = self.decoding_udf.is_some();
+
+        let left_schema = left.schema();
+        let right_schema = right.schema();
+
+        pending_filters.retain(|filter| {
+            let mut cols = HashSet::new();
+            if expr_to_columns(filter, &mut cols).is_err() {
+                return true;
+            }
+
+            let mut temp_decode_left = Vec::new();
+            let mut temp_decode_right = Vec::new();
+
+            for c in &cols {
+                let name = c.name.as_str();
+                let needs_decode = use_oids
+                    && self.bgp.columns_to_decode.iter().any(|dc| dc.name == name);
+
+                if needs_decode && remaining_columns.contains_key(name) {
+                    return true;
+                }
+
+                if needs_decode {
+                    if left_schema.index_of(name).is_ok() {
+                        temp_decode_left.push(name.to_string());
+                    } else if right_schema.index_of(name).is_ok() {
+                        temp_decode_right.push(name.to_string());
+                    } else {
+                        return true;
+                    }
+                } else if left_schema.index_of(name).is_err()
+                    && right_schema.index_of(name).is_err()
+                {
+                    return true;
+                }
+            }
+
+            decode_left.extend(temp_decode_left);
+            decode_right.extend(temp_decode_right);
+            eligible_filters.push(filter.clone());
+            false
+        });
+
+        if !decode_left.is_empty() {
+            left = self.decode_columns(left, None, Some(&decode_left))?;
+        }
+        if !decode_right.is_empty() {
+            right = self.decode_columns(right, None, Some(&decode_right))?;
+        }
+
+        let exec: Arc<dyn ExecutionPlan> = if eligible_filters.is_empty() {
+            Arc::new(CrossJoinExec::new(left, right))
+        } else {
+            // Combine all eligible filters into a single AND expression
+            let combined_filter = conjunction(eligible_filters).unwrap();
+
+            // Construct the intermediate unified schema of what the cross join would produce
+            let mut combined_fields =
+                left.schema().fields().iter().cloned().collect::<Vec<_>>();
+            combined_fields.extend(right.schema().fields().iter().cloned());
+            let intermediate_schema = Arc::new(Schema::new(combined_fields));
+
+            let df_schema = DFSchema::from_unqualified_fields(
+                intermediate_schema.fields().clone(),
+                HashMap::new(),
+            )?;
+
+            let phys_expr = self.planner.create_physical_expr(
+                &combined_filter,
+                &df_schema,
+                self.session,
+                self.planning_ctx,
+            )?;
+
+            // Assign column quad_tables dynamically to map left/right sources
+            let mut column_indices = Vec::new();
+            for i in 0..left.schema().fields().len() {
+                column_indices.push(ColumnIndex {
+                    index: i,
+                    side: JoinSide::Left,
+                });
+            }
+            for i in 0..right.schema().fields().len() {
+                column_indices.push(ColumnIndex {
+                    index: i,
+                    side: JoinSide::Right,
+                });
+            }
+
+            let join_filter =
+                JoinFilter::new(phys_expr, column_indices, intermediate_schema);
+
+            Arc::new(NestedLoopJoinExec::try_new(
+                left,
+                right,
+                Some(join_filter),
+                &JoinType::Inner,
+                None,
+            )?)
+        };
+
+        // Standard Deduplication Projection Output
+        let exec_schema = exec.schema();
+        let all_needed = exec_schema.fields().iter().all(|field| {
+            let base_name = field.name();
+            self.top_level_needs.contains(base_name)
+                || remaining_columns.contains_key(base_name)
+        });
+        if all_needed {
+            return Ok(exec);
+        }
+        let mut projection = Vec::with_capacity(exec_schema.fields().len());
+        for (idx, field) in exec_schema.fields().iter().enumerate() {
+            let base_name = field.name();
+            if self.top_level_needs.contains(base_name)
+                || remaining_columns.contains_key(base_name)
+            {
+                projection.push((
+                    Arc::new(PhysicalColumn::new(field.name(), idx)) as _,
+                    field.name().to_string(),
+                ));
+            }
+        }
+
+        project(exec, projection)
+    }
+
+    /// Wraps `exec` in a [`DecodeObjectIdsExec`] for the object-ID columns in
+    /// `self.bgp.columns_to_decode` that match `decode_filter` (or all of them when [`None`]).
+    ///
+    /// When `keep_columns` is [`Some`], only columns in `keep_columns` are projected forward.
+    fn decode_columns(
+        &self,
+        exec: Arc<dyn ExecutionPlan>,
+        keep_columns: Option<&HashSet<String>>,
+        decode_filter: Option<&HashSet<String>>,
+    ) -> DFResult<Arc<dyn ExecutionPlan>> {
+        let Some(decoding_udf) = self.decoding_udf else {
+            return Ok(exec);
+        };
+
+        let schema = exec.schema();
+        let columns_to_decode: HashSet<String> = self
+            .bgp
+            .columns_to_decode
+            .iter()
+            .map(|c| c.flat_name())
+            .collect();
+
+        let mut projections = Vec::with_capacity(schema.fields().len());
+        let mut needs_decode = false;
+
+        for field in schema.fields() {
+            let field_name = field.name();
+            if let Some(keep) = keep_columns
+                && !keep.contains(field_name)
+            {
+                continue;
+            }
+
+            let should_decode = columns_to_decode.contains(field_name)
+                && decode_filter.is_none_or(|filter| filter.contains(field_name))
+                && is_object_id_data_type(field.data_type());
+            if should_decode {
+                projections.push(ObjectIdDecodingExecProjection::Decode {
+                    source_column: field_name.to_string(),
+                    target_column: field_name.to_string(),
+                });
+                needs_decode = true;
+            } else {
+                projections.push(ObjectIdDecodingExecProjection::Column {
+                    source_column: field_name.to_string(),
+                    target_column: field_name.to_string(),
+                });
+            }
+        }
+
+        if !needs_decode {
+            return Ok(exec);
+        }
+
+        Ok(Arc::new(DecodeObjectIdsExec::try_new(
+            exec,
+            projections,
+            Arc::clone(decoding_udf),
+        )?))
+    }
     /// Returns the index of the pattern in `patterns` that should be joined next with
     /// `current_exec`, or `None` if no remaining pattern is connected to `current_exec`.
     ///
@@ -632,7 +885,6 @@ impl BgpPlanner {
         current_exec: &Arc<dyn ExecutionPlan>,
         patterns: &[Arc<dyn ExecutionPlan>],
         pending_filters: &[Expr],
-        columns_to_decode: &[Column],
     ) -> Option<usize> {
         let current_schema = current_exec.schema();
         let shares_column = |pattern: &Arc<dyn ExecutionPlan>| {
@@ -652,7 +904,7 @@ impl BgpPlanner {
         // Hence, filters that require decoding are not considered for joining patterns early.
         let pending_filters = pending_filters
             .iter()
-            .filter(|filter| !references_any(filter, columns_to_decode))
+            .filter(|filter| !references_any(filter, &self.bgp.columns_to_decode))
             .cloned()
             .collect::<Vec<_>>();
         let pending_filters = pending_filters.as_slice();
@@ -696,438 +948,14 @@ impl BgpPlanner {
 
         patterns.iter().position(shares_column)
     }
+}
 
-    #[allow(clippy::too_many_arguments)]
-    fn join_execs(
-        &self,
-        planner: &dyn PhysicalPlanner,
-        left: Arc<dyn ExecutionPlan>,
-        right: Arc<dyn ExecutionPlan>,
-        top_level_needs: &HashSet<String>,
-        remaining_columns: &HashMap<String, usize>,
-        final_schema: Option<&DFSchema>,
-        columns_to_decode: &[Column],
-        pending_filters: &mut Vec<Expr>,
-        session: &dyn Session,
-        planning_ctx: &PhysicalPlanningContext,
-    ) -> DFResult<Arc<dyn ExecutionPlan>> {
-        let left_schema = left.schema();
-        let right_schema = right.schema();
-        let right_len = right_schema.fields().len();
-        let mut right_is_join_key = vec![false; right_len];
-        let mut on: JoinOn = Vec::new();
-        for (l_idx, l_field) in left_schema.fields().iter().enumerate() {
-            let col_name = l_field.name();
-
-            if let Ok(r_idx) = right_schema.index_of(col_name) {
-                right_is_join_key[r_idx] = true;
-                on.push((
-                    Arc::new(PhysicalColumn::new(col_name, l_idx)) as _,
-                    Arc::new(PhysicalColumn::new(col_name, r_idx)) as _,
-                ));
-            }
-        }
-
-        if !on.is_empty() {
-            let left_len = left_schema.fields().len();
-            let projection = if let Some(target) = final_schema {
-                let mut ordered = Vec::with_capacity(target.fields().len());
-                for field in target.fields() {
-                    let name = field.name();
-                    if let Ok(l_idx) = left_schema.index_of(name) {
-                        ordered.push(l_idx);
-                    } else if let Ok(r_idx) = right_schema.index_of(name) {
-                        ordered.push(left_len + r_idx);
-                    } else {
-                        return plan_err!("Column {name} not found in join inputs");
-                    }
-                }
-                ordered
-            } else {
-                let mut projection = Vec::with_capacity(left_len + right_len);
-
-                for (i, l_field) in left_schema.fields().iter().enumerate() {
-                    let base_name = l_field.name();
-                    if top_level_needs.contains(base_name)
-                        || remaining_columns.contains_key(base_name)
-                    {
-                        projection.push(i);
-                    }
-                }
-                for (r_idx, r_field) in right_schema.fields().iter().enumerate() {
-                    if !right_is_join_key[r_idx] {
-                        let base_name = r_field.name();
-                        if top_level_needs.contains(base_name)
-                            || remaining_columns.contains_key(base_name)
-                        {
-                            projection.push(left_len + r_idx);
-                        }
-                    }
-                }
-                projection
-            };
-
-            let partition_mode = if left.output_partitioning().partition_count() <= 1
-                && right.output_partitioning().partition_count() <= 1
-            {
-                PartitionMode::CollectLeft
-            } else {
-                PartitionMode::Partitioned
-            };
-
-            Ok(Arc::new(HashJoinExec::try_new(
-                left,
-                right,
-                on,
-                None,
-                &JoinType::Inner,
-                Some(projection),
-                partition_mode,
-                NullEquality::NullEqualsNothing,
-                false,
-            )?))
-        } else {
-            self.optimize_cross_join(
-                planner,
-                left,
-                right,
-                top_level_needs,
-                remaining_columns,
-                columns_to_decode,
-                pending_filters,
-                session,
-                planning_ctx,
-            )
-        }
-    }
-
-    /// Handles CrossJoin fallbacks. Promotes to a NestedLoopJoinExec if filters are present.
-    ///
-    /// Evaluating a filter on columns that must be decoded (object ids) decodes these columns.
-    /// Hence, filters that require decoding a column of the `remaining_columns` (i.e., a column
-    /// that is joined with a pattern later on) are not evaluated in the join. Otherwise, the later
-    /// join would compare decoded terms with object ids.
-    #[allow(clippy::too_many_arguments)]
-    fn optimize_cross_join(
-        &self,
-        planner: &dyn PhysicalPlanner,
-        mut left: Arc<dyn ExecutionPlan>,
-        mut right: Arc<dyn ExecutionPlan>,
-        top_level_needs: &HashSet<String>,
-        remaining_columns: &HashMap<String, usize>,
-        columns_to_decode: &[Column],
-        pending_filters: &mut Vec<Expr>,
-        session: &dyn Session,
-        planning_ctx: &PhysicalPlanningContext,
-    ) -> DFResult<Arc<dyn ExecutionPlan>> {
-        let mut eligible_filters = Vec::new();
-        let mut decode_left = Vec::new();
-        let mut decode_right = Vec::new();
-        let use_oids = self.decoding_udf.is_some();
-
-        let left_schema = left.schema();
-        let right_schema = right.schema();
-
-        pending_filters.retain(|filter| {
-            let mut cols = HashSet::new();
-            if expr_to_columns(filter, &mut cols).is_err() {
-                return true;
-            }
-
-            let mut temp_decode_left = Vec::new();
-            let mut temp_decode_right = Vec::new();
-
-            for c in &cols {
-                let name = c.name.as_str();
-                let needs_decode =
-                    use_oids && columns_to_decode.iter().any(|dc| dc.name == name);
-
-                if needs_decode && remaining_columns.contains_key(name) {
-                    return true;
-                }
-
-                if needs_decode {
-                    if left_schema.index_of(name).is_ok() {
-                        temp_decode_left.push((name.to_string(), name.to_string()));
-                    } else if right_schema.index_of(name).is_ok() {
-                        temp_decode_right.push((name.to_string(), name.to_string()));
-                    } else {
-                        return true;
-                    }
-                } else {
-                    if left_schema.index_of(name).is_ok()
-                        || right_schema.index_of(name).is_ok()
-                    {
-                        continue;
-                    } else {
-                        return true;
-                    }
-                }
-            }
-
-            decode_left.extend(temp_decode_left);
-            decode_right.extend(temp_decode_right);
-            eligible_filters.push(filter.clone());
-            false
-        });
-
-        decode_left.sort();
-        decode_left.dedup();
-        decode_right.sort();
-        decode_right.dedup();
-
-        if use_oids {
-            let decoding_udf = self.decoding_udf.clone().unwrap();
-            if !decode_left.is_empty() {
-                let mut projections = Vec::new();
-                for field in left.schema().fields() {
-                    let field_name = field.name().clone();
-                    if decode_left.iter().any(|(_, target)| target == &field_name) {
-                        projections.push(ObjectIdDecodingExecProjection::Decode {
-                            source_column: field_name.clone(),
-                            target_column: field_name,
-                        });
-                    } else {
-                        projections.push(ObjectIdDecodingExecProjection::Column {
-                            source_column: field_name.clone(),
-                            target_column: field_name,
-                        });
-                    }
-                }
-                left = Arc::new(DecodeObjectIdsExec::try_new(
-                    left,
-                    projections,
-                    Arc::clone(&decoding_udf),
-                )?);
-            }
-            if !decode_right.is_empty() {
-                let mut projections = Vec::new();
-                for field in right.schema().fields() {
-                    let field_name = field.name().clone();
-                    if decode_right.iter().any(|(_, target)| target == &field_name) {
-                        projections.push(ObjectIdDecodingExecProjection::Decode {
-                            source_column: field_name.clone(),
-                            target_column: field_name,
-                        });
-                    } else {
-                        projections.push(ObjectIdDecodingExecProjection::Column {
-                            source_column: field_name.clone(),
-                            target_column: field_name,
-                        });
-                    }
-                }
-                right = Arc::new(DecodeObjectIdsExec::try_new(
-                    right,
-                    projections,
-                    decoding_udf,
-                )?);
-            }
-        }
-
-        let exec: Arc<dyn ExecutionPlan> = if eligible_filters.is_empty() {
-            Arc::new(CrossJoinExec::new(left, right))
-        } else {
-            // Combine all eligible filters into a single AND expression
-            let combined_filter = eligible_filters
-                .into_iter()
-                .reduce(|a, b| a.and(b))
-                .unwrap();
-
-            // Construct the intermediate unified schema of what the cross join would produce
-            let mut combined_fields =
-                left.schema().fields().iter().cloned().collect::<Vec<_>>();
-            combined_fields.extend(right.schema().fields().iter().cloned());
-            let intermediate_schema = Arc::new(Schema::new(combined_fields));
-
-            let df_schema = DFSchema::from_unqualified_fields(
-                intermediate_schema.fields().clone(),
-                HashMap::new(),
-            )?;
-
-            let phys_expr = planner.create_physical_expr(
-                &combined_filter,
-                &df_schema,
-                session,
-                planning_ctx,
-            )?;
-
-            // Assign column quad_tables dynamically to map left/right sources
-            let mut column_indices = Vec::new();
-            for i in 0..left.schema().fields().len() {
-                column_indices.push(ColumnIndex {
-                    index: i,
-                    side: JoinSide::Left,
-                });
-            }
-            for i in 0..right.schema().fields().len() {
-                column_indices.push(ColumnIndex {
-                    index: i,
-                    side: JoinSide::Right,
-                });
-            }
-
-            let join_filter =
-                JoinFilter::new(phys_expr, column_indices, intermediate_schema);
-
-            Arc::new(NestedLoopJoinExec::try_new(
-                left,
-                right,
-                Some(join_filter),
-                &JoinType::Inner,
-                None,
-            )?)
-        };
-
-        // Standard Deduplication Projection Output
-        let exec_schema = exec.schema();
-        let all_needed = exec_schema.fields().iter().all(|field| {
-            let base_name = field.name();
-            top_level_needs.contains(base_name)
-                || remaining_columns.contains_key(base_name)
-        });
-        if all_needed {
-            return Ok(exec);
-        }
-        let mut projection = Vec::with_capacity(exec_schema.fields().len());
-        for (idx, field) in exec_schema.fields().iter().enumerate() {
-            let base_name = field.name();
-            if top_level_needs.contains(base_name)
-                || remaining_columns.contains_key(base_name)
-            {
-                projection.push((
-                    Arc::new(PhysicalColumn::new(field.name(), idx)) as _,
-                    field.name().to_string(),
-                ));
-            }
-        }
-
-        project(exec, projection)
-    }
-
-    fn decode_columns_for_filters(
-        &self,
-        exec: Arc<dyn ExecutionPlan>,
-        bgp: &BgpNode,
-        top_level_needs: &HashSet<String>,
-        filter_needs: &HashSet<String>,
-    ) -> DFResult<Arc<dyn ExecutionPlan>> {
-        let use_oids = self.decoding_udf.is_some();
-        let join_schema = exec.schema();
-
-        if !use_oids {
-            return Ok(exec);
-        }
-
-        let decoding_udf = self.decoding_udf.clone().unwrap();
-        let mut projections = Vec::with_capacity(top_level_needs.len());
-        let columns_to_decode: HashSet<String> = bgp
-            .columns_to_decode
-            .iter()
-            .map(|c| c.flat_name())
-            .collect();
-
-        let mut projected_names = HashSet::new();
-        let mut needs_decode = false;
-
-        for field in join_schema.fields() {
-            let field_name = field.name();
-
-            if !top_level_needs.contains(field_name) {
-                continue;
-            }
-
-            if columns_to_decode.contains(field_name)
-                && filter_needs.contains(field_name)
-                && is_object_id_data_type(field.data_type())
-            {
-                if projected_names.insert(field_name.to_string()) {
-                    projections.push(ObjectIdDecodingExecProjection::Decode {
-                        source_column: field_name.to_string(),
-                        target_column: field_name.to_string(),
-                    });
-                    needs_decode = true;
-                }
-            } else {
-                if projected_names.insert(field_name.to_string()) {
-                    projections.push(ObjectIdDecodingExecProjection::Column {
-                        source_column: field_name.to_string(),
-                        target_column: field_name.to_string(),
-                    });
-                }
-            }
-        }
-
-        // Also if any column needed is already available but we missed it:
-        for needed in top_level_needs {
-            if !projected_names.contains(needed) && join_schema.index_of(needed).is_ok() {
-                projections.push(ObjectIdDecodingExecProjection::Column {
-                    source_column: needed.clone(),
-                    target_column: needed.clone(),
-                });
-            }
-        }
-
-        if !needs_decode {
-            return Ok(exec);
-        }
-
-        Ok(Arc::new(DecodeObjectIdsExec::try_new(
-            exec,
-            projections,
-            decoding_udf,
-        )?))
-    }
-
-    fn decode_final_columns(
-        &self,
-        exec: Arc<dyn ExecutionPlan>,
-        bgp: &BgpNode,
-    ) -> DFResult<Arc<dyn ExecutionPlan>> {
-        let use_oids = self.decoding_udf.is_some();
-        let schema = exec.schema();
-
-        if !use_oids {
-            return Ok(exec);
-        }
-
-        let decoding_udf = self.decoding_udf.clone().unwrap();
-        let mut projections = Vec::with_capacity(schema.fields().len());
-        let columns_to_decode: HashSet<String> = bgp
-            .columns_to_decode
-            .iter()
-            .map(|c| c.flat_name())
-            .collect();
-        let mut needs_decode = false;
-
-        for field in schema.fields() {
-            let field_name = field.name();
-
-            if columns_to_decode.contains(field_name)
-                && is_object_id_data_type(field.data_type())
-            {
-                projections.push(ObjectIdDecodingExecProjection::Decode {
-                    source_column: field_name.to_string(),
-                    target_column: field_name.to_string(),
-                });
-                needs_decode = true;
-            } else {
-                projections.push(ObjectIdDecodingExecProjection::Column {
-                    source_column: field_name.to_string(),
-                    target_column: field_name.to_string(),
-                });
-            }
-        }
-
-        if !needs_decode {
-            return Ok(exec);
-        }
-
-        Ok(Arc::new(DecodeObjectIdsExec::try_new(
-            exec,
-            projections,
-            decoding_udf,
-        )?))
-    }
+fn pattern_scan_bytes(stats: &Statistics) -> usize {
+    stats
+        .total_byte_size
+        .get_value()
+        .copied()
+        .unwrap_or(usize::MAX)
 }
 
 /// Projects `exec` onto `projection`, omitting identity projections and embedding or swapping the
@@ -1169,7 +997,7 @@ fn project(
 }
 
 /// The maximum number of (estimated) rows of a pattern that is joined early via a filter (see
-/// [`BgpPlanner::find_next_join_pattern`]).
+/// [`BgpPlanningContext::find_next_join_pattern`]).
 const SMALL_PATTERN_MAX_ROWS: usize = 16;
 
 /// Returns whether `exec` is estimated to produce at most [`SMALL_PATTERN_MAX_ROWS`] rows.
