@@ -1,4 +1,5 @@
 use std::fmt;
+use std::str::FromStr;
 use thiserror::Error;
 
 /// An RDF Fusion builtin name.
@@ -199,10 +200,10 @@ impl fmt::Display for BuiltinName {
 #[error("Function name is not a built-in function")]
 pub struct NotABuiltInError;
 
-impl TryFrom<&str> for BuiltinName {
-    type Error = NotABuiltInError;
+impl FromStr for BuiltinName {
+    type Err = NotABuiltInError;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         let upper = value.to_ascii_uppercase();
         Ok(match upper.as_str() {
             "STR" => Self::Str,
@@ -290,5 +291,13 @@ impl TryFrom<&str> for BuiltinName {
             "AS_SORTABLE_BYTES" => Self::AsSortableBytes,
             _ => return Err(NotABuiltInError {}),
         })
+    }
+}
+
+impl TryFrom<&str> for BuiltinName {
+    type Error = NotABuiltInError;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        value.parse()
     }
 }

@@ -5,7 +5,7 @@ inputs:
   toolchain:
     description: 'Rust toolchain version'
     required: false
-    default: 'stable'
+    default: '1.101'
   components:
     description: 'Rust components (e.g. rustfmt, clippy)'
     required: false
@@ -37,7 +37,7 @@ runs:
         apt-get install -y build-essential cmake clang libclang-dev ${{ inputs.extra-system-packages }}
 
     - name: Setup Rust
-      uses: https://github.com/dtolnay/rust-toolchain@stable
+      uses: https://github.com/dtolnay/rust-toolchain@master
       with:
         toolchain: ${{ inputs.toolchain }}
         components: ${{ inputs.components }}

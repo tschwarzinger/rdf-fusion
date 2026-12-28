@@ -107,10 +107,10 @@ impl TypedFamilyEncoding {
             (TypeClaim::Iri, TypedFamilyEncoding::IRI_TYPE_ID),
             (TypeClaim::UnknownLiterals, (visited_family.len() - 1) as i8),
         ] {
-            if !visited_family.get_full(&claim).map_or_else(
-                || false,
-                |(idx, f_claim)| i as usize == idx && **f_claim == claim,
-            ) {
+            if !visited_family
+                .get_full(&claim)
+                .is_some_and(|(idx, f_claim)| i as usize == idx && **f_claim == claim)
+            {
                 return config_err!(
                     "family {}/{} must claim '{claim}'",
                     i + 1,
