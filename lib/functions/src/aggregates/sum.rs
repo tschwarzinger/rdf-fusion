@@ -3,17 +3,16 @@ use crate::aggregates::numeric_state::NumericState;
 use crate::aggregates::ungrouped::UngroupedAccumulator;
 use datafusion::arrow::array::{Array, ArrayRef, AsArray, BooleanArray};
 use datafusion::arrow::datatypes::{DataType, Field};
-use datafusion::common::{DataFusionError, exec_err};
+use datafusion::common::DataFusionError;
 use datafusion::logical_expr::function::{AccumulatorArgs, StateFieldsArgs};
 use datafusion::logical_expr::utils::format_state_name;
 use datafusion::logical_expr::{
     AggregateUDF, AggregateUDFImpl, EmitTo, GroupsAccumulator, Signature, Volatility,
 };
 use datafusion::{error::Result, physical_plan::Accumulator};
-use rdf_fusion_common::Decimal;
-use rdf_fusion_common::{DFResult, Numeric};
+use rdf_fusion_common::DFResult;
 use rdf_fusion_encoding::typed_family::{
-    FamilyArray, NumericFamily, NumericFamilyArray, NumericFamilyArrayElementBuilder,
+    FamilyArray, NumericFamilyArray, NumericFamilyArrayElementBuilder,
     NumericFamilyArrayParts, TypedFamilyEncodingRef, TypedFamilyId,
 };
 use rdf_fusion_encoding::{EncodingArray, TermEncoding};
@@ -174,7 +173,7 @@ impl SparqlSumGroupsAccumulator {
                         offsets,
                         numeric_type_id,
                         &numeric_family_parts,
-                    )?;
+                    );
                 }
             }
             Some(filter) => {
@@ -189,7 +188,7 @@ impl SparqlSumGroupsAccumulator {
                             offsets,
                             numeric_type_id,
                             &numeric_family_parts,
-                        )?;
+                        );
                     }
                 }
             }
@@ -207,47 +206,17 @@ impl SparqlSumGroupsAccumulator {
             type_ids: &[i8],
             offsets: &[i32],
             numeric_type_id: i8,
-            numeric_family_parts: &NumericFamilyArrayParts<'_>,
-        ) -> Result<(), DataFusionError> {
+            numeric_family_parts: &NumericFamilyArrayParts,
+        ) {
             let top_type_id = type_ids[row_idx];
 
             if top_type_id == numeric_type_id {
                 let offset = offsets[row_idx] as usize;
-                let num_type_id = numeric_family_parts.type_ids[offset];
-                let num_offset = numeric_family_parts.offsets[offset] as usize;
-
-                match num_type_id {
-                    NumericFamily::FLOAT_TYPE_ID => {
-                        let value = numeric_family_parts.floats.value(num_offset);
-                        sums[group_idx].acc_sum_single(Numeric::Float(value.into()));
-                    }
-                    NumericFamily::DOUBLE_TYPE_ID => {
-                        let value = numeric_family_parts.doubles.value(num_offset);
-                        sums[group_idx].acc_sum_single(Numeric::Double(value.into()));
-                    }
-                    NumericFamily::DECIMAL_TYPE_ID => {
-                        let value = numeric_family_parts.decimals.value(num_offset);
-                        let value = Decimal::from_be_bytes(value.to_be_bytes());
-                        sums[group_idx].acc_sum_single(Numeric::Decimal(value));
-                    }
-                    NumericFamily::INT_TYPE_ID => {
-                        let value = numeric_family_parts.ints.value(num_offset);
-                        sums[group_idx].acc_sum_single(Numeric::Int(value.into()));
-                    }
-                    NumericFamily::INTEGER_TYPE_ID => {
-                        let value = numeric_family_parts.integers.value(num_offset);
-                        sums[group_idx].acc_sum_single(Numeric::Integer(value.into()));
-                    }
-                    _ => {
-                        return exec_err!("Invalid Numeric type id: {}", num_type_id);
-                    }
-                }
+                sums[group_idx].acc_sum_single(numeric_family_parts.get_numeric(offset));
             } else {
                 // Adding an unbound value or a value that is not numeric is an error.
                 sums[group_idx] = NumericState::error();
             }
-
-            Ok(())
         }
     }
 }

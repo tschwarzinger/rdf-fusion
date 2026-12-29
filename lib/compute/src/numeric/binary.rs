@@ -198,6 +198,8 @@ where
     let result_len = max(lhs_array.len(), rhs_array.len());
     let lhs_is_null = lhs_array.null_buffer();
     let rhs_is_null = rhs_array.null_buffer();
+    let lhs_parts = lhs_array.as_parts();
+    let rhs_parts = rhs_array.as_parts();
     let mut builder = NumericFamilyArrayElementBuilder::with_capacity(result_len);
 
     let lhs_indices = lhs
@@ -212,8 +214,8 @@ where
             builder.append_null();
         } else {
             let res = f(
-                lhs_array.get_numeric(lhs_index),
-                rhs_array.get_numeric(rhs_index),
+                lhs_parts.get_numeric(lhs_index),
+                rhs_parts.get_numeric(rhs_index),
             );
             match res {
                 Ok(v) => builder.append_numeric(v),

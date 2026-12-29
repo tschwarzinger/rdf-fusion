@@ -276,6 +276,14 @@ impl StringFamilyArray {
         self.struct_array().column(1)
     }
 
+    /// Returns the [`StringFamilyArrayParts`] for this array.
+    pub fn as_parts(&self) -> StringFamilyArrayParts {
+        StringFamilyArrayParts {
+            values: self.value_array().clone(),
+            languages: self.language_array().clone(),
+        }
+    }
+
     /// Returns a boolean array indicating whether each string is not empty.
     pub fn is_not_empty(&self) -> DFResult<BooleanArray> {
         let values = self.value_array();
@@ -500,28 +508,31 @@ impl FamilyArray for StringFamilyArray {
     }
 
     fn comparator(&self, rhs: &Self) -> Option<FamilyComparator> {
-        let lhs_val_arr = self.value_array().clone();
-        let lhs_lang_arr = self.language_array().clone();
+        let lhs_parts = self.as_parts();
         let lhs_nulls = self.null_buffer();
 
-        let rhs_val_arr = rhs.value_array().clone();
-        let rhs_lang_arr = rhs.language_array().clone();
+        let rhs_parts = rhs.as_parts();
         let rhs_nulls = rhs.null_buffer();
 
         let inner: FamilyComparator = Box::new(move |lhs_idx, rhs_idx| {
-            let lhs_lang = if lhs_lang_arr.is_null(lhs_idx) {
+            let lhs_lang = if lhs_parts.languages.is_null(lhs_idx) {
                 None
             } else {
-                Some(lhs_lang_arr.value(lhs_idx))
+                Some(lhs_parts.languages.value(lhs_idx))
             };
-            let rhs_lang = if rhs_lang_arr.is_null(rhs_idx) {
+            let rhs_lang = if rhs_parts.languages.is_null(rhs_idx) {
                 None
             } else {
-                Some(rhs_lang_arr.value(rhs_idx))
+                Some(rhs_parts.languages.value(rhs_idx))
             };
 
             if lhs_lang == rhs_lang {
-                Some(lhs_val_arr.value(lhs_idx).cmp(rhs_val_arr.value(rhs_idx)))
+                Some(
+                    lhs_parts
+                        .values
+                        .value(lhs_idx)
+                        .cmp(rhs_parts.values.value(rhs_idx)),
+                )
             } else {
                 None
             }
@@ -539,12 +550,11 @@ impl FamilyArray for StringFamilyArray {
     }
 
     fn effective_boolean_value(&self) -> AResult<BooleanArray> {
-        let mut builder = BooleanBuilder::with_capacity(self.inner_ref().len());
-        let values = self.value_array();
-        let languages = self.language_array();
-        for i in 0..values.len() {
-            if languages.is_null(i) {
-                builder.append_value(!values.value(i).is_empty());
+        let parts = self.as_parts();
+        let mut builder = BooleanBuilder::with_capacity(parts.values.len());
+        for i in 0..parts.values.len() {
+            if parts.languages.is_null(i) {
+                builder.append_value(!parts.values.value(i).is_empty());
             } else {
                 builder.append_null();
             }
@@ -591,6 +601,13 @@ impl FamilyArray for StringFamilyArray {
         }
         Ok(builder.finish())
     }
+}
+
+/// Holds the cloned child arrays of a [`StringFamilyArray`].
+#[derive(Debug, Clone)]
+pub struct StringFamilyArrayParts {
+    pub values: StringArray,
+    pub languages: StringArray,
 }
 
 #[cfg(test)]

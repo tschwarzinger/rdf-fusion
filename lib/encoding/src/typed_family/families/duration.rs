@@ -183,6 +183,41 @@ impl DurationFamilyArray {
     pub fn seconds(&self) -> &Decimal128Array {
         self.struct_array().column(1).as_primitive()
     }
+
+    /// Returns the [`DurationFamilyArrayParts`] for this array.
+    pub fn as_parts(&self) -> DurationFamilyArrayParts {
+        DurationFamilyArrayParts {
+            months: self.months().clone(),
+            seconds: self.seconds().clone(),
+        }
+    }
+}
+
+/// Holds the cloned child arrays of a [`DurationFamilyArray`].
+#[derive(Debug, Clone)]
+pub struct DurationFamilyArrayParts {
+    pub months: Int64Array,
+    pub seconds: Decimal128Array,
+}
+
+impl DurationFamilyArrayParts {
+    /// Returns the non-null [`Duration`] at `index`.
+    #[inline]
+    pub fn get_duration(&self, index: usize) -> Duration {
+        Duration::new(
+            if self.months.is_null(index) {
+                0
+            } else {
+                self.months.value(index)
+            },
+            if self.seconds.is_null(index) {
+                Decimal::default()
+            } else {
+                Decimal::from_be_bytes(self.seconds.value(index).to_be_bytes())
+            },
+        )
+        .unwrap()
+    }
 }
 
 impl FamilyArray for DurationFamilyArray {
@@ -201,39 +236,15 @@ impl FamilyArray for DurationFamilyArray {
     }
 
     fn comparator(&self, other: &Self) -> Option<FamilyComparator> {
-        let lhs = self.clone();
+        let lhs = self.as_parts();
         let lhs_nulls = self.null_buffer();
 
-        let rhs = other.clone();
+        let rhs = other.as_parts();
         let rhs_nulls = other.null_buffer();
 
         let inner: FamilyComparator = Box::new(move |lhs_idx, rhs_idx| {
-            let lhs_val = Duration::new(
-                if lhs.months().is_null(lhs_idx) {
-                    0
-                } else {
-                    lhs.months().value(lhs_idx)
-                },
-                if lhs.seconds().is_null(lhs_idx) {
-                    Decimal::default()
-                } else {
-                    Decimal::from_be_bytes(lhs.seconds().value(lhs_idx).to_be_bytes())
-                },
-            )
-            .unwrap();
-            let rhs_val = Duration::new(
-                if rhs.months().is_null(rhs_idx) {
-                    0
-                } else {
-                    rhs.months().value(rhs_idx)
-                },
-                if rhs.seconds().is_null(rhs_idx) {
-                    Decimal::default()
-                } else {
-                    Decimal::from_be_bytes(rhs.seconds().value(rhs_idx).to_be_bytes())
-                },
-            )
-            .unwrap();
+            let lhs_val = lhs.get_duration(lhs_idx);
+            let rhs_val = rhs.get_duration(rhs_idx);
             lhs_val.partial_cmp(&rhs_val)
         });
 
@@ -245,18 +256,14 @@ impl FamilyArray for DurationFamilyArray {
     }
 
     fn pretty_print(&self) -> Result<StringArray, ArrowError> {
+        let parts = self.as_parts();
         let len = self.inner_ref().len();
         Ok((0..len)
             .map(|i| {
                 if self.array.is_null(i) {
                     None
                 } else {
-                    let val = Duration::new(
-                        self.months().value(i),
-                        Decimal::from_be_bytes(self.seconds().value(i).to_be_bytes()),
-                    )
-                    .unwrap();
-                    Some(val.to_string())
+                    Some(parts.get_duration(i).to_string())
                 }
             })
             .collect::<StringArray>())
@@ -305,20 +312,14 @@ impl FamilyArray for DurationFamilyArray {
     }
 
     fn cast_to_sortable_bytes(&self) -> Result<BinaryArray, ArrowError> {
-        let mut builder = GenericBinaryBuilder::<i32>::with_capacity(
-            self.inner_ref().len(),
-            self.inner_ref().len() * 24,
-        );
-        for i in 0..self.inner_ref().len() {
+        let parts = self.as_parts();
+        let len = self.inner_ref().len();
+        let mut builder = GenericBinaryBuilder::<i32>::with_capacity(len, len * 24);
+        for i in 0..len {
             if self.array.is_null(i) {
                 builder.append_null();
             } else {
-                let val = Duration::new(
-                    self.months().value(i),
-                    Decimal::from_be_bytes(self.seconds().value(i).to_be_bytes()),
-                )
-                .unwrap();
-                builder.append_value(val.to_be_bytes());
+                builder.append_value(parts.get_duration(i).to_be_bytes());
             }
         }
         Ok(builder.finish())

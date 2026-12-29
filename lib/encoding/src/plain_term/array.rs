@@ -20,13 +20,13 @@ pub struct PlainTermArray {
 }
 
 /// Holds the parts of a [`PlainTermArray`].
-#[derive(Debug, Clone, Copy)]
-pub struct PlainTermArrayParts<'array> {
-    pub struct_array: &'array StructArray,
-    pub term_type: &'array Int8Array,
-    pub value: &'array StringArray,
-    pub data_type: &'array StringArray,
-    pub language_tag: &'array StringArray,
+#[derive(Debug, Clone)]
+pub struct PlainTermArrayParts {
+    pub struct_array: StructArray,
+    pub term_type: Int8Array,
+    pub value: StringArray,
+    pub data_type: StringArray,
+    pub language_tag: StringArray,
 }
 
 impl PlainTermArray {
@@ -120,23 +120,27 @@ impl PlainTermArray {
         .unwrap()
     }
 
-    /// Returns a [PlainTermArrayParts] that holds references to the inner arrays.
-    pub fn as_parts(&self) -> PlainTermArrayParts<'_> {
+    /// Returns a [`PlainTermArrayParts`] with cloned handles to the inner arrays.
+    pub fn as_parts(&self) -> PlainTermArrayParts {
         let struct_array = self.inner.as_struct();
         PlainTermArrayParts {
-            struct_array,
+            struct_array: struct_array.clone(),
             term_type: struct_array
                 .column(PlainTermEncodingField::TermType.index())
-                .as_primitive(),
+                .as_primitive()
+                .clone(),
             value: struct_array
                 .column(PlainTermEncodingField::Value.index())
-                .as_string(),
+                .as_string()
+                .clone(),
             data_type: struct_array
                 .column(PlainTermEncodingField::DataType.index())
-                .as_string(),
+                .as_string()
+                .clone(),
             language_tag: struct_array
                 .column(PlainTermEncodingField::LanguageTag.index())
-                .as_string(),
+                .as_string()
+                .clone(),
         }
     }
 
@@ -161,7 +165,7 @@ impl PlainTermArray {
     }
 
     /// Returns an iterator over the [PlainTermArray].
-    pub fn iter(&self) -> PlainTermArrayIterator<'_> {
+    pub fn iter(&self) -> PlainTermArrayIterator {
         PlainTermArrayIterator {
             parts: self.as_parts(),
             index: 0,
@@ -171,13 +175,13 @@ impl PlainTermArray {
 }
 
 /// An iterator over a [PlainTermArray].
-pub struct PlainTermArrayIterator<'a> {
-    parts: PlainTermArrayParts<'a>,
+pub struct PlainTermArrayIterator {
+    parts: PlainTermArrayParts,
     index: usize,
     len: usize,
 }
 
-impl<'a> Iterator for PlainTermArrayIterator<'a> {
+impl Iterator for PlainTermArrayIterator {
     type Item = PlainTermScalar;
 
     fn next(&mut self) -> Option<Self::Item> {

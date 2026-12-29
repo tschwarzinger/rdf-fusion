@@ -185,6 +185,21 @@ impl UnknownFamilyArray {
     pub fn data_types_ref(&self) -> &ArrayRef {
         self.struct_array().column(1)
     }
+
+    /// Returns the [`UnknownFamilyArrayParts`] for this array.
+    pub fn as_parts(&self) -> UnknownFamilyArrayParts {
+        UnknownFamilyArrayParts {
+            values: self.values().clone(),
+            data_types: self.data_types().clone(),
+        }
+    }
+}
+
+/// Holds the cloned child arrays of an [`UnknownFamilyArray`].
+#[derive(Debug, Clone)]
+pub struct UnknownFamilyArrayParts {
+    pub values: StringArray,
+    pub data_types: StringArray,
 }
 
 impl FamilyArray for UnknownFamilyArray {
@@ -203,17 +218,15 @@ impl FamilyArray for UnknownFamilyArray {
     }
 
     fn comparator(&self, other: &Self) -> Option<FamilyComparator> {
-        let lhs_values = self.values().clone();
-        let lhs_datatypes = self.data_types().clone();
+        let lhs = self.as_parts();
         let lhs_nulls = self.null_buffer();
 
-        let rhs_values = other.values().clone();
-        let rhs_datatypes = other.data_types().clone();
+        let rhs = other.as_parts();
         let rhs_nulls = other.null_buffer();
 
         let inner = Box::new(move |i, j| {
-            if lhs_values.value(i) == rhs_values.value(j)
-                && lhs_datatypes.value(i) == rhs_datatypes.value(j)
+            if lhs.values.value(i) == rhs.values.value(j)
+                && lhs.data_types.value(i) == rhs.data_types.value(j)
             {
                 Some(Ordering::Equal)
             } else {
@@ -253,15 +266,14 @@ impl FamilyArray for UnknownFamilyArray {
     }
 
     fn cast_to_sortable_bytes(&self) -> Result<BinaryArray, ArrowError> {
-        let mut builder = GenericBinaryBuilder::<i32>::with_capacity(
-            self.inner_ref().len(),
-            self.inner_ref().len() * 10,
-        );
-        for i in 0..self.inner_ref().len() {
+        let values = self.values();
+        let len = self.inner_ref().len();
+        let mut builder = GenericBinaryBuilder::<i32>::with_capacity(len, len * 10);
+        for i in 0..len {
             if self.array.is_null(i) {
                 builder.append_null();
             } else {
-                builder.append_value(self.values().value(i).as_bytes());
+                builder.append_value(values.value(i).as_bytes());
             }
         }
         Ok(builder.finish())

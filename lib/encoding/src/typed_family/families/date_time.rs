@@ -235,11 +235,22 @@ impl DateTimeFamilyArray {
         self.struct_array().column(2).as_primitive()
     }
 
+    /// Returns the [`DateTimeFamilyArrayParts`] for this array.
+    pub fn as_parts(&self) -> DateTimeFamilyArrayParts {
+        DateTimeFamilyArrayParts {
+            date_time_types: self.date_time_type().clone(),
+            timestamp_values: self.timestamp_values().clone(),
+            timestamp_offsets: self.timestamp_offsets().clone(),
+        }
+    }
+
     /// Returns the year for each value in the array.
     pub fn year(&self) -> Int64Array {
-        let mut builder = Int64Builder::with_capacity(self.struct_array().len());
-        for i in 0..self.struct_array().len() {
-            let ts = self.get_timestamp(i);
+        let parts = self.as_parts();
+        let len = parts.date_time_types.len();
+        let mut builder = Int64Builder::with_capacity(len);
+        for i in 0..len {
+            let ts = parts.get_timestamp(i);
             builder.append_value(DateTime::new(ts).year());
         }
         builder.finish()
@@ -247,9 +258,11 @@ impl DateTimeFamilyArray {
 
     /// Returns the month for each value in the array.
     pub fn month(&self) -> Int64Array {
-        let mut builder = Int64Builder::with_capacity(self.struct_array().len());
-        for i in 0..self.struct_array().len() {
-            let ts = self.get_timestamp(i);
+        let parts = self.as_parts();
+        let len = parts.date_time_types.len();
+        let mut builder = Int64Builder::with_capacity(len);
+        for i in 0..len {
+            let ts = parts.get_timestamp(i);
             builder.append_value(DateTime::new(ts).month().into());
         }
         builder.finish()
@@ -257,9 +270,11 @@ impl DateTimeFamilyArray {
 
     /// Returns the day for each value in the array.
     pub fn day(&self) -> Int64Array {
-        let mut builder = Int64Builder::with_capacity(self.struct_array().len());
-        for i in 0..self.struct_array().len() {
-            let ts = self.get_timestamp(i);
+        let parts = self.as_parts();
+        let len = parts.date_time_types.len();
+        let mut builder = Int64Builder::with_capacity(len);
+        for i in 0..len {
+            let ts = parts.get_timestamp(i);
             builder.append_value(DateTime::new(ts).day().into());
         }
         builder.finish()
@@ -267,9 +282,11 @@ impl DateTimeFamilyArray {
 
     /// Returns the hour for each value in the array.
     pub fn hour(&self) -> Int64Array {
-        let mut builder = Int64Builder::with_capacity(self.struct_array().len());
-        for i in 0..self.struct_array().len() {
-            let ts = self.get_timestamp(i);
+        let parts = self.as_parts();
+        let len = parts.date_time_types.len();
+        let mut builder = Int64Builder::with_capacity(len);
+        for i in 0..len {
+            let ts = parts.get_timestamp(i);
             builder.append_value(DateTime::new(ts).hour().into());
         }
         builder.finish()
@@ -277,9 +294,11 @@ impl DateTimeFamilyArray {
 
     /// Returns the minute for each value in the array.
     pub fn minute(&self) -> Int64Array {
-        let mut builder = Int64Builder::with_capacity(self.struct_array().len());
-        for i in 0..self.struct_array().len() {
-            let ts = self.get_timestamp(i);
+        let parts = self.as_parts();
+        let len = parts.date_time_types.len();
+        let mut builder = Int64Builder::with_capacity(len);
+        for i in 0..len {
+            let ts = parts.get_timestamp(i);
             builder.append_value(DateTime::new(ts).minute().into());
         }
         builder.finish()
@@ -287,11 +306,13 @@ impl DateTimeFamilyArray {
 
     /// Returns the second for each value in the array.
     pub fn second(&self) -> Decimal128Array {
-        let mut builder = Decimal128Builder::with_capacity(self.struct_array().len())
+        let parts = self.as_parts();
+        let len = parts.date_time_types.len();
+        let mut builder = Decimal128Builder::with_capacity(len)
             .with_precision_and_scale(Decimal::PRECISION, Decimal::SCALE)
             .unwrap();
-        for i in 0..self.struct_array().len() {
-            let ts = self.get_timestamp(i);
+        for i in 0..len {
+            let ts = parts.get_timestamp(i);
             builder.append_value(i128::from_be_bytes(
                 DateTime::new(ts).second().to_be_bytes(),
             ));
@@ -303,15 +324,16 @@ impl DateTimeFamilyArray {
     ///
     /// The result will contain null values for values where no timezone exists.
     pub fn timezone(&self) -> AResult<ArrayRef> {
-        let mut months_builder = Int64Builder::with_capacity(self.struct_array().len());
-        let mut seconds_builder =
-            Decimal128Builder::with_capacity(self.struct_array().len())
-                .with_precision_and_scale(Decimal::PRECISION, Decimal::SCALE)
-                .unwrap();
-        let mut valid_builder = BooleanBufferBuilder::new(self.struct_array().len());
+        let parts = self.as_parts();
+        let len = parts.date_time_types.len();
+        let mut months_builder = Int64Builder::with_capacity(len);
+        let mut seconds_builder = Decimal128Builder::with_capacity(len)
+            .with_precision_and_scale(Decimal::PRECISION, Decimal::SCALE)
+            .unwrap();
+        let mut valid_builder = BooleanBufferBuilder::new(len);
 
-        for i in 0..self.struct_array().len() {
-            let ts = self.get_timestamp(i);
+        for i in 0..len {
+            let ts = parts.get_timestamp(i);
             if let Some(offset) = ts.offset() {
                 let duration = DayTimeDuration::from(offset);
                 months_builder.append_null();
@@ -341,9 +363,11 @@ impl DateTimeFamilyArray {
 
     /// Returns the timezone as string for each value in the array.
     pub fn tz(&self) -> StringArray {
-        let mut builder = StringBuilder::with_capacity(self.struct_array().len(), 0);
-        for i in 0..self.struct_array().len() {
-            let ts = self.get_timestamp(i);
+        let parts = self.as_parts();
+        let len = parts.date_time_types.len();
+        let mut builder = StringBuilder::with_capacity(len, 0);
+        for i in 0..len {
+            let ts = parts.get_timestamp(i);
             if let Some(offset) = ts.offset() {
                 builder.append_value(offset.to_string());
             } else {
@@ -352,15 +376,27 @@ impl DateTimeFamilyArray {
         }
         builder.finish()
     }
+}
 
-    fn get_timestamp(&self, i: usize) -> Timestamp {
+/// Holds the cloned child arrays of a [`DateTimeFamilyArray`].
+#[derive(Debug, Clone)]
+pub struct DateTimeFamilyArrayParts {
+    pub date_time_types: UInt8Array,
+    pub timestamp_values: Decimal128Array,
+    pub timestamp_offsets: Int16Array,
+}
+
+impl DateTimeFamilyArrayParts {
+    /// Returns the non-null [`Timestamp`] at `index`.
+    #[inline]
+    pub fn get_timestamp(&self, index: usize) -> Timestamp {
         Timestamp::new(
-            Decimal::from_be_bytes(self.timestamp_values().value(i).to_be_bytes()),
-            if self.timestamp_offsets().is_null(i) {
+            Decimal::from_be_bytes(self.timestamp_values.value(index).to_be_bytes()),
+            if self.timestamp_offsets.is_null(index) {
                 None
             } else {
                 Some(TimezoneOffset::new_unchecked(
-                    self.timestamp_offsets().value(i),
+                    self.timestamp_offsets.value(index),
                 ))
             },
         )
@@ -383,44 +419,21 @@ impl FamilyArray for DateTimeFamilyArray {
     }
 
     fn comparator(&self, other: &Self) -> Option<FamilyComparator> {
-        let lhs = self.clone();
+        let lhs = self.as_parts();
         let lhs_nulls = self.null_buffer();
 
-        let rhs = other.clone();
+        let rhs = other.as_parts();
         let rhs_nulls = other.null_buffer();
 
         let inner: FamilyComparator = Box::new(move |lhs_idx, rhs_idx| {
-            let lhs_type = lhs.date_time_type().value(lhs_idx);
-            let rhs_type = rhs.date_time_type().value(rhs_idx);
+            let lhs_type = lhs.date_time_types.value(lhs_idx);
+            let rhs_type = rhs.date_time_types.value(rhs_idx);
             if lhs_type != rhs_type {
                 return None;
             }
 
-            let lhs_ts = Timestamp::new(
-                Decimal::from_be_bytes(
-                    lhs.timestamp_values().value(lhs_idx).to_be_bytes(),
-                ),
-                if lhs.timestamp_offsets().is_null(lhs_idx) {
-                    None
-                } else {
-                    Some(TimezoneOffset::new_unchecked(
-                        lhs.timestamp_offsets().value(lhs_idx),
-                    ))
-                },
-            );
-            let rhs_ts = Timestamp::new(
-                Decimal::from_be_bytes(
-                    rhs.timestamp_values().value(rhs_idx).to_be_bytes(),
-                ),
-                if rhs.timestamp_offsets().is_null(rhs_idx) {
-                    None
-                } else {
-                    Some(TimezoneOffset::new_unchecked(
-                        rhs.timestamp_offsets().value(rhs_idx),
-                    ))
-                },
-            );
-
+            let lhs_ts = lhs.get_timestamp(lhs_idx);
+            let rhs_ts = rhs.get_timestamp(rhs_idx);
             lhs_ts.partial_cmp(&rhs_ts)
         });
 
@@ -432,23 +445,14 @@ impl FamilyArray for DateTimeFamilyArray {
     }
 
     fn pretty_print(&self) -> Result<StringArray, ArrowError> {
-        let len = self.inner_ref().len();
+        let struct_array = self.struct_array();
+        let parts = self.as_parts();
+        let len = struct_array.len();
         Ok((0..len)
             .map(|i| {
-                if self.struct_array().is_valid(i) {
-                    let ts = Timestamp::new(
-                        Decimal::from_be_bytes(
-                            self.timestamp_values().value(i).to_be_bytes(),
-                        ),
-                        if self.timestamp_offsets().is_null(i) {
-                            None
-                        } else {
-                            Some(TimezoneOffset::new_unchecked(
-                                self.timestamp_offsets().value(i),
-                            ))
-                        },
-                    );
-                    let dt_type = self.date_time_type().value(i);
+                if struct_array.is_valid(i) {
+                    let ts = parts.get_timestamp(i);
+                    let dt_type = parts.date_time_types.value(i);
                     let formatted = if dt_type == DateTimeFamily::DATE_TIME_TYPE_ID {
                         DateTime::new(ts).to_string()
                     } else if dt_type == DateTimeFamily::DATE_TYPE_ID {
@@ -469,17 +473,19 @@ impl FamilyArray for DateTimeFamilyArray {
     }
 
     fn literal_data_types(&self) -> Result<StringArray, ArrowError> {
-        let len = self.inner_ref().len();
-        Ok(StringArray::from_iter_values((0..len).map(|i| {
-            let dt_type = self.date_time_type().value(i);
-            if dt_type == DateTimeFamily::DATE_TIME_TYPE_ID {
-                xsd::DATE_TIME.as_str()
-            } else if dt_type == DateTimeFamily::DATE_TYPE_ID {
-                xsd::DATE.as_str()
-            } else {
-                xsd::TIME.as_str()
-            }
-        })))
+        let dt_types = self.date_time_type();
+        Ok(StringArray::from_iter_values((0..dt_types.len()).map(
+            |i| {
+                let dt_type = dt_types.value(i);
+                if dt_type == DateTimeFamily::DATE_TIME_TYPE_ID {
+                    xsd::DATE_TIME.as_str()
+                } else if dt_type == DateTimeFamily::DATE_TYPE_ID {
+                    xsd::DATE.as_str()
+                } else {
+                    xsd::TIME.as_str()
+                }
+            },
+        )))
     }
 
     fn cast_to_plain_term_array(&self) -> AResult<PlainTermArray> {
@@ -495,15 +501,14 @@ impl FamilyArray for DateTimeFamilyArray {
     }
 
     fn cast_to_sortable_bytes(&self) -> Result<BinaryArray, ArrowError> {
-        let mut builder = GenericBinaryBuilder::<i32>::with_capacity(
-            self.inner_ref().len(),
-            self.inner_ref().len() * 18,
-        );
-        for i in 0..self.inner_ref().len() {
+        let parts = self.as_parts();
+        let len = self.inner_ref().len();
+        let mut builder = GenericBinaryBuilder::<i32>::with_capacity(len, len * 18);
+        for i in 0..len {
             if self.array.is_null(i) {
                 builder.append_null();
             } else {
-                let ts = self.get_timestamp(i);
+                let ts = parts.get_timestamp(i);
                 builder.append_value(ts.to_be_bytes());
             }
         }

@@ -518,15 +518,15 @@ impl NumericFamilyArray {
     }
 
     /// Returns the [`NumericFamilyArrayParts`] for this array.
-    pub fn as_parts(&self) -> NumericFamilyArrayParts<'_> {
+    pub fn as_parts(&self) -> NumericFamilyArrayParts {
         NumericFamilyArrayParts {
-            type_ids: self.union_array().type_ids(),
-            offsets: self.union_array().offsets().expect("Dense union"),
-            floats: self.floats(),
-            doubles: self.doubles(),
-            decimals: self.decimals(),
-            ints: self.ints(),
-            integers: self.integers(),
+            type_ids: self.union_array().type_ids().clone(),
+            offsets: self.union_array().offsets().expect("Dense union").clone(),
+            floats: self.floats().clone(),
+            doubles: self.doubles().clone(),
+            decimals: self.decimals().clone(),
+            ints: self.ints().clone(),
+            integers: self.integers().clone(),
         }
     }
 }
@@ -550,12 +550,12 @@ impl FamilyArray for NumericFamilyArray {
         let lhs_nulls = self.null_buffer();
         let rhs_nulls = other.null_buffer();
 
-        let lhs = NumericAccessor::new(self);
-        let rhs = NumericAccessor::new(other);
+        let lhs = self.as_parts();
+        let rhs = other.as_parts();
 
         let inner: FamilyComparator = Box::new(move |lhs_idx, rhs_idx| {
-            let lhs_val = lhs.get(lhs_idx);
-            let rhs_val = rhs.get(rhs_idx);
+            let lhs_val = lhs.get_numeric(lhs_idx);
+            let rhs_val = rhs.get_numeric(rhs_idx);
             lhs_val.partial_cmp(&rhs_val)
         });
 
@@ -637,17 +637,18 @@ impl FamilyArray for NumericFamilyArray {
     }
 }
 
-pub struct NumericFamilyArrayParts<'arr> {
-    pub type_ids: &'arr ScalarBuffer<i8>,
-    pub offsets: &'arr ScalarBuffer<i32>,
-    pub floats: &'arr Float32Array,
-    pub doubles: &'arr Float64Array,
-    pub decimals: &'arr Decimal128Array,
-    pub ints: &'arr Int32Array,
-    pub integers: &'arr Int64Array,
+#[derive(Debug, Clone)]
+pub struct NumericFamilyArrayParts {
+    pub type_ids: ScalarBuffer<i8>,
+    pub offsets: ScalarBuffer<i32>,
+    pub floats: Float32Array,
+    pub doubles: Float64Array,
+    pub decimals: Decimal128Array,
+    pub ints: Int32Array,
+    pub integers: Int64Array,
 }
 
-impl NumericFamilyArrayParts<'_> {
+impl NumericFamilyArrayParts {
     /// Returns the non-null numeric value at `index` without downcasting child arrays.
     #[inline]
     pub fn get_numeric(&self, index: usize) -> Numeric {
@@ -665,50 +666,6 @@ impl NumericFamilyArrayParts<'_> {
             NumericFamily::INT_TYPE_ID => Numeric::Int(self.ints.value(offset).into()),
             NumericFamily::INTEGER_TYPE_ID => {
                 Numeric::Integer(self.integers.value(offset).into())
-            }
-            _ => unreachable!(),
-        }
-    }
-}
-
-/// Provides fast, downcast-free access to the values of a [`NumericFamilyArray`].
-struct NumericAccessor {
-    type_ids: ScalarBuffer<i8>,
-    offsets: ScalarBuffer<i32>,
-    floats: ScalarBuffer<f32>,
-    doubles: ScalarBuffer<f64>,
-    decimals: ScalarBuffer<i128>,
-    ints: ScalarBuffer<i32>,
-    integers: ScalarBuffer<i64>,
-}
-
-impl NumericAccessor {
-    fn new(array: &NumericFamilyArray) -> Self {
-        let parts = array.as_parts();
-        Self {
-            type_ids: parts.type_ids.clone(),
-            offsets: parts.offsets.clone(),
-            floats: parts.floats.values().clone(),
-            doubles: parts.doubles.values().clone(),
-            decimals: parts.decimals.values().clone(),
-            ints: parts.ints.values().clone(),
-            integers: parts.integers.values().clone(),
-        }
-    }
-
-    /// Returns the non-null numeric value at `index`.
-    #[inline]
-    fn get(&self, index: usize) -> Numeric {
-        let offset = self.offsets[index] as usize;
-        match self.type_ids[index] {
-            NumericFamily::FLOAT_TYPE_ID => Numeric::Float(self.floats[offset].into()),
-            NumericFamily::DOUBLE_TYPE_ID => Numeric::Double(self.doubles[offset].into()),
-            NumericFamily::DECIMAL_TYPE_ID => Numeric::Decimal(Decimal::from_be_bytes(
-                self.decimals[offset].to_be_bytes(),
-            )),
-            NumericFamily::INT_TYPE_ID => Numeric::Int(self.ints[offset].into()),
-            NumericFamily::INTEGER_TYPE_ID => {
-                Numeric::Integer(self.integers[offset].into())
             }
             _ => unreachable!(),
         }

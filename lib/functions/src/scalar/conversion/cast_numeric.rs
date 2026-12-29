@@ -183,20 +183,21 @@ impl ScalarUDFImpl for CastNumericSparqlUdf {
                             )
                         }
                         DowncastTypedFamilyArray::Boolean(array) => {
+                            let booleans = array.inner();
                             let cast = if matches!(self.target_type, DataType::Decimal128(_, _))
                             {
                                 let mut builder = datafusion::arrow::array::Decimal128Builder::with_capacity(
-                                    array.inner().len(),
+                                    booleans.len(),
                                 )
                                     .with_precision_and_scale(
                                         Decimal::PRECISION,
                                         Decimal::SCALE,
                                     )?;
 
-                                for i in 0..array.inner().len() {
-                                    if array.inner().is_null(i) {
+                                for i in 0..booleans.len() {
+                                    if booleans.is_null(i) {
                                         builder.append_null();
-                                    } else if array.inner().value(i) {
+                                    } else if booleans.value(i) {
                                         builder.append_value(
                                             10_i128.pow(Decimal::SCALE as u32),
                                         );
@@ -207,7 +208,7 @@ impl ScalarUDFImpl for CastNumericSparqlUdf {
 
                                 Arc::new(builder.finish()) as ArrayRef
                             } else {
-                                cast(array.inner(), &self.target_type)?
+                                cast(booleans, &self.target_type)?
                             };
                             encoding.create_array_from_family(
                                 NumericFamilyArray::try_from_primitive(cast)?,

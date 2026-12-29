@@ -130,7 +130,8 @@ impl ScalarUDFImpl for CastDateTimeSparqlUDF {
 }
 
 fn cast_string_to_datetime(args: &StringFamilyArray) -> AResult<ArrayRef> {
-    let len = args.value_array().len();
+    let parts = args.as_parts();
+    let len = parts.values.len();
     let mut type_ids = UInt8Builder::with_capacity(len);
     let mut values = Decimal128Builder::with_capacity(len)
         .with_precision_and_scale(Decimal::PRECISION, Decimal::SCALE)
@@ -138,8 +139,8 @@ fn cast_string_to_datetime(args: &StringFamilyArray) -> AResult<ArrayRef> {
     let mut offsets = Int16Builder::with_capacity(len);
 
     for i in 0..len {
-        let is_simple = args.language_array().is_null(i);
-        let parsed = args.value_array().value(i).parse::<DateTime>();
+        let is_simple = parts.languages.is_null(i);
+        let parsed = parts.values.value(i).parse::<DateTime>();
 
         if !is_simple || parsed.is_err() {
             type_ids.append_null();
