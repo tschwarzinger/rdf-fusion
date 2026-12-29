@@ -17,7 +17,7 @@ Here is a screenshot when querying the [example dataset](https://www.w3.org/TR/t
 
 Our playground currently can only query RDF data stored in [Parquet](https://parquet.apache.org/) files.
 We host them in an S3-compatible object store at Hetzner.
-For example, you can visit download a [Berlin SPARQL Benchmark](http://wbsg.informatik.uni-mannheim.de/bizer/berlinsparqlbenchmark/) dataset with 1000 products from <https://hel1.your-objectstorage.com/rdf-fusion-public/datasets/bsbm-1000/bsbm-1000-gpos.rdf.parquet>.
+For example, you can visit download a [Berlin SPARQL Benchmark](http://wbsg.informatik.uni-mannheim.de/bizer/berlinsparqlbenchmark/) dataset with 1000 products from <https://cdn.rdf-fusion.org/datasets/bsbm-1000/bsbm-1000-gpos.rdf.parquet>.
 The query engine can directly query the files within the object store, ideally without downloading the entire file.
 
 The querying is done in two steps:

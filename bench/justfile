@@ -23,7 +23,7 @@ prepare-bsbm num_products:
 
     if [ "$num_products" = "1000" ]; then
         echo "Downloading pre-built dataset for 1000 products..."
-        curl -sSL "https://rdf-fusion-public.b-cdn.net/rdf-fusion-public/ci/bsbm-1000.zip" -o "$DATA_DIR/bsbm-1000.zip"
+        curl -sSL "https://cdn.rdf-fusion.org/ci/bsbm-1000.zip" -o "$DATA_DIR/bsbm-1000.zip"
         unzip -q -o "$DATA_DIR/bsbm-1000.zip" -d "$DATA_DIR"
         rm "$DATA_DIR/bsbm-1000.zip"
     else
@@ -62,7 +62,7 @@ prepare-go:
     mkdir -p "$DATA_DIR"
 
     echo "Downloading the Gene Ontology (release {{ go_release }}) ..."
-    curl -fsSL "https://rdf-fusion-public.b-cdn.net/rdf-fusion-public/ci/go-{{ go_release }}.zip" -o "$DATA_DIR/go.zip"
+    curl -fsSL "https://cdn.rdf-fusion.org/ci/go-{{ go_release }}.zip" -o "$DATA_DIR/go.zip"
     unzip -q -o "$DATA_DIR/go.zip" -d "$DATA_DIR"
     rm "$DATA_DIR/go.zip"
     echo "Prepared $DATA_DIR/go.nt."

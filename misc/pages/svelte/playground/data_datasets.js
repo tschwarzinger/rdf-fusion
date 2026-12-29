@@ -13,7 +13,7 @@ export const DATASETS = [
                 name: "Parquet (GPOS)",
                 format: "Parquet",
                 description: "Pre-sorted Parquet file encoded with Graph-Predicate-Object-Subject (GPOS) sorting for high-efficiency SPARQL triple pattern queries.",
-                url: "https://rdf-fusion-public.b-cdn.net/rdf-fusion-public/datasets/bsbm-1000/bsbm-1000-gpos.rdf.parquet",
+                url: "https://cdn.rdf-fusion.org/datasets/bsbm-1000/bsbm-1000-gpos.rdf.parquet",
                 quadStorage: { type: "parquet", version: "0.1" }
             },
             {
@@ -21,7 +21,7 @@ export const DATASETS = [
                 name: "Parquet (GSPO)",
                 format: "Parquet",
                 description: "Pre-sorted Parquet file encoded with Graph-Subject-Predicate-Object (GSPO) sorting for high-efficiency SPARQL triple pattern queries.",
-                url: "https://rdf-fusion-public.b-cdn.net/rdf-fusion-public/datasets/bsbm-1000/bsbm-1000-gspo.rdf.parquet",
+                url: "https://cdn.rdf-fusion.org/datasets/bsbm-1000/bsbm-1000-gspo.rdf.parquet",
                 quadStorage: { type: "parquet", version: "0.1" }
             },
             {
@@ -29,7 +29,7 @@ export const DATASETS = [
                 name: "Parquet (GOSP)",
                 format: "Parquet",
                 description: "Pre-sorted Parquet file encoded with Graph-Object-Subject-Predicate (GOSP) sorting for high-efficiency SPARQL triple pattern queries.",
-                url: "https://rdf-fusion-public.b-cdn.net/rdf-fusion-public/datasets/bsbm-1000/bsbm-1000-gosp.rdf.parquet",
+                url: "https://cdn.rdf-fusion.org/datasets/bsbm-1000/bsbm-1000-gosp.rdf.parquet",
                 quadStorage: { type: "parquet", version: "0.1" }
             }
         ]
@@ -48,7 +48,7 @@ export const DATASETS = [
                 name: "Parquet (GPOS)",
                 format: "Parquet",
                 description: "Pre-sorted Parquet file encoded with Graph-Predicate-Object-Subject (GPOS) sorting for high-efficiency SPARQL triple pattern queries.",
-                url: "https://rdf-fusion-public.b-cdn.net/rdf-fusion-public/datasets/bsbm-10000/bsbm-10000-gpos.rdf.parquet",
+                url: "https://cdn.rdf-fusion.org/datasets/bsbm-10000/bsbm-10000-gpos.rdf.parquet",
                 quadStorage: { type: "parquet", version: "0.1" }
             },
             {
@@ -56,7 +56,7 @@ export const DATASETS = [
                 name: "Parquet (GSPO)",
                 format: "Parquet",
                 description: "Pre-sorted Parquet file encoded with Graph-Subject-Predicate-Object (GSPO) sorting for high-efficiency SPARQL triple pattern queries.",
-                url: "https://rdf-fusion-public.b-cdn.net/rdf-fusion-public/datasets/bsbm-10000/bsbm-10000-gspo.rdf.parquet",
+                url: "https://cdn.rdf-fusion.org/datasets/bsbm-10000/bsbm-10000-gspo.rdf.parquet",
                 quadStorage: { type: "parquet", version: "0.1" }
             },
             {
@@ -64,7 +64,7 @@ export const DATASETS = [
                 name: "Parquet (GOSP)",
                 format: "Parquet",
                 description: "Pre-sorted Parquet file encoded with Graph-Object-Subject-Predicate (GOSP) sorting for high-efficiency SPARQL triple pattern queries.",
-                url: "https://rdf-fusion-public.b-cdn.net/rdf-fusion-public/datasets/bsbm-10000/bsbm-10000-gosp.rdf.parquet",
+                url: "https://cdn.rdf-fusion.org/datasets/bsbm-10000/bsbm-10000-gosp.rdf.parquet",
                 quadStorage: { type: "parquet", version: "0.1" }
             }
         ]
@@ -83,7 +83,7 @@ export const DATASETS = [
                 name: "Parquet (GPOS, GSPO, GOSP)",
                 format: "Parquet",
                 description: "A Parquet dataset that stores the quads sorted in the GPOS, GSPO, and GOSP orders. For each triple pattern, the engine scans the quad table whose sort order matches best. The dataset.ttl file describes the files and their statistics, which allows skipping files without opening them.",
-                url: "https://rdf-fusion-public.b-cdn.net/rdf-fusion-public/datasets/dblp/dblp-2026-09-01-parquet/",
+                url: "https://cdn.rdf-fusion.org/datasets/dblp/dblp-2026-09-01-parquet/",
                 quadStorage: { type: "parquet", version: "0.2" },
                 // The dataset consists of many files (~30 GB) and cannot be stored in IndexedDB.
                 downloadable: false
