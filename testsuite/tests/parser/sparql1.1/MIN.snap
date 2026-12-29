@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: ENC_PT(min) AS min
   Aggregate: groupBy=[[]], aggr=[[MIN(ENC_TF(o)) AS min]]
     QuadPattern: triple_pattern=[?s <http://www.example.org/dec> ?o]

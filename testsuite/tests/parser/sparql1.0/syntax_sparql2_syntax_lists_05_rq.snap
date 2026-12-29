@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection:
   BasicGraphPattern: 
     QuadPattern: triple_pattern=[_:-b0 <http://www.w3.org/1999/02/22-rdf-syntax-ns#first> "1"^^<http://www.w3.org/2001/XMLSchema#integer>]

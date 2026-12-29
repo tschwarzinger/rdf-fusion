@@ -54,7 +54,7 @@ impl SparqlOperation {
                 }
             }
             QueryResults::Graph(mut g) => {
-                while let Some(t) = g.next().await {
+                while let Some(t) = g.next_ref().await {
                     t?;
                     num_results += 1;
                 }

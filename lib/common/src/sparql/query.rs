@@ -1,26 +1,39 @@
-use crate::sparql::TriplePattern;
 use datafusion::logical_expr::LogicalPlan;
+use std::fmt;
 
-/// Defines the query variant of an [`RdfFusionQuery`].
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum QueryVariant {
-    Ask,
-    Select,
-    Construct { template: Vec<TriplePattern> },
-    Describe { template: Vec<TriplePattern> },
+/// Defines the output type of an [`RdfFusionQuery`].
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum QueryOutputType {
+    /// The plan returns SPARQL solution mappings (used by `SELECT` queries).
+    Solutions,
+    /// The plan returns the (distinct) triples of the graph as `subject`, `predicate`, and `object`
+    /// (used by `CONSTRUCT` and `DESCRIBE` queries).
+    Graph,
+    /// The plan returns whether at least one solution exists (used by `ASK` queries).
+    Boolean,
+}
+
+impl fmt::Display for QueryOutputType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Solutions => f.write_str("Solutions"),
+            Self::Graph => f.write_str("Graph"),
+            Self::Boolean => f.write_str("Boolean"),
+        }
+    }
 }
 
 /// Represents a parsed SPARQL Query that can be executed by RDF Fusion.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RdfFusionQuery {
     plan: LogicalPlan,
-    variant: QueryVariant,
+    output_type: QueryOutputType,
 }
 
 impl RdfFusionQuery {
     /// Creates a new [`RdfFusionQuery`].
-    pub fn new(plan: LogicalPlan, variant: QueryVariant) -> Self {
-        Self { plan, variant }
+    pub fn new(plan: LogicalPlan, output_type: QueryOutputType) -> Self {
+        Self { plan, output_type }
     }
 
     /// Returns a reference to the inner [`LogicalPlan`].
@@ -28,34 +41,15 @@ impl RdfFusionQuery {
         &self.plan
     }
 
-    /// Returns the variant of this query.
-    pub fn variant(&self) -> &QueryVariant {
-        &self.variant
+    /// Returns the output type of this query.
+    pub fn output_type(&self) -> QueryOutputType {
+        self.output_type
     }
 }
 
-impl std::fmt::Display for RdfFusionQuery {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let name = match &self.variant {
-            QueryVariant::Ask => "Ask",
-            QueryVariant::Select => "Select",
-            QueryVariant::Construct { .. } => "Construct",
-            QueryVariant::Describe { .. } => "Describe",
-        };
-        writeln!(f, "Variant: {name}")?;
-
-        let template = match &self.variant {
-            QueryVariant::Ask | QueryVariant::Select => None,
-            QueryVariant::Construct { template }
-            | QueryVariant::Describe { template } => Some(template),
-        };
-        if let Some(template) = template {
-            writeln!(f, "Template:")?;
-            for triple_pattern in template {
-                writeln!(f, "  {triple_pattern}")?;
-            }
-        }
-
+impl fmt::Display for RdfFusionQuery {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(f, "OutputType: {}", self.output_type)?;
         write!(f, "{}", self.plan.display_indent())
     }
 }

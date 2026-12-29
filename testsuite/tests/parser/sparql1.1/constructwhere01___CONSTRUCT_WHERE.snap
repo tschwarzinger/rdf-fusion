@@ -2,7 +2,6 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Construct
-Template:
-  ?s ?p ?o
-QuadPattern: triple_pattern=[?s ?p ?o]
+OutputType: Graph
+Construct: templates=[?s ?p ?o]
+  QuadPattern: triple_pattern=[?s ?p ?o]

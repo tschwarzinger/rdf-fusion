@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: mbox, name
   SparqlJoin: Left 
     QuadPattern: triple_pattern=[?x <http://xmlns.com/foaf/0.1/mbox> ?mbox]

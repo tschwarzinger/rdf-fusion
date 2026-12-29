@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Limit: skip=1, fetch=1
   Projection: s
     Sort: AS_SORTABLE_BYTES(ENC_TF(s)) ASC NULLS FIRST

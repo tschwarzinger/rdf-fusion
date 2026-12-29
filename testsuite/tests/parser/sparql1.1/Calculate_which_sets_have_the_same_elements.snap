@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Distinct:
   Projection: s1, s2
     Filter: EBV(LT(ENC_TF(STR(s1)), ENC_TF(STR(s2))))

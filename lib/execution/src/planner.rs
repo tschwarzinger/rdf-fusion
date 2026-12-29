@@ -15,6 +15,7 @@ use rdf_fusion_physical::bgp::BgpPlanner;
 use rdf_fusion_physical::object_id::DecodeObjectIdsPlanner;
 use rdf_fusion_physical::paths::KleenePlusPathPlanner;
 use rdf_fusion_physical::quad_pattern::QuadPatternPlanner;
+use rdf_fusion_physical::substitute::SubstituteTripleTemplatePlanner;
 use rdf_fusion_storage::rdf_files::RdfFilePlanner;
 use std::fmt::Debug;
 use std::sync::Arc;
@@ -101,6 +102,7 @@ async fn build_extension_planners(
     let mut planners: Vec<Arc<dyn ExtensionPlanner + Send + Sync>> = vec![
         Arc::new(bgp_planner),
         Arc::new(KleenePlusPathPlanner),
+        Arc::new(SubstituteTripleTemplatePlanner),
         Arc::new(RdfFilePlanner),
     ];
 

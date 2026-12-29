@@ -2,6 +2,6 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Filter: EBV(GT(Union 0:NULL, Union 5:4:5))
   EmptyRelation: rows=1

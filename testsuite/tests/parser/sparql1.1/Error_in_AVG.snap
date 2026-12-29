@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: g AS g, ENC_PT(avg) AS avg, ENC_PT(c) AS c
   Projection: g, avg, c
     Extend: variable=?c, expression=DIV(ADD(<guid>, <guid>), Union 5:4:2)

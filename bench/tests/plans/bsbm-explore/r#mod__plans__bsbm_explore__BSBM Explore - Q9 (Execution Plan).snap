@@ -2,7 +2,9 @@
 source: bench/tests/plans/bsbm_explore.rs
 expression: "&string"
 ---
-DecodeObjectIdsExec: projections=[decode(x) as x, decode(x__type) as x__type]
-  HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(x@0, x@0)], projection=[x@0, x__type@2]
-    ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[<http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/instances/dataFromRatingSite1/Review4194> <http://purl.org/stuff/rev#reviewer> ?x], blank_node_mode=Variable, file_groups={1 group: [[databases/bsbm-1000/quad-tables/GSPO/delta-parquet-file.zstd.parquet]]}, projection=[object@3 as x], file_type=parquet
-    ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[?x <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> ?x__type], blank_node_mode=Variable, file_groups={1 group: [[databases/bsbm-1000/quad-tables/GPOS/delta-parquet-file.zstd.parquet]]}, projection=[subject@1 as x, object@3 as x__type], file_type=parquet, predicate=DynamicFilter [ empty ], dynamic_rg_pruning=eligible
+DecodeObjectIdsExec: projections=[decode(subject) as subject, predicate, decode(object) as object]
+  AggregateExec: mode=Single, gby=[subject@0 as subject, predicate@1 as predicate, object@2 as object], aggr=[]
+    SubstituteTripleTemplateExec: templates=[(x@0, <http://www.w3.org/1999/02/22-rdf-syntax-ns#type>, x__type@1)]
+      HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(x@0, x@0)], projection=[x@0, x__type@2]
+        ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[<http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/instances/dataFromRatingSite1/Review4194> <http://purl.org/stuff/rev#reviewer> ?x], blank_node_mode=Variable, file_groups={1 group: [[databases/bsbm-1000/quad-tables/GSPO/delta-parquet-file.zstd.parquet]]}, projection=[object@3 as x], file_type=parquet
+        ParquetQuadScanExec: active_graph=Default Graph, triple_pattern=[?x <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> ?x__type], blank_node_mode=Variable, file_groups={1 group: [[databases/bsbm-1000/quad-tables/GPOS/delta-parquet-file.zstd.parquet]]}, projection=[subject@1 as x, object@3 as x__type], file_type=parquet, predicate=DynamicFilter [ empty ], dynamic_rg_pruning=eligible

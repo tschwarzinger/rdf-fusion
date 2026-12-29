@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: address
   Sort: AS_SORTABLE_BYTES(ENC_TF(address)) ASC NULLS FIRST
     QuadPattern: triple_pattern=[?x <http://example.org/things#address> ?address]

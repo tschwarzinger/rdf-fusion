@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: left AS left, right AS right, ENC_PT(result) AS result
   Projection: left, right, result
     Extend: variable=?result, expression=DIV(ENC_TF(left), ENC_TF(right))

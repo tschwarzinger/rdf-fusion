@@ -2,7 +2,6 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Construct
-Template:
-  ?s <http://xmlns.com/foaf/0.1/name> ?o
-QuadPattern: triple_pattern=[?s <http://xmlns.com/foaf/0.1/name> ?o]
+OutputType: Graph
+Construct: templates=[?s <http://xmlns.com/foaf/0.1/name> ?o]
+  QuadPattern: triple_pattern=[?s <http://xmlns.com/foaf/0.1/name> ?o]

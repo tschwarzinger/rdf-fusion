@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: s, o
   SparqlJoin: Inner 
     QuadPattern: triple_pattern=[?s ?p ?o]

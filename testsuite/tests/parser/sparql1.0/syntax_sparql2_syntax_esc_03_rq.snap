@@ -2,5 +2,5 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 QuadPattern: triple_pattern=[<https://w3c.github.io/rdf-tests/sparql/sparql10/syntax-sparql2/x> <https://w3c.github.io/rdf-tests/sparql/sparql10/syntax-sparql2/p> "\tx"]

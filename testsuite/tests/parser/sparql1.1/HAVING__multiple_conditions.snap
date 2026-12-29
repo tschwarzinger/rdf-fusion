@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: s
   Filter: EBV(LT(<guid>, Union 5:4:3))
     Filter: EBV(GT(<guid>, Union 5:4:1))

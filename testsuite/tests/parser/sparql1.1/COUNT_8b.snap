@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: O12 AS O12, ENC_PT(C) AS C
   Sort: AS_SORTABLE_BYTES(ENC_TF(O12)) ASC NULLS FIRST
     Aggregate: groupBy=[[ENC_PT(O12) AS O12]], aggr=[[COUNT(O1) AS C]]

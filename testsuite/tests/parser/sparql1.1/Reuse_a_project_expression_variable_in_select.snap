@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: x AS x, y AS y, z AS z, ENC_PT(sum) AS sum, ENC_PT(twice) AS twice
   Extend: variable=?twice, expression=MUL(Union 5:4:2, sum)
     Extend: variable=?sum, expression=ADD(ENC_TF(y), ENC_TF(z))

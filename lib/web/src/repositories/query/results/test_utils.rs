@@ -2,6 +2,7 @@ use axum::response::Response;
 use datafusion::arrow::array::{RecordBatch, StringArray};
 use datafusion::arrow::datatypes::{Field, Schema};
 use datafusion::common::DataFusionError;
+use datafusion::execution::SendableRecordBatchStream;
 use datafusion::physical_plan::stream::RecordBatchStreamAdapter;
 use futures::{StreamExt, stream};
 use rdf_fusion::common::Variable;
@@ -25,28 +26,43 @@ pub async fn body_frames(response: Response) -> Vec<String> {
 
 /// Solutions for `?s` that fail with "boom" after the given batches of IRIs.
 pub fn failing_solutions(batches: &[&[&str]]) -> QuerySolutionStream {
-    let schema = Arc::new(Schema::new(vec![Field::new(
-        "s",
-        PlainTermEncoding::data_type(),
-        true,
-    )]));
+    let batches = batches
+        .iter()
+        .map(|iris| [iris.to_vec()])
+        .collect::<Vec<_>>();
+    QuerySolutionStream::try_new(
+        Arc::from([Variable::new_unchecked("s")]),
+        failing_batches(["s"], &batches),
+    )
+    .unwrap()
+}
+
+/// A stream that fails with "boom" after the given batches of IRIs (one array per column).
+pub fn failing_batches<const N: usize>(
+    columns: [&str; N],
+    batches: &[[Vec<&str>; N]],
+) -> SendableRecordBatchStream {
+    let schema = Arc::new(Schema::new(
+        columns
+            .iter()
+            .map(|name| Field::new(*name, PlainTermEncoding::data_type(), true))
+            .collect::<Vec<_>>(),
+    ));
 
     let mut items = batches
         .iter()
-        .map(|iris| {
-            let array = PlainTermArray::new_named_nodes(StringArray::from(iris.to_vec()));
-            Ok(RecordBatch::try_new(
-                Arc::clone(&schema),
-                vec![array.into_array_ref()],
-            )?)
+        .map(|columns| {
+            let arrays = columns
+                .iter()
+                .map(|iris| {
+                    PlainTermArray::new_named_nodes(StringArray::from(iris.clone()))
+                        .into_array_ref()
+                })
+                .collect();
+            Ok(RecordBatch::try_new(Arc::clone(&schema), arrays)?)
         })
         .collect::<Vec<_>>();
     items.push(Err(DataFusionError::Execution("boom".to_owned())));
 
-    let stream = RecordBatchStreamAdapter::new(Arc::clone(&schema), stream::iter(items));
-    QuerySolutionStream::try_new(
-        Arc::from([Variable::new_unchecked("s")]),
-        Box::pin(stream),
-    )
-    .unwrap()
+    Box::pin(RecordBatchStreamAdapter::new(schema, stream::iter(items)))
 }

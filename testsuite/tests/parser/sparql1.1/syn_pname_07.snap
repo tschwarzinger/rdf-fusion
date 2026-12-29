@@ -2,5 +2,5 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 QuadPattern: triple_pattern=[<http://example/a> <http://example/b%3D> <http://example/c~z.>]

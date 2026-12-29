@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: ENC_PT(str) AS str
   Projection: str
     Extend: variable=?str, expression=CONCAT(ENC_TF(str1))

@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: s AS s, ENC_PT(prefix) AS prefix
   Projection: s, prefix
     Extend: variable=?prefix, expression=STRBEFORE(ENC_TF(str), Union 3:{value:s,language:})

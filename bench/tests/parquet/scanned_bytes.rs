@@ -151,7 +151,7 @@ async fn test_parquet_scanned_bytes() {
                     }
                 }
                 QueryResults::Graph(mut triples) => {
-                    while let Some(triple) = triples.next().await {
+                    while let Some(triple) = triples.next_ref().await {
                         triple.unwrap();
                     }
                 }

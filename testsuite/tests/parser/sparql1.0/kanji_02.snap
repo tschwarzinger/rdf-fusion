@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: name
   BasicGraphPattern: 
     QuadPattern: triple_pattern=[_:-b0 <http://xmlns.com/foaf/0.1/name> ?name]

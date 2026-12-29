@@ -430,7 +430,7 @@ mod bench {
             }
             QueryResults::Graph(mut triples) => {
                 let mut count = 0;
-                while let Some(triple) = triples.next().await {
+                while let Some(triple) = triples.next_ref().await {
                     triple.unwrap();
                     count += 1;
                 }

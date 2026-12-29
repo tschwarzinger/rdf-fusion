@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: ENC_PT(new) AS new
   Projection: new
     Extend: variable=?new, expression=REPLACE(ENC_TF(str), Union 3:{value:(ab)|(a),language:}, Union 3:{value:[1=$1][2=$2],language:})

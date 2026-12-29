@@ -2,10 +2,8 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Construct
-Template:
-  ?P <http://xmlns.com/foaf/0.1/name> ?FullName
-Projection: P AS P, ENC_PT(FullName) AS FullName
+OutputType: Graph
+Construct: templates=[?P <http://xmlns.com/foaf/0.1/name> ?FullName]
   Projection: P, FullName
     Extend: variable=?FullName, expression=CONCAT(ENC_TF(F), Union 3:{value: ,language:}, ENC_TF(L))
       BasicGraphPattern: 

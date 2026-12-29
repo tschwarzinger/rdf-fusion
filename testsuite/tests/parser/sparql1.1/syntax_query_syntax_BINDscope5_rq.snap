@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Union
   Projection: Y
     QuadPattern: triple_pattern=[<http://www.example.orgs> <http://www.example.orgp> ?Y]

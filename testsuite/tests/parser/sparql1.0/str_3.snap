@@ -2,6 +2,6 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Filter: EBV(EQ(ENC_TF(STR(v)), Union 3:{value:zzz,language:}))
   QuadPattern: triple_pattern=[?x <http://example.org/things#p> ?v]

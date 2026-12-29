@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: s AS s, p AS p, o AS o, ENC_PT(z) AS z
   Extend: variable=?z, expression=ADD(ENC_TF(o), Union 5:4:10)
     QuadPattern: triple_pattern=[?s ?p ?o]

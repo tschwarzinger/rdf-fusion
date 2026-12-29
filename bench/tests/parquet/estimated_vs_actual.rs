@@ -6,7 +6,7 @@ use datafusion::prelude::SessionConfig;
 use futures::StreamExt;
 use prettytable::{Row, Table, cell};
 use rdf_fusion::common::config::RdfFusionOptions;
-use rdf_fusion::common::sparql::{QueryVariant, RdfFusionQuery};
+use rdf_fusion::common::sparql::{QueryOutputType, RdfFusionQuery};
 use rdf_fusion::common::{
     NamedNode, NamedNodePattern, QuadComponent, RdfDumpFormat, RdfSortOrder, TermPattern,
     TriplePattern, Variable,
@@ -241,7 +241,7 @@ async fn run_query(
                 query.clone(),
             )),
         }),
-        QueryVariant::Select,
+        QueryOutputType::Solutions,
     );
 
     let (results, explanation) = context
@@ -258,7 +258,7 @@ async fn run_query(
             }
         }
         QueryResults::Graph(mut triples) => {
-            while let Some(triple) = triples.next().await {
+            while let Some(triple) = triples.next_ref().await {
                 triple.unwrap();
                 row_count += 1;
             }

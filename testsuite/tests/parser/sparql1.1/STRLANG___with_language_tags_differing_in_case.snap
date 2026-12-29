@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: ENC_PT(res0) AS res0, ENC_PT(res1) AS res1
   Extend: variable=?res1, expression=EQ(STRLANG(Union 3:{value:abc,language:}, Union 3:{value:EN,language:}), Union 3:{value:abc,language:en})
     Extend: variable=?res0, expression=EQ(STRLANG(Union 3:{value:abc,language:}, Union 3:{value:en,language:}), STRLANG(Union 3:{value:abc,language:}, Union 3:{value:EN,language:}))

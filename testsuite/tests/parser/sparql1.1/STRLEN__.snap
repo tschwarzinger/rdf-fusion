@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: str AS str, ENC_PT(len) AS len
   Projection: str, len
     Extend: variable=?len, expression=STRLEN(ENC_TF(str))

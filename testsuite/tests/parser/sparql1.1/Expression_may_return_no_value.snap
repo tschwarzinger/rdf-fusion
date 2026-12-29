@@ -2,6 +2,6 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Extend: variable=?dt, expression=DATATYPE(l)
   QuadPattern: triple_pattern=[?x <http://www.example.org/schema#p> ?l]

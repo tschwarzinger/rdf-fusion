@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 SparqlJoin: Inner 
   QuadPattern: triple_pattern=[?s ?p ?o], active_graph: <https://w3c.github.io/rdf-tests/sparql/sparql10/dataset/data-g1.ttl> 
   Filter: g = Struct({term_type:0,value:https://w3c.github.io/rdf-tests/sparql/sparql10/dataset/data-g2.ttl,data_type:,language_tag:})

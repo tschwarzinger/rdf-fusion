@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Sort: AS_SORTABLE_BYTES(ENC_TF(case)) ASC NULLS FIRST, AS_SORTABLE_BYTES(ENC_TF(x)) ASC NULLS FIRST
   Union
     Projection: case, x

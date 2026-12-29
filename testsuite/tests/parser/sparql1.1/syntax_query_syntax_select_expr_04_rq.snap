@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Extend: variable=?z, expression=Struct({term_type:,value:,data_type:,language_tag:})
   Extend: variable=?F, expression=<http://example/function>(ADD(Union 0:NULL, Union 0:NULL))
     EmptyRelation: rows=1

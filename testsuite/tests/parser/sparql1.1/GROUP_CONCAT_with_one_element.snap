@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Ask
+OutputType: Boolean
 Projection: ENC_PT(g) AS g
   Filter: EBV(EQ(g, Union 3:{value:1,language:}))
     Aggregate: groupBy=[[]], aggr=[[GROUP_CONCAT(ENC_TF(o), Union 3:{value: ,language:}) AS g]]

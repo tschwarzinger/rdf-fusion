@@ -2,6 +2,6 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Filter: EBV(GEQ(ABS(ENC_TF(num)), Union 5:4:2))
   QuadPattern: triple_pattern=[?s <http://example.org/num> ?num]

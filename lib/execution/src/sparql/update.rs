@@ -13,7 +13,7 @@ use sparesults::QuerySolution as OxQuerySolution;
 use rdf_fusion_common::DFResult;
 use rdf_fusion_common::sparql::{GraphNamePattern, GroundQuadPattern, QuadPattern};
 use rdf_fusion_common::sparql::{
-    GraphTarget, QueryVariant, RdfFusionQuery, RdfFusionUpdate, UpdateOperation,
+    GraphTarget, QueryOutputType, RdfFusionQuery, RdfFusionUpdate, UpdateOperation,
 };
 use rdf_fusion_common::{
     BlankNode, GraphName, NamedNodePattern, Quad, Term, TermPattern,
@@ -58,7 +58,8 @@ pub async fn evaluate_update(
                 insert,
                 pattern,
             } => {
-                let query = RdfFusionQuery::new(pattern.clone(), QueryVariant::Select);
+                let query =
+                    RdfFusionQuery::new(pattern.clone(), QueryOutputType::Solutions);
                 let snapshot = transaction.snapshot().await?;
                 let (results, _) = evaluate_query_with_snapshot(
                     ctx,

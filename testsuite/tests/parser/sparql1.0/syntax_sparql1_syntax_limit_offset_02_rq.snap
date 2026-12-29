@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Limit: skip=3, fetch=5
   Sort: AS_SORTABLE_BYTES(ENC_TF(o)) ASC NULLS FIRST
     QuadPattern: triple_pattern=[?s ?p ?o]

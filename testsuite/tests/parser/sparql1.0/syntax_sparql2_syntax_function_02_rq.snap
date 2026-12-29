@@ -2,6 +2,6 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Filter: EBV(ENC_TF(<http://example.org/name>()))
   EmptyRelation: rows=1

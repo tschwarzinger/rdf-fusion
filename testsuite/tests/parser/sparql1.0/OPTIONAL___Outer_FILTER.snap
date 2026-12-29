@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: title, price
   Filter: EBV(LT(ENC_TF(price), Union 5:4:15))
     SparqlJoin: Left 

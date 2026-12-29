@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: x, y, z
   SparqlJoin: Inner 
     QuadPattern: graph_variable=?g triple_pattern=[?x ?p "1"^^<http://www.w3.org/2001/XMLSchema#integer>], active_graph: Any Named Graph 

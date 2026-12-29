@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: t
   Filter: g = Struct({term_type:0,value:https://w3c.github.io/rdf-tests/sparql/sparql11/property-path/ng-01.ttl,data_type:,language_tag:})
     PropertyPath: ?g ?s (<http://www.example.org/p1>)* ?t

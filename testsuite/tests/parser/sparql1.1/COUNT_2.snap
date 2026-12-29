@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: P AS P, ENC_PT(C) AS C
   Aggregate: groupBy=[[P]], aggr=[[COUNT(O) AS C]]
     QuadPattern: triple_pattern=[?S ?P ?O]

@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: x, dt
   Extend: variable=?dt, expression=DATATYPE(l)
     SparqlJoin: Left 

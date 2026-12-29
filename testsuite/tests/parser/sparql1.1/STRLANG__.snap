@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: s AS s, ENC_PT(s2) AS s2
   Projection: s, s2
     Extend: variable=?s2, expression=STRLANG(ENC_TF(str), Union 3:{value:en-US,language:})

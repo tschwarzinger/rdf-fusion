@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: s AS s, ENC_PT(count) AS count
   Projection: s, count
     Sort: AS_SORTABLE_BYTES(LCASE(ENC_TF(name))) ASC NULLS FIRST

@@ -2,6 +2,6 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Filter: EBV(Union 0:NULL)
   QuadPattern: triple_pattern=[<http://example/ns#s> <http://example/ns#p> <http://example/ns#o>]

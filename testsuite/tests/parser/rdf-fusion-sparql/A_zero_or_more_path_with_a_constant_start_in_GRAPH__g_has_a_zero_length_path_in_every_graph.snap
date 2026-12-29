@@ -2,5 +2,5 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 PropertyPath: ?g <http://example.com/a> (<http://example.com/q>)* ?y

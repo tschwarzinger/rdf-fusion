@@ -1,7 +1,6 @@
 use crate::error::RdfFusionServerError;
 use crate::repositories::query::results::streaming::stream_response;
 use axum::response::Response;
-use futures::StreamExt;
 use oxrdfio::{RdfFormat, RdfSerializer};
 use rdf_fusion::execution::results::QueryTripleStream;
 use std::io::Write;
@@ -17,8 +16,8 @@ pub async fn serialize_triples(
         let mut serializer =
             RdfSerializer::from_format(format).for_writer(sender.writer());
 
-        while let Some(triple) = triples.next().await {
-            serializer.serialize_triple(triple?.as_ref())?;
+        while let Some(triple) = triples.next_ref().await {
+            serializer.serialize_triple(triple?)?;
             sender.maybe_flush().await?;
         }
 
@@ -33,25 +32,23 @@ mod tests {
     use super::*;
     use crate::error::error_message;
     use crate::repositories::query::results::streaming::WRITE_BUFFER_SIZE;
-    use crate::repositories::query::results::test_utils::{
-        body_frames, failing_solutions,
-    };
+    use crate::repositories::query::results::test_utils::{body_frames, failing_batches};
     use axum::http::StatusCode;
-    use rdf_fusion::common::Variable;
-    use rdf_fusion::common::{NamedNode, NamedNodePattern, TermPattern, TriplePattern};
 
-    /// `?s <p> <o>` for each solution of `failing_solutions(batches)`.
+    /// `?s <p> <o>` for each subject in `batches`, followed by an error.
     fn failing_triples(batches: &[&[&str]]) -> QueryTripleStream {
-        let template = TriplePattern {
-            subject: TermPattern::Variable(Variable::new_unchecked("s")),
-            predicate: NamedNodePattern::NamedNode(NamedNode::new_unchecked(
-                "http://example.org/p",
-            )),
-            object: TermPattern::NamedNode(NamedNode::new_unchecked(
-                "http://example.org/o",
-            )),
-        };
-        QueryTripleStream::new(vec![template], failing_solutions(batches))
+        let batches = batches
+            .iter()
+            .map(|subjects| {
+                [
+                    subjects.to_vec(),
+                    vec!["http://example.org/p"; subjects.len()],
+                    vec!["http://example.org/o"; subjects.len()],
+                ]
+            })
+            .collect::<Vec<_>>();
+        let stream = failing_batches(["subject", "predicate", "object"], &batches);
+        QueryTripleStream::try_new(stream).unwrap()
     }
 
     #[tokio::test]

@@ -2,6 +2,6 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Filter: NOT EBV(EQ(ENC_TF(o), Union 5:4:1)) OR EBV(EQ(ENC_TF(o), Union 5:4:2)) OR EBV(EQ(ENC_TF(o), ADD(ENC_TF(s), Union 5:4:57)))
   QuadPattern: triple_pattern=[?s ?p ?o]

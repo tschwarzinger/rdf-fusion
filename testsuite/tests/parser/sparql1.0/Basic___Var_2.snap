@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 BasicGraphPattern: 
   QuadPattern: triple_pattern=[<http://example.org/ns#x> ?p ?v]
   QuadPattern: triple_pattern=[<http://example.org/ns#x> ?p ?v]

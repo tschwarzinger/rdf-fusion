@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: s
   Filter: EBV(EQ(DATATYPE(xsd:boolean(ENC_TF(v))), Union 2:http://www.w3.org/2001/XMLSchema#boolean))
     QuadPattern: triple_pattern=[?s <http://example.org/p> ?v]

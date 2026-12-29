@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: title, price
   SparqlJoin: Left EBV(LT(ENC_TF(price), Union 5:4:15)) AND EBV(EQ(ENC_TF(title), Union 3:{value:TITLE 2,language:}))
     QuadPattern: triple_pattern=[?book <http://purl.org/dc/elements/1.1/title> ?title]

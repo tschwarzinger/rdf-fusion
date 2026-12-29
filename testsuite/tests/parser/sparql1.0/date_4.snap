@@ -2,6 +2,6 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Filter: DATATYPE(date) = Struct({term_type:0,value:http://www.w3.org/2001/XMLSchema#date,data_type:,language_tag:})
   QuadPattern: triple_pattern=[?x <http://example/s> ?date]

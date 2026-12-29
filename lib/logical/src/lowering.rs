@@ -1,5 +1,6 @@
 use crate::bgp::BgpNode;
 use crate::check_same_schema;
+use crate::construct::{ConstructNode, rewrite_construct_node};
 use crate::extend::ExtendNode;
 use crate::extend::rewrite_extend_node;
 use crate::join::SparqlJoinNode;
@@ -64,6 +65,10 @@ impl RdfFusionLoweringRule {
             let new_plan = rewrite_pattern_node(node, &self.context)?;
             check_same_schema(node.schema(), new_plan.schema())?;
             Ok(Some(new_plan))
+        } else if let Some(node) = node.downcast_ref::<ConstructNode>() {
+            let new_plan = rewrite_construct_node(node, &self.context)?;
+            check_same_schema(node.schema(), new_plan.schema())?;
+            Ok(Some(new_plan))
         } else {
             Ok(None)
         }
@@ -126,6 +131,7 @@ fn contains_lowerable_node(plan: &LogicalPlan) -> DFResult<bool> {
             || node.is::<PropertyPathNode>()
             || node.is::<SparqlJoinNode>()
             || node.is::<PatternNode>()
+            || node.is::<ConstructNode>()
         {
             found = true;
             return Ok(TreeNodeRecursion::Stop);

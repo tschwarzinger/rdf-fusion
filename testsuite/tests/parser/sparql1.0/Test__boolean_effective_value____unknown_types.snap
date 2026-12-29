@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: a, w
   Filter: NOT EBV(ENC_TF(w))
     SparqlJoin: Left 

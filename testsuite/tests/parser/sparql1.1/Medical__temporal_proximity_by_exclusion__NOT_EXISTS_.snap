@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: exam, date
   Filter: NOT EXISTS (<subquery>)
     Subquery:

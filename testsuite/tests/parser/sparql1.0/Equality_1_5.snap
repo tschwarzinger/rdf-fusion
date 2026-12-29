@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: x
   Filter: v = Struct({term_type:0,value:http://example.org/things#z,data_type:,language_tag:})
     QuadPattern: triple_pattern=[?x <http://example.org/things#p> ?v]

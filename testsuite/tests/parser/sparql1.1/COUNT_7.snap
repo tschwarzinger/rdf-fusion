@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: P AS P, ENC_PT(C) AS C
   Projection: P, C
     Filter: EBV(GT(<guid>, Union 5:4:2))

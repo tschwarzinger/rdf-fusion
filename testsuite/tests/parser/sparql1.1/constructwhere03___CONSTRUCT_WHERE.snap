@@ -2,10 +2,8 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Construct
-Template:
-  <http://example.org/s2> <http://example.org/p> ?o1
-  <http://example.org/s2> <http://example.org/p> ?o2
-BasicGraphPattern: 
-  QuadPattern: triple_pattern=[<http://example.org/s2> <http://example.org/p> ?o1]
-  QuadPattern: triple_pattern=[<http://example.org/s2> <http://example.org/p> ?o2]
+OutputType: Graph
+Construct: templates=[<http://example.org/s2> <http://example.org/p> ?o1, <http://example.org/s2> <http://example.org/p> ?o2]
+  BasicGraphPattern: 
+    QuadPattern: triple_pattern=[<http://example.org/s2> <http://example.org/p> ?o1]
+    QuadPattern: triple_pattern=[<http://example.org/s2> <http://example.org/p> ?o2]

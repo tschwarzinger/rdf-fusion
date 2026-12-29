@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Union
   Projection: s, p, o, Struct({term_type:,value:,data_type:,language_tag:}) AS a, Struct({term_type:,value:,data_type:,language_tag:}) AS b, Struct({term_type:,value:,data_type:,language_tag:}) AS c
     QuadPattern: triple_pattern=[?s ?p ?o]

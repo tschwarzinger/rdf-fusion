@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: ENC_PT(error) AS error
   Extend: variable=?error, expression=IF(DIV(Union 5:4:1, Union 5:4:0), Union 4:false, Union 4:true)
     EmptyRelation: rows=1

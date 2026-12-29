@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 DistinctOn: on_expr=[[AS_SORTABLE_BYTES(ENC_TF(O1)), AS_SORTABLE_BYTES(ENC_TF(O2))]], select_expr=[[O1, O2]], sort_expr=[[AS_SORTABLE_BYTES(ENC_TF(O1)) ASC NULLS FIRST, AS_SORTABLE_BYTES(ENC_TF(O2)) ASC NULLS FIRST]]
   Projection: O1, O2
     SparqlJoin: Inner 

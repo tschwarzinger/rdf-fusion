@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 SparqlJoin: Inner 
   Projection: o, ENC_PT(o1) AS o1
     Extend: variable=?o1, expression=ADD(Union 5:4:1, ENC_TF(o))

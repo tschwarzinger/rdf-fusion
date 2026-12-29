@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: s AS s, num AS num, ENC_PT(round) AS round
   Extend: variable=?round, expression=ROUND(ENC_TF(num))
     QuadPattern: triple_pattern=[?s <http://example.org/num> ?num]

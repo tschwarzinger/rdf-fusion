@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: s AS s, str AS str, ENC_PT(substr) AS substr
   Extend: variable=?substr, expression=SUBSTR(ENC_TF(str), Union 5:4:1, Union 5:4:1)
     QuadPattern: triple_pattern=[?s <http://example.org/str> ?str]

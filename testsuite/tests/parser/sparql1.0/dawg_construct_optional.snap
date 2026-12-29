@@ -2,9 +2,8 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Construct
-Template:
-  ?x <http://example/p2> ?v
-SparqlJoin: Left 
-  QuadPattern: triple_pattern=[?x <http://example/p> ?o]
-  QuadPattern: triple_pattern=[?o <http://example/q> ?v]
+OutputType: Graph
+Construct: templates=[?x <http://example/p2> ?v]
+  SparqlJoin: Left 
+    QuadPattern: triple_pattern=[?x <http://example/p> ?o]
+    QuadPattern: triple_pattern=[?o <http://example/q> ?v]

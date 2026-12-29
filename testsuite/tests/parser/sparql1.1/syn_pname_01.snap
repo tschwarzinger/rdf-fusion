@@ -2,5 +2,5 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Ask
+OutputType: Boolean
 EmptyRelation: rows=1

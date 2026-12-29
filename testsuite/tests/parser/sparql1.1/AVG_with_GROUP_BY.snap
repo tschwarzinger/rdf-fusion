@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: s AS s, ENC_PT(avg) AS avg
   Projection: s, avg
     Filter: EBV(LEQ(<guid>, Union 5:2:2.000000000000000000))

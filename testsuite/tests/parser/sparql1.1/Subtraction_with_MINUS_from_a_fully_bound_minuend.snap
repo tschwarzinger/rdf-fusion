@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Sort: AS_SORTABLE_BYTES(ENC_TF(a)) ASC NULLS FIRST
   Minus:
     BasicGraphPattern: 

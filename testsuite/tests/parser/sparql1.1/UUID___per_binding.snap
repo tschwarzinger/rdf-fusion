@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Ask
+OutputType: Boolean
 Projection: ENC_PT(u1) AS u1, ENC_PT(u2) AS u2
   Filter: NOT EBV(EQ(u1, u2))
     Extend: variable=?u2, expression=UUID()

@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: person, nick, page, img, name, firstN
   Filter: EBV(BOUND(page)) OR EBV(BOUND(img)) OR EBV(BOUND(firstN))
     SparqlJoin: Left 

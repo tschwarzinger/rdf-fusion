@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Ask
+OutputType: Boolean
 Projection: ENC_PT(r) AS r
   Filter: EBV(EQ(DATATYPE(r), Union 2:http://www.w3.org/2001/XMLSchema#double)) AND EBV(GEQ(r, Union 5:2:0.000000000000000000)) AND EBV(LT(r, Union 5:2:1.000000000000000000))
     Extend: variable=?r, expression=RAND()

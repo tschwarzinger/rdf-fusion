@@ -2,7 +2,7 @@ use crate::RdfFusionContext;
 use crate::planner::RdfFusionPlanner;
 use crate::results::{QueryResults, QuerySolutionStream, QueryTripleStream};
 use crate::sparql::QueryEvaluationError;
-use crate::sparql::{QueryExplanation, QueryOptions, QueryVariant, RdfFusionQuery};
+use crate::sparql::{QueryExplanation, QueryOptions, QueryOutputType, RdfFusionQuery};
 use datafusion::arrow::datatypes::Schema;
 use datafusion::common::instant::Instant;
 use datafusion::common::internal_err;
@@ -47,8 +47,8 @@ pub async fn evaluate_query_with_snapshot(
         object_id_encoding: ctx.encodings().object_id().cloned(),
     };
 
-    match query.variant() {
-        QueryVariant::Select => {
+    match query.output_type() {
+        QueryOutputType::Solutions => {
             let (stream, explanation) = Box::pin(logical_plan_to_stream(
                 session_state,
                 query.logical_plan().clone(),
@@ -56,18 +56,18 @@ pub async fn evaluate_query_with_snapshot(
             .await?;
             Ok((QueryResults::Solutions(stream), explanation))
         }
-        QueryVariant::Construct { template } => {
-            let (stream, explanation) = Box::pin(logical_plan_to_stream(
+        QueryOutputType::Graph => {
+            let (stream, explanation) = Box::pin(logical_plan_to_record_batch_stream(
                 session_state,
                 query.logical_plan().clone(),
             ))
             .await?;
             Ok((
-                QueryResults::Graph(QueryTripleStream::new(template.clone(), stream)),
+                QueryResults::Graph(QueryTripleStream::try_new(stream)?),
                 explanation,
             ))
         }
-        QueryVariant::Ask => {
+        QueryOutputType::Boolean => {
             let (mut stream, explanation) =
                 Box::pin(logical_plan_to_record_batch_stream(
                     session_state,
@@ -82,17 +82,6 @@ pub async fn evaluate_query_with_snapshot(
                 }
             }
             Ok((QueryResults::Boolean(has_solution), explanation))
-        }
-        QueryVariant::Describe { template } => {
-            let (stream, explanation) = Box::pin(logical_plan_to_stream(
-                session_state,
-                query.logical_plan().clone(),
-            ))
-            .await?;
-            Ok((
-                QueryResults::Graph(QueryTripleStream::new(template.clone(), stream)),
-                explanation,
-            ))
         }
     }
 }

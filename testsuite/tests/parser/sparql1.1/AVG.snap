@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: ENC_PT(avg) AS avg
   Aggregate: groupBy=[[]], aggr=[[AVG(ENC_TF(o)) AS avg]]
     QuadPattern: triple_pattern=[?s <http://www.example.org/dec> ?o]

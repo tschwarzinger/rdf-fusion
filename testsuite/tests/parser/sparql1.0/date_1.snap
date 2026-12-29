@@ -2,6 +2,6 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Filter: EBV(EQ(ENC_TF(v), Union 6:{date_time_type:1,value:63291888000.000000000000000000,offset:}))
   QuadPattern: triple_pattern=[?x <http://example/r> ?v]

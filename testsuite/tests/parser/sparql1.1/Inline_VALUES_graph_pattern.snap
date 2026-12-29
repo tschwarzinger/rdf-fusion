@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 SparqlJoin: Inner 
   Values: (Struct({term_type:0,value:http://example.org/book/book1,data_type:,language_tag:}))
   BasicGraphPattern: 

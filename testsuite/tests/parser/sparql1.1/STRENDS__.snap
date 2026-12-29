@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: s, str
   Filter: EBV(STRENDS(ENC_TF(str), Union 3:{value:bc,language:}))
     QuadPattern: triple_pattern=[?s ?p ?str]

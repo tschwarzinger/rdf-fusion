@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: z, s1
   SparqlJoin: Inner 
     Projection: s, p, o, ENC_PT(z) AS z

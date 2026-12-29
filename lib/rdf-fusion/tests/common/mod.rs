@@ -28,6 +28,12 @@ pub struct StoreTestContext {
 impl StoreTestContext {
     /// Bootstraps a fresh, empty Delta Lake `ObjectId` store backed by an in-memory object store.
     pub async fn new() -> Self {
+        Self::new_with_config(None).await
+    }
+
+    /// Bootstraps a fresh, empty Delta Lake `ObjectId` store backed by an in-memory object store
+    /// with an optional custom [`SessionConfig`] (defaults to single-partition).
+    pub async fn new_with_config(session_config: Option<SessionConfig>) -> Self {
         // The storage and the query engine must share the object store, as planning reads the
         // Parquet metadata of the storage's files.
         let memory_store = Arc::new(InMemory::new()) as Arc<dyn ObjectStore>;
@@ -51,12 +57,15 @@ impl StoreTestContext {
             .await
             .unwrap();
 
-        let ctx = RdfFusionContextBuilder::new()
+        let builder = RdfFusionContextBuilder::new()
             .with_storage(Arc::new(storage))
-            .with_runtime_env(Some(runtime_env))
-            .with_single_partition_session_config()
-            .build()
-            .unwrap();
+            .with_runtime_env(Some(runtime_env));
+        let ctx = match session_config {
+            Some(config) => builder.with_session_config(Some(config)),
+            None => builder.with_single_partition_session_config(),
+        }
+        .build()
+        .unwrap();
 
         Self {
             store: Store::new(ctx),
@@ -241,7 +250,13 @@ impl StoreTestContext {
 
     /// Creates a store, inserts two linked quads, and optimizes it.
     pub async fn setup_basic() -> Self {
-        let ctx = Self::new().await;
+        Self::setup_basic_with_config(None).await
+    }
+
+    /// Creates a store with an optional [`SessionConfig`], inserts two linked quads, and optimizes
+    /// it.
+    pub async fn setup_basic_with_config(session_config: Option<SessionConfig>) -> Self {
+        let ctx = Self::new_with_config(session_config).await;
         ctx.insert(&[
             Quad::new(
                 NamedNode::new_unchecked("http://example.org/s1"),

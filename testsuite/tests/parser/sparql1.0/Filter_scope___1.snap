@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 SparqlJoin: Inner 
   QuadPattern: triple_pattern=[<http://example/x> <http://example/p> ?v]
   SparqlJoin: Left EBV(EQ(Union 0:NULL, Union 5:4:1))

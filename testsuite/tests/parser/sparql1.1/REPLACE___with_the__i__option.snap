@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: ENC_PT(new) AS new
   Extend: variable=?new, expression=REPLACE(Union 3:{value:aAbBaC,language:}, Union 3:{value:a,language:}, Union 3:{value:~/,language:}, Union 3:{value:i,language:})
     EmptyRelation: rows=1

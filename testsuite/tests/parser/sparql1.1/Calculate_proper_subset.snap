@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: subset, superset
   Extend: variable=?superset, expression=s2
     Extend: variable=?subset, expression=s1

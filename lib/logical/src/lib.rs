@@ -16,6 +16,7 @@
 extern crate core;
 
 pub mod bgp;
+pub mod construct;
 pub mod encoding;
 pub mod expr;
 mod expr_builder;
@@ -30,6 +31,7 @@ pub mod paths;
 pub mod patterns; // TODO: Remove this once we have a better way for property paths
 pub mod quad_pattern;
 pub mod schema;
+pub mod substitute;
 
 use datafusion::common::{DFSchema, plan_err};
 pub use expr_builder::RdfFusionExprBuilder;

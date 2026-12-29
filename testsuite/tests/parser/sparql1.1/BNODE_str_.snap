@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: s1 AS s1, s2 AS s2, ENC_PT(b1) AS b1, ENC_PT(b2) AS b2
   Projection: s1, s2, b1, b2
     Extend: variable=?b2, expression=BNODE(ENC_TF(s2))

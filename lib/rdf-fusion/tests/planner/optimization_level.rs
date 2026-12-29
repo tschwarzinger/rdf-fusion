@@ -47,6 +47,15 @@ const QUERIES: &[(&str, usize)] = &[
         "SELECT ?p (COUNT(*) AS ?c) WHERE { { ?s ?p ?o } UNION { ?s ?p ?o } } GROUP BY ?p",
         2,
     ),
+    // CONSTRUCT with duplicates, constants, and blank nodes across multiple partitions.
+    (
+        "CONSTRUCT { ?p <http://example.org/used> <http://example.org/yes> } WHERE { ?s ?p ?o }",
+        2,
+    ),
+    (
+        "CONSTRUCT { _:n <http://example.org/r> ?s ; <http://example.org/t> ?o } WHERE { ?s <http://example.org/p1> ?o }",
+        4,
+    ),
 ];
 
 async fn create_store(level: OptimizationLevel) -> Store {
@@ -80,16 +89,26 @@ async fn create_store(level: OptimizationLevel) -> Store {
     store
 }
 
-async fn count_solutions(store: &Store, query: &str) -> usize {
-    let QueryResults::Solutions(solutions) = store.query(query).await.unwrap() else {
-        panic!("Expected solutions for {query}");
-    };
-    solutions
-        .into_record_batch_stream()
-        .unwrap()
-        .map(|batch| batch.unwrap().num_rows())
-        .fold(0, |acc, rows| async move { acc + rows })
-        .await
+async fn count_results(store: &Store, query: &str) -> usize {
+    match store.query(query).await.unwrap() {
+        QueryResults::Solutions(solutions) => {
+            solutions
+                .into_record_batch_stream()
+                .unwrap()
+                .map(|batch| batch.unwrap().num_rows())
+                .fold(0, |acc, rows| async move { acc + rows })
+                .await
+        }
+        QueryResults::Graph(mut triples) => {
+            let mut count = 0;
+            while let Some(triple) = triples.next_ref().await {
+                triple.unwrap();
+                count += 1;
+            }
+            count
+        }
+        QueryResults::Boolean(_) => panic!("Unexpected boolean result for {query}"),
+    }
 }
 
 #[tokio::test]
@@ -101,7 +120,7 @@ async fn test_all_optimization_levels_evaluate_queries() {
     ] {
         let store = create_store(level).await;
         for (query, expected) in QUERIES {
-            let actual = count_solutions(&store, query).await;
+            let actual = count_results(&store, query).await;
             assert_eq!(actual, *expected, "Level {level} for query {query}");
         }
     }

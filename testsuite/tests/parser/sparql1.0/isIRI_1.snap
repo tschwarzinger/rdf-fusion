@@ -2,6 +2,6 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Filter: EBV(isIRI(ENC_TF(v)))
   QuadPattern: triple_pattern=[?x <http://example.org/things#p> ?v]

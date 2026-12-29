@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: s AS s, str AS str, ENC_PT(ab) AS ab, ENC_PT(aab) AS aab, ENC_PT(abcy) AS abcy, ENC_PT(a) AS a, ENC_PT(aen) AS aen, ENC_PT(abx) AS abx, ENC_PT(axyzx) AS axyzx
   Extend: variable=?axyzx, expression=STRAFTER(ENC_TF(str), Union 3:{value:xyz,language:})
     Extend: variable=?abx, expression=STRAFTER(ENC_TF(str), Union 3:{value:b,language:})

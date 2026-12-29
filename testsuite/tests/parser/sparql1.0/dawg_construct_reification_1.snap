@@ -2,9 +2,6 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Construct
-Template:
-  _:-b0 <http://www.w3.org/1999/02/22-rdf-syntax-ns#subject> ?s
-  _:-b0 <http://www.w3.org/1999/02/22-rdf-syntax-ns#predicate> ?p
-  _:-b0 <http://www.w3.org/1999/02/22-rdf-syntax-ns#object> ?o
-QuadPattern: triple_pattern=[?s ?p ?o]
+OutputType: Graph
+Construct: templates=[_:-b0 <http://www.w3.org/1999/02/22-rdf-syntax-ns#subject> ?s, _:-b0 <http://www.w3.org/1999/02/22-rdf-syntax-ns#predicate> ?p, _:-b0 <http://www.w3.org/1999/02/22-rdf-syntax-ns#object> ?o]
+  QuadPattern: triple_pattern=[?s ?p ?o]

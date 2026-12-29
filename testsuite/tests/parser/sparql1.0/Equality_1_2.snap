@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: x
   Filter: EBV(EQ(ENC_TF(v), Union 5:1:1))
     QuadPattern: triple_pattern=[?x <http://example.org/things#p> ?v]

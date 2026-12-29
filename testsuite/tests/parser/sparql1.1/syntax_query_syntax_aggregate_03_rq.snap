@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: ENC_PT(count) AS count
   Aggregate: groupBy=[[]], aggr=[[COUNT(Struct({term_type:,value:,data_type:,language_tag:})) AS count]]
     EmptyRelation: rows=1

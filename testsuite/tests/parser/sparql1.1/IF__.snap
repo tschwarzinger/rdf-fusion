@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: o AS o, ENC_PT(integer) AS integer
   Projection: o, integer
     Extend: variable=?integer, expression=IF(EQ(ENC_TF(LANG(o)), Union 3:{value:ja,language:}), Union 4:true, Union 4:false)

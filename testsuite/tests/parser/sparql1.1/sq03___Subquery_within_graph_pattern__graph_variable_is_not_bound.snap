@@ -2,6 +2,6 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: x
   QuadPattern: triple_pattern=[?x ?p ?g], active_graph: Any Named Graph

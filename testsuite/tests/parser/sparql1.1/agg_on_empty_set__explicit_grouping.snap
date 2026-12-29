@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: x AS x, ENC_PT(max) AS max
   Aggregate: groupBy=[[x]], aggr=[[MAX(ENC_TF(value)) AS max]]
     QuadPattern: triple_pattern=[?x <http://example.com/p> ?value]

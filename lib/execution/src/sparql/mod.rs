@@ -13,6 +13,6 @@ pub use explanation::QueryExplanation;
 pub use optimizer::{create_optimizer_rules, create_physical_optimizer_rules};
 pub use options::*;
 pub use rdf_fusion_common::sparql::{
-    QueryDataset, QueryVariant, RdfFusionQuery, RdfFusionUpdate, UpdateOperation,
+    QueryDataset, QueryOutputType, RdfFusionQuery, RdfFusionUpdate, UpdateOperation,
 };
 pub use update::evaluate_update;

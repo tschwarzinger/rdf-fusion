@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: x AS x, y AS y, ENC_PT(z) AS z
   Extend: variable=?z, expression=ADD(ENC_TF(x), ENC_TF(y))
     Extend: variable=?y, expression=Struct({term_type:,value:,data_type:,language_tag:})

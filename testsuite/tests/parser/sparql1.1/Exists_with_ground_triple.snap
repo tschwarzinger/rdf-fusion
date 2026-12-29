@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Filter: (<subquery>) > Int64(0)
   Subquery:
     Aggregate: groupBy=[[]], aggr=[[count(Int64(1))]]

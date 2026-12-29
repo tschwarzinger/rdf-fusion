@@ -264,8 +264,8 @@ pub async fn consume_results(result: QueryResults) -> anyhow::Result<usize> {
         }
         QueryResults::Graph(mut triples) => {
             let mut count = 0;
-            while let Some(sol) = triples.next().await {
-                sol.context("Error while getting triple.")?;
+            while let Some(triple) = triples.next_ref().await {
+                triple.context("Error while getting triple.")?;
                 count += 1;
             }
             Ok(count)

@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: L
   Sort: AS_SORTABLE_BYTES(ENC_TF(L)) ASC NULLS FIRST
     SparqlJoin: Inner 

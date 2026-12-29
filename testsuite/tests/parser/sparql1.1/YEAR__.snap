@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: s AS s, ENC_PT(x) AS x
   Projection: s, x
     Extend: variable=?x, expression=YEAR(ENC_TF(date))

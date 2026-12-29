@@ -5,7 +5,7 @@ use datafusion::error::DataFusionError;
 use datafusion::physical_plan::memory::MemoryStream;
 use futures::StreamExt;
 use oxrdfio::RdfSerializer;
-use rdf_fusion_common::{RdfFormat, Variable, VariableRef};
+use rdf_fusion_common::{RdfFormat, TermRef, Variable, VariableRef};
 use std::error::Error;
 use std::io::Write;
 use std::sync::Arc;
@@ -88,13 +88,13 @@ impl QueryResults {
                     )
                     .map_err(QueryEvaluationError::ResultsSerialization)?;
 
-                while let Some(triple) = triples.next().await {
+                while let Some(triple) = triples.next_ref().await {
                     let triple = triple?;
                     serializer
                         .serialize([
-                            (s, &triple.subject.into()),
-                            (p, &triple.predicate.into()),
-                            (o, &triple.object),
+                            (s, TermRef::from(triple.subject)),
+                            (p, TermRef::from(triple.predicate)),
+                            (o, triple.object),
                         ])
                         .map_err(QueryEvaluationError::ResultsSerialization)?;
                 }
@@ -116,9 +116,9 @@ impl QueryResults {
         if let Self::Graph(mut triples) = self {
             let mut serializer = RdfSerializer::from_format(format).for_writer(writer);
 
-            while let Some(triple) = triples.next().await {
+            while let Some(triple) = triples.next_ref().await {
                 serializer
-                    .serialize_triple(&triple?)
+                    .serialize_triple(triple?)
                     .map_err(QueryEvaluationError::ResultsSerialization)?;
             }
 

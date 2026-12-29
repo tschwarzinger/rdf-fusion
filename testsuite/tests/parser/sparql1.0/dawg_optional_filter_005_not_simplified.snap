@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: title, price
   SparqlJoin: Left 
     QuadPattern: triple_pattern=[?book <http://purl.org/dc/elements/1.1/title> ?title]

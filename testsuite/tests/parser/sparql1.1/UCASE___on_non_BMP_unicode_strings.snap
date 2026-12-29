@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: s AS s, ENC_PT(ustr) AS ustr
   Projection: s, ustr
     Extend: variable=?ustr, expression=UCASE(ENC_TF(str))

@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: ENC_PT(y) AS y
   Aggregate: groupBy=[[]], aggr=[[SUM(DISTINCT Union 0:NULL) AS y]]
     EmptyRelation: rows=1

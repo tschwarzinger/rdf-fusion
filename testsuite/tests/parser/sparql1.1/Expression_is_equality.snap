@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: x AS x, y AS y, z AS z, ENC_PT(eq) AS eq
   Extend: variable=?eq, expression=EQ(ENC_TF(y), ENC_TF(z))
     BasicGraphPattern: 

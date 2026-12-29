@@ -2,6 +2,6 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Ask
+OutputType: Boolean
 Filter: EBV(EQ(ADD(ADD(ADD(ADD(ADD(Union 5:4:1, Union 5:4:-1), Union 5:2:2.000000000000000000), Union 5:2:-2.000000000000000000), Union 5:1:3), Union 5:1:-3), Union 5:4:0))
   EmptyRelation: rows=1

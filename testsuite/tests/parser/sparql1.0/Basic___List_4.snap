@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: p, v, w
   BasicGraphPattern: 
     QuadPattern: triple_pattern=[_:-b0 <http://www.w3.org/1999/02/22-rdf-syntax-ns#first> ?v]

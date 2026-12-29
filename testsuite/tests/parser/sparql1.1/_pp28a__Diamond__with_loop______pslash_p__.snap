@@ -2,5 +2,5 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 PropertyPath: <http://example/a> ((<http://example/p> / <http://example/p>))? ?t

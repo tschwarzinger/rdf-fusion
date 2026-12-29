@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: s, w
   Extend: variable=?w, expression=STR(v)
     SparqlJoin: Inner 

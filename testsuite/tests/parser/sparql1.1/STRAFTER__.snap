@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: s AS s, ENC_PT(suffix) AS suffix
   Projection: s, suffix
     Extend: variable=?suffix, expression=STRAFTER(ENC_TF(str), Union 3:{value:e,language:})

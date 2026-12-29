@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: ENC_PT(length) AS length
   Projection: length
     Extend: variable=?length, expression=STRLEN(STR(uuid))

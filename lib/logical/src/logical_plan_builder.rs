@@ -1,3 +1,4 @@
+use crate::construct::ConstructNode;
 use crate::encoding::object_id::{
     DecodeObjectIdsNode, EncodeAsObjectIdNode, encode_object_id_constant,
     try_extract_encode_object_id_constant,
@@ -20,7 +21,7 @@ use datafusion::logical_expr::{
 use datafusion::logical_expr::{Projection, Union, lit};
 use itertools::Itertools;
 use rdf_fusion_common::quads::{COL_GRAPH, COL_OBJECT, COL_PREDICATE, COL_SUBJECT};
-use rdf_fusion_common::{DFResult, TermPattern};
+use rdf_fusion_common::{DFResult, TermPattern, TriplePattern};
 use rdf_fusion_common::{RdfSortOrder, Variable};
 use rdf_fusion_encoding::object_id::ObjectIdEncoding;
 use rdf_fusion_encoding::plain_term::PLAIN_TERM_ENCODING;
@@ -357,6 +358,34 @@ impl RdfFusionLogicalPlanBuilder {
             self.context,
             LogicalPlanBuilder::from(LogicalPlan::Extension(Extension {
                 node: Arc::new(pattern_node),
+            })),
+        ))
+    }
+
+    /// Instantiates the `template` of a `CONSTRUCT` query for each solution.
+    ///
+    /// The resulting plan has the columns `subject`, `predicate`, and `object`. Triples with unbound
+    /// variables and duplicates are removed.
+    ///
+    /// The plan may contain rows whose subject is a literal or whose predicate is not an IRI. Such
+    /// rows must be ignored.
+    ///
+    /// # Relevant Resources
+    /// - [SPARQL 1.1 - CONSTRUCT](https://www.w3.org/TR/sparql11-query/#construct)
+    pub fn construct(
+        self,
+        template: &[TriplePattern],
+    ) -> DFResult<RdfFusionLogicalPlanBuilder> {
+        let context = self.context.clone();
+        let node = ConstructNode::try_new(
+            self.plan_builder.build()?,
+            template.to_vec(),
+            context.encodings(),
+        )?;
+        Ok(Self::new_with_builder(
+            context,
+            LogicalPlanBuilder::from(LogicalPlan::Extension(Extension {
+                node: Arc::new(node),
             })),
         ))
     }

@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Ask
+OutputType: Boolean
 Filter: EBV(REGEX(ENC_TF(homepage), Union 3:{value:^http://example.org/,language:}))
   BasicGraphPattern: 
     QuadPattern: triple_pattern=[_:who <http://xmlns.com/foaf/0.1/homepage> ?homepage]

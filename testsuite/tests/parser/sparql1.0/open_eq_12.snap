@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: x, v1, y, v2
   Filter: NOT EBV(BOUND(v3))
     SparqlJoin: Left NOT EBV(EQ(ENC_TF(v1), ENC_TF(v3))) OR EBV(EQ(ENC_TF(v1), ENC_TF(v3)))

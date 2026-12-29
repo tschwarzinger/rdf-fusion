@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: ENC_PT(uri) AS uri, ENC_PT(iri) AS iri
   Extend: variable=?iri, expression=IRI(Union 2:http://example.org/iri, Union 3:{value:http://example.org/,language:})
     Extend: variable=?uri, expression=IRI(Union 2:http://example.org/uri, Union 3:{value:http://example.org/,language:})

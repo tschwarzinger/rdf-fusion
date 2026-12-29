@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: ENC_PT(hash) AS hash
   Projection: hash
     Extend: variable=?hash, expression=SHA384(ENC_TF(l))

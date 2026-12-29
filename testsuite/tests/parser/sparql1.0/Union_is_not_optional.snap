@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: mbox, name
   Union
     Projection: x, mbox, Struct({term_type:,value:,data_type:,language_tag:}) AS name

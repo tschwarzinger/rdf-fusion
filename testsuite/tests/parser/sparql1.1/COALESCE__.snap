@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: cx, div, def, err
   Extend: variable=?err, expression=COALESCE(Struct({term_type:,value:,data_type:,language_tag:}))
     Extend: variable=?def, expression=COALESCE(Struct({term_type:,value:,data_type:,language_tag:}), Struct({term_type:2,value:-3,data_type:http://www.w3.org/2001/XMLSchema#integer,language_tag:}))

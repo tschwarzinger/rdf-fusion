@@ -37,9 +37,9 @@ async fn run_graph_result_query(store: &Store, query: &str) -> String {
     let mut buffer = Vec::new();
     let mut serializer = oxrdfio::RdfSerializer::from_format(oxrdfio::RdfFormat::Turtle)
         .for_writer(&mut buffer);
-    while let Some(solution) = solutions.next().await {
-        let solution = solution.unwrap();
-        serializer.serialize_triple(solution.as_ref()).unwrap();
+    while let Some(triple) = solutions.next_ref().await {
+        let triple = triple.unwrap();
+        serializer.serialize_triple(triple).unwrap();
     }
     serializer.finish().unwrap();
 

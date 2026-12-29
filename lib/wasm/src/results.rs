@@ -103,7 +103,7 @@ pub(crate) async fn transform_results(
             let rows_arr = js_sys::Array::new();
             let mut rendered = 0usize;
             let mut total_count = 0usize;
-            while let Some(triple) = stream.next().await {
+            while let Some(triple) = stream.next_ref().await {
                 let triple = triple.map_err(|e| e.to_string())?;
                 total_count += 1;
                 if rendered < limit {

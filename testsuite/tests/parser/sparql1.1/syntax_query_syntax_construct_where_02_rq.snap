@@ -2,7 +2,6 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Construct
-Template:
-  ?s ?p "1816"^^<http://www.w3.org/2001/XMLSchema#integer>
-QuadPattern: triple_pattern=[?s ?p "1816"^^<http://www.w3.org/2001/XMLSchema#integer>], active_graph: <https://w3c.github.io/rdf-tests/sparql/sparql11/syntax-query/file>
+OutputType: Graph
+Construct: templates=[?s ?p "1816"^^<http://www.w3.org/2001/XMLSchema#integer>]
+  QuadPattern: triple_pattern=[?s ?p "1816"^^<http://www.w3.org/2001/XMLSchema#integer>], active_graph: <https://w3c.github.io/rdf-tests/sparql/sparql11/syntax-query/file>

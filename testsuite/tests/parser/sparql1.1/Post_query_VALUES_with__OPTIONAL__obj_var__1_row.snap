@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: s, o1, o2
   SparqlJoin: Inner 
     SparqlJoin: Left 

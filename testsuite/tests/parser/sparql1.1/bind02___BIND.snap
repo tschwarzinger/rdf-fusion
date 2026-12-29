@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: o AS o, ENC_PT(z) AS z, ENC_PT(z2) AS z2
   Projection: o, z, z2
     Extend: variable=?z2, expression=ADD(ENC_TF(o), Union 5:4:100)

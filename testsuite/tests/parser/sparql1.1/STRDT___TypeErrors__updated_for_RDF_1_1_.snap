@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: s AS s, ENC_PT(str1) AS str1
   Projection: s, str1
     Extend: variable=?str1, expression=STRDT(ENC_TF(o), Union 2:http://www.w3.org/2001/XMLSchema#string)

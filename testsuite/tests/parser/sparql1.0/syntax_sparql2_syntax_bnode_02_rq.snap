@@ -2,6 +2,6 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection:
   QuadPattern: triple_pattern=[_:-b0 <http://example.org/p> _:-b1]

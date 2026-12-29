@@ -6,7 +6,7 @@ use crate::rewriter::{
 };
 use datafusion_common::Column;
 use rdf_fusion_common::Variable;
-use rdf_fusion_common::sparql::{QueryVariant, RdfFusionQuery, TriplePattern};
+use rdf_fusion_common::sparql::{QueryOutputType, RdfFusionQuery, TriplePattern};
 use rdf_fusion_encoding::EncodingName;
 use rdf_fusion_extensions::RdfFusionContextView;
 use rdf_fusion_logical::RdfFusionLogicalPlanBuilderContext;
@@ -39,7 +39,8 @@ impl QueryRewriter {
              modifier: &ast::SolutionModifier,
              select: Option<&ast::SelectClause>,
              where_pattern: Option<&ast::GraphPattern>,
-             values: Option<&ast::ValuesClause>| {
+             values: Option<&ast::ValuesClause>,
+             template: Option<&[TriplePattern]>| {
                 plan_result
                     .and_then(|plan| {
                         rewriter.apply_modifiers_and_select(
@@ -49,6 +50,10 @@ impl QueryRewriter {
                             where_pattern,
                             values,
                         )
+                    })
+                    .and_then(|plan| match template {
+                        Some(template) => Ok(plan.construct(template)?),
+                        None => Ok(plan),
                     })
                     .and_then(|plan| {
                         let encoding = config
@@ -75,8 +80,9 @@ impl QueryRewriter {
                     Some(&s.select_clause),
                     Some(&s.where_clause),
                     ast.values_clause.as_ref(),
+                    None,
                 )?;
-                Ok(RdfFusionQuery::new(plan, QueryVariant::Select))
+                Ok(RdfFusionQuery::new(plan, QueryOutputType::Solutions))
             }
             ast::QueryQuery::Construct(s) => {
                 let template_triples = rewriter
@@ -99,14 +105,10 @@ impl QueryRewriter {
                     None,
                     s.where_clause.as_ref(),
                     ast.values_clause.as_ref(),
+                    Some(&template_triples),
                 )?;
 
-                Ok(RdfFusionQuery::new(
-                    plan,
-                    QueryVariant::Construct {
-                        template: template_triples,
-                    },
-                ))
+                Ok(RdfFusionQuery::new(plan, QueryOutputType::Graph))
             }
             ast::QueryQuery::Ask(s) => {
                 let plan = create_logical_plan(
@@ -115,8 +117,9 @@ impl QueryRewriter {
                     None,
                     Some(&s.where_clause),
                     ast.values_clause.as_ref(),
+                    None,
                 )?;
-                Ok(RdfFusionQuery::new(plan, QueryVariant::Ask))
+                Ok(RdfFusionQuery::new(plan, QueryOutputType::Boolean))
             }
             ast::QueryQuery::Describe(s) => {
                 let mut plan = match &s.where_clause {
@@ -254,17 +257,13 @@ impl QueryRewriter {
                     .output_encoding_name()
                     .unwrap_or(EncodingName::PlainTerm);
                 let plan = plan
-                    .with_encoding(encoding)
+                    .construct(&describe_template)
+                    .and_then(|plan| plan.with_encoding(encoding))
                     .map_err(|e| SparqlParseError::new_without_span(e.to_string()))?
                     .build()
                     .map_err(|e| SparqlParseError::new_without_span(e.to_string()))?;
 
-                Ok(RdfFusionQuery::new(
-                    plan,
-                    QueryVariant::Describe {
-                        template: describe_template,
-                    },
-                ))
+                Ok(RdfFusionQuery::new(plan, QueryOutputType::Graph))
             }
         }
     }

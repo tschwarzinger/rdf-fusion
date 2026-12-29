@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: ENC_PT(z) AS z
   Extend: variable=?z, expression=DATATYPE(ADD(Union 0:NULL, Union 0:NULL))
     EmptyRelation: rows=1

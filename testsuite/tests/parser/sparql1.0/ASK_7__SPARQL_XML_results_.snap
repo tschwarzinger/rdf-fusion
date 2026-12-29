@@ -2,5 +2,5 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Ask
+OutputType: Boolean
 QuadPattern: triple_pattern=[<http://example/x> <http://example/p> ?x]

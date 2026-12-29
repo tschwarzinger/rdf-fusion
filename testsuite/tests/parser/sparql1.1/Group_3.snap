@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Aggregate: groupBy=[[w]], aggr=[[first_value(v) AS S]]
   SparqlJoin: Left 
     QuadPattern: triple_pattern=[?s <http://example/p> ?v]

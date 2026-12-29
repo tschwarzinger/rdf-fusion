@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: v, w
   Filter: EBV(EQ(ENC_TF(v), Union 5:4:2)) AND EBV(EQ(ENC_TF(w), Union 5:4:3))
     BasicGraphPattern: 

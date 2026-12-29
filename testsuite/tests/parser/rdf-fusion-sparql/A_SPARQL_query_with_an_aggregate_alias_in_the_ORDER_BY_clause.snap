@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: school AS school, ENC_PT(count) AS count
   Limit: skip=0, fetch=1
     Sort: AS_SORTABLE_BYTES(count) DESC NULLS FIRST

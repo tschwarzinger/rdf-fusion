@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Projection: x
   Filter: NOT EBV(EQ(ENC_TF(LANG(v)), Union 3:{value:@NotALangTag@,language:}))
     QuadPattern: triple_pattern=[?x <http://example/p> ?v]

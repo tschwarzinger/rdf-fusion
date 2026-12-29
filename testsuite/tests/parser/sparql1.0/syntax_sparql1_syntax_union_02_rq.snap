@@ -2,7 +2,7 @@
 source: testsuite/tests/parser/mod.rs
 expression: snapshot
 ---
-Variant: Select
+OutputType: Solutions
 Union
   Projection: s, p, o, a, b, c, Struct({term_type:,value:,data_type:,language_tag:}) AS r, Struct({term_type:,value:,data_type:,language_tag:}) AS t
     Union
