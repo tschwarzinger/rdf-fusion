@@ -15,8 +15,6 @@ use datafusion::physical_plan::execution_plan::CardinalityEffect;
 use datafusion::physical_plan::metrics::{
     BaselineMetrics, ExecutionPlanMetricsSet, MetricsSet, Time,
 };
-use datafusion::physical_plan::sorts::sort::SortExec;
-use datafusion::physical_plan::sorts::sort_preserving_merge::SortPreservingMergeExec;
 use datafusion::physical_plan::{
     DisplayAs, DisplayFormatType, ExecutionPlan, ExecutionPlanProperties, PlanProperties,
 };
@@ -26,23 +24,6 @@ use rdf_fusion_common::DFResult;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, ready};
-
-fn has_sort_below(plan: &Arc<dyn ExecutionPlan>) -> bool {
-    if plan.is::<SortExec>() || plan.is::<SortPreservingMergeExec>() {
-        return true;
-    }
-    let children = plan.children();
-    if children.len() == 1
-        && plan
-            .maintains_input_order()
-            .first()
-            .copied()
-            .unwrap_or(false)
-    {
-        return has_sort_below(children[0]);
-    }
-    false
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ObjectIdDecodingExecProjection {
@@ -75,6 +56,13 @@ pub struct DecodeObjectIdsExec {
     schema: SchemaRef,
     properties: Arc<PlanProperties>,
     metrics: ExecutionPlanMetricsSet,
+    /// Whether this operator reports `maintains_input_order() == [true]`.
+    ///
+    /// Defaults to `false` to prevent DataFusion's `handle_custom_pushdown` from blindly pushing
+    /// a parent `SortExec` down through `DecodeObjectIdsExec` (which changes decoded columns'
+    /// types and values). Set to `true` only for top-level decode nodes above the query's global
+    /// sort, where no parent `SortExec` exists.
+    maintains_input_order: bool,
 }
 
 impl DecodeObjectIdsExec {
@@ -167,7 +155,15 @@ impl DecodeObjectIdsExec {
             schema,
             properties,
             metrics: ExecutionPlanMetricsSet::new(),
+            maintains_input_order: false,
         })
+    }
+
+    /// Returns a clone of this operator with `maintains_input_order` set to the given value.
+    pub fn with_maintains_input_order(&self, maintains_input_order: bool) -> Self {
+        let mut cloned = self.clone();
+        cloned.maintains_input_order = maintains_input_order;
+        cloned
     }
 }
 
@@ -218,12 +214,13 @@ impl ExecutionPlan for DecodeObjectIdsExec {
     }
 
     fn maintains_input_order(&self) -> Vec<bool> {
-        // Work around DataFusion 55's `handle_custom_pushdown`, which blindly pushes a parent
-        // `SortExec` through any custom operator reporting `maintains_input_order() == [true]`
-        // without checking whether the operator changes the sort key's type. Report `true` only
-        // when there is a `SortExec` below us in an order-maintaining chain (including when a
-        // `ProjectionExec` between us and the sort projected away the sort key).
-        vec![has_sort_below(&self.input)]
+        vec![self.maintains_input_order]
+    }
+
+    fn benefits_from_input_partitioning(&self) -> Vec<bool> {
+        // When preserving the order of a top-level sorted stream, do not invite
+        // `EnforceDistribution` to insert a round-robin repartition above the sort.
+        vec![!self.maintains_input_order]
     }
 
     fn apply_expressions(
@@ -248,6 +245,7 @@ impl ExecutionPlan for DecodeObjectIdsExec {
             Arc::clone(&self.decoding_udf),
         )?;
         new_plan.metrics = self.metrics.clone();
+        new_plan.maintains_input_order = self.maintains_input_order;
         Ok(Arc::new(new_plan))
     }
 

@@ -1,10 +1,12 @@
 mod fast_join_selection;
+mod preserve_top_level_decode_order;
 mod single_pass_projection_pushdown;
 mod skippable_ensure_requirements;
 mod skippable_filter_pushdown;
 mod skippable_rule;
 
 pub use fast_join_selection::FastJoinSelection;
+pub use preserve_top_level_decode_order::PreserveTopLevelDecodeOrder;
 pub use single_pass_projection_pushdown::SinglePassProjectionPushdown;
 pub use skippable_ensure_requirements::SkippableEnsureRequirements;
 pub use skippable_filter_pushdown::SkippableFilterPushdown;
@@ -143,12 +145,20 @@ pub fn create_physical_optimizer_rules(
     match optimization_level {
         OptimizationLevel::None => create_essential_physical_optimizers(),
         OptimizationLevel::Default => create_default_physical_optimizers(),
-        OptimizationLevel::Full => PhysicalOptimizer::new().rules,
+        OptimizationLevel::Full => {
+            let mut rules: Vec<PhysicalOptimizerRuleRef> =
+                vec![Arc::new(PreserveTopLevelDecodeOrder::new())];
+            rules.extend(PhysicalOptimizer::new().rules);
+            rules
+        }
     }
 }
 
 /// The physical optimizer rules that are necessary for executing a query.
 ///
+/// - [`PreserveTopLevelDecodeOrder`] marks top-level `DecodeObjectIdsExec` nodes above the
+///   query's global sort so `OutputRequirements` and `EnsureRequirements` preserve that order
+///   without enabling sort pushdown across decode boundaries.
 /// - [`OutputRequirements`] (added and removed again) preserves the ordering and distribution of
 ///   the query's result (e.g., for `ORDER BY`).
 /// - [`FastJoinSelection`] resolves the partition mode of hash joins. Hash joins in the `Auto`
@@ -161,6 +171,7 @@ pub fn create_physical_optimizer_rules(
 ///   distribution requirements of their operators (see [`create_default_physical_optimizers`]).
 fn create_essential_physical_optimizers() -> Vec<PhysicalOptimizerRuleRef> {
     vec![
+        Arc::new(PreserveTopLevelDecodeOrder::new()),
         Arc::new(OutputRequirements::new_add_mode()),
         Arc::new(FastJoinSelection::new()),
         Arc::new(SkippableEnsureRequirements::new()),
@@ -198,6 +209,7 @@ fn create_essential_physical_optimizers() -> Vec<PhysicalOptimizerRuleRef> {
 /// projections.
 fn create_default_physical_optimizers() -> Vec<PhysicalOptimizerRuleRef> {
     vec![
+        Arc::new(PreserveTopLevelDecodeOrder::new()),
         Arc::new(OutputRequirements::new_add_mode()),
         Arc::new(SkippableRule::aggregate_statistics()),
         Arc::new(FastJoinSelection::new()),
