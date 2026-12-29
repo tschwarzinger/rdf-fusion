@@ -67,7 +67,7 @@ use rdf_fusion_common::{
     Graph, Literal, LiteralRef, NamedNode, NamedNodeRef, NamedOrBlankNodeRef,
     RdfSortOrder, TermRef, Triple,
 };
-use rdf_fusion_encoding::QuadStorageEncodingName;
+use rdf_fusion_encoding::{QuadStorageEncoding, QuadStorageEncodingName};
 use std::fmt::Write;
 use std::sync::Arc;
 use thiserror::Error;
@@ -234,7 +234,6 @@ impl ParquetDatasetDescription {
     pub fn from_turtle(
         turtle: &[u8],
         base_iri: &str,
-        schema: &Schema,
     ) -> Result<Self, ParquetDatasetDescriptionError> {
         let parser = RdfParser::from_format(RdfFormat::Turtle)
             .with_base_iri(base_iri)
@@ -262,6 +261,16 @@ impl ParquetDatasetDescription {
             .required_string(dataset, "encoding")?
             .parse()
             .map_err(|e| ParquetDatasetDescriptionError(format!("{e}")))?;
+        let quad_encoding = match encoding {
+            QuadStorageEncodingName::PlainTerm => QuadStorageEncoding::PlainTerm,
+            QuadStorageEncodingName::String => QuadStorageEncoding::String,
+            QuadStorageEncodingName::ObjectId => {
+                return Err(ParquetDatasetDescriptionError(
+                    "ObjectId encoding is not supported for Parquet storage".to_owned(),
+                ));
+            }
+        };
+        let schema = quad_encoding.quad_schema();
 
         let mut quad_tables = Vec::new();
         for table in reader.objects(dataset, "quadTable") {
@@ -273,7 +282,7 @@ impl ParquetDatasetDescription {
             let mut files = reader
                 .objects(table, "file")
                 .into_iter()
-                .map(|file| reader.file(file, schema))
+                .map(|file| reader.file(file, schema.inner()))
                 .collect::<Result<Vec<_>, _>>()?;
             // Turtle does not preserve the order of the objects.
             files.sort_by(|a, b| a.path.cmp(&b.path));
@@ -543,7 +552,6 @@ impl<'a> DescriptionReader<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rdf_fusion_encoding::QuadStorageEncoding;
 
     const BASE_IRI: &str = "memory:///dataset/dataset.ttl";
 
@@ -600,12 +608,8 @@ mod tests {
         let schema = QuadStorageEncoding::String.quad_schema();
         let description = description();
         let turtle = description.to_turtle(schema.inner());
-        let parsed = ParquetDatasetDescription::from_turtle(
-            turtle.as_bytes(),
-            BASE_IRI,
-            schema.inner(),
-        )
-        .unwrap();
+        let parsed =
+            ParquetDatasetDescription::from_turtle(turtle.as_bytes(), BASE_IRI).unwrap();
         assert_eq!(parsed, description, "{turtle}");
     }
 
@@ -616,12 +620,7 @@ mod tests {
             .to_turtle(schema.inner())
             .replace("rfp:formatVersion 1", "rfp:formatVersion 99");
         assert!(
-            ParquetDatasetDescription::from_turtle(
-                turtle.as_bytes(),
-                BASE_IRI,
-                schema.inner(),
-            )
-            .is_err()
+            ParquetDatasetDescription::from_turtle(turtle.as_bytes(), BASE_IRI).is_err()
         );
     }
 
@@ -632,12 +631,7 @@ mod tests {
             .to_turtle(schema.inner())
             .replace("<gpos/part-00000.parquet>", "<../other/part-00000.parquet>");
         assert!(
-            ParquetDatasetDescription::from_turtle(
-                turtle.as_bytes(),
-                BASE_IRI,
-                schema.inner(),
-            )
-            .is_err()
+            ParquetDatasetDescription::from_turtle(turtle.as_bytes(), BASE_IRI).is_err()
         );
     }
 

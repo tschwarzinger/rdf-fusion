@@ -28,7 +28,7 @@ pub enum LoadMode {
 pub struct DeltaQuadsStorageBuilder {
     load_mode: LoadMode,
     log_store: Option<LogStoreRef>,
-    encoding: QuadStorageEncodingName,
+    encoding: Option<QuadStorageEncodingName>,
     quad_tables: Vec<QuadTableName>,
     log_max_age: Option<Duration>,
     cache: Option<Arc<BlockCache>>,
@@ -40,7 +40,7 @@ impl DeltaQuadsStorageBuilder {
         Self {
             load_mode: LoadMode::NoLoading,
             log_store: None,
-            encoding: QuadStorageEncodingName::ObjectId,
+            encoding: None,
             quad_tables: vec![
                 QuadTableName::GSPO,
                 QuadTableName::GPOS,
@@ -64,8 +64,12 @@ impl DeltaQuadsStorageBuilder {
     }
 
     /// Sets the encoding of the delta storage.
+    ///
+    /// When creating a new storage, defaults to [`QuadStorageEncodingName::ObjectId`] if not set.
+    /// When loading an existing storage, the stored encoding is detected automatically if not set;
+    /// if set, building fails if it does not match the existing storage's encoding.
     pub fn with_encoding(mut self, delta_encoding: QuadStorageEncodingName) -> Self {
-        self.encoding = delta_encoding;
+        self.encoding = Some(delta_encoding);
         self
     }
 
@@ -122,8 +126,11 @@ impl DeltaQuadsStorageBuilder {
                         &log_store.to_uri(&prefix_path)
                     );
 
-                    let result = DeltaQuadsStorage::try_load_with_cache(
-                        &session, log_store, self.cache,
+                    let result = DeltaQuadsStorage::try_load_inner(
+                        &session,
+                        log_store,
+                        self.cache,
+                        self.encoding,
                     )
                     .await?;
                     result.set_transaction_max_age(self.log_max_age).await;
@@ -144,9 +151,10 @@ impl DeltaQuadsStorageBuilder {
             let options = session
                 .map(|s| s.config().rdf_fusion_options_or_default())
                 .unwrap_or_default();
+            let encoding = self.encoding.unwrap_or(QuadStorageEncodingName::ObjectId);
             let result = DeltaQuadsStorage::new_at_location_with_cache(
                 &options,
-                self.encoding,
+                encoding,
                 self.quad_tables,
                 log_store,
                 self.cache,

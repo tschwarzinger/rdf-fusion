@@ -456,11 +456,27 @@ impl TestEnv {
         output_url: &Url,
         sort_orders: &[&str],
     ) -> Result<(), RdfParquetLoadingError> {
+        self.load_with_encoding_and_sort_orders(
+            input_url,
+            output_url,
+            QuadStorageEncodingName::String,
+            sort_orders,
+        )
+        .await
+    }
+
+    async fn load_with_encoding_and_sort_orders(
+        &self,
+        input_url: &str,
+        output_url: &Url,
+        encoding: QuadStorageEncodingName,
+        sort_orders: &[&str],
+    ) -> Result<(), RdfParquetLoadingError> {
         let loading_context = self.loading_context().await;
         let loader = RdfParquetLoader::try_new(
             loading_context.session_context().clone(),
             loading_context.create_view(),
-            QuadStorageEncodingName::String,
+            encoding,
             sort_orders
                 .iter()
                 .map(|order| order.parse::<RdfSortOrder>().unwrap())
@@ -572,6 +588,75 @@ async fn test_parquet_loader_parses_line_based_files_in_parallel() {
     )
     .await;
     assert_eq!(count, 1);
+}
+
+#[tokio::test]
+async fn test_parquet_storage_detects_encoding_and_errors_on_mismatch() {
+    let env = TestEnv::new(MAX_ROWS_PER_FILE).await;
+    env.put_ntriples("input.nt", NUM_TRIPLES).await;
+    let state = env.context.state();
+
+    for (url, encoding, other_encoding) in [
+        (
+            "memory:///plain-dataset/",
+            QuadStorageEncodingName::PlainTerm,
+            QuadStorageEncodingName::String,
+        ),
+        (
+            "memory:///plain-file.parquet",
+            QuadStorageEncodingName::PlainTerm,
+            QuadStorageEncodingName::String,
+        ),
+        (
+            "memory:///string-dataset/",
+            QuadStorageEncodingName::String,
+            QuadStorageEncodingName::PlainTerm,
+        ),
+        (
+            "memory:///string-file.parquet",
+            QuadStorageEncodingName::String,
+            QuadStorageEncodingName::PlainTerm,
+        ),
+    ] {
+        let output_url = Url::parse(url).unwrap();
+        env.load_with_encoding_and_sort_orders(
+            "memory:///input.nt",
+            &output_url,
+            encoding,
+            &[],
+        )
+        .await
+        .unwrap();
+
+        // Opening without specifying an encoding auto-detects it.
+        let storage = Arc::new(
+            ParquetQuadStorage::builder(output_url.clone())
+                .build(&state)
+                .await
+                .unwrap(),
+        );
+        assert_eq!(storage.encoding().name(), encoding);
+        let rdf_context = env.rdf_fusion_context(storage);
+        let (count, _) = run_query(&rdf_context, "SELECT * WHERE { ?s ?p ?o }").await;
+        assert_eq!(count, NUM_TRIPLES);
+
+        // Opening with the matching encoding succeeds.
+        let storage = ParquetQuadStorage::builder(output_url.clone())
+            .with_encoding(encoding)
+            .build(&state)
+            .await
+            .unwrap();
+        assert_eq!(storage.encoding().name(), encoding);
+
+        // Opening with a mismatched encoding fails.
+        let err = ParquetQuadStorage::builder(output_url)
+            .with_encoding(other_encoding)
+            .build(&state)
+            .await
+            .err()
+            .expect("mismatched encoding should fail");
+        assert!(err.to_string().contains(&encoding.to_string()), "{err}");
+    }
 }
 
 /// Returns an N-Triples document with three triples per subject.

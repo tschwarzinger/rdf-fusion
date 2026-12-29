@@ -5,20 +5,23 @@ use crate::reader::{ParquetMetadataFetcher, max_concurrent_files};
 use crate::snapshot::ParquetQuadStorageSnapshot;
 use crate::writer_properties::file_sort_order;
 use async_trait::async_trait;
-use datafusion::arrow::datatypes::Schema;
+use datafusion::arrow::datatypes::{DataType, Schema};
 use datafusion::common::Result as DFResult;
 use datafusion::common::instant::Instant;
 use datafusion::datasource::listing::{ListingTableUrl, PartitionedFile};
 use datafusion::datasource::object_store::ObjectStoreUrl;
 use datafusion::datasource::physical_plan::parquet::metadata::DFParquetMetadata;
 use datafusion::execution::context::SessionState;
+use datafusion::parquet::arrow::parquet_to_arrow_schema;
 use datafusion::parquet::file::metadata::ParquetMetaData;
 use object_store::path::Path;
 use object_store::{ObjectMeta, ObjectStoreExt};
 use rdf_fusion_common::config::ParquetStorageOptions;
+use rdf_fusion_common::quads::COL_SUBJECT;
 use rdf_fusion_common::{RdfSortOrder, StorageError, url_to_object_store_url};
 use rdf_fusion_encoding::object_id::ObjectIdDictionary;
-use rdf_fusion_encoding::{QuadStorageEncoding, QuadStorageEncodingName};
+use rdf_fusion_encoding::plain_term::PLAIN_TERM_ENCODING;
+use rdf_fusion_encoding::{QuadStorageEncoding, QuadStorageEncodingName, TermEncoding};
 use rdf_fusion_extensions::storage::{
     QuadStorage, QuadStorageSnapshot, QuadStorageTransaction,
 };
@@ -31,7 +34,7 @@ use url::Url;
 /// Builder for [`ParquetQuadStorage`].
 pub struct ParquetQuadStorageBuilder {
     url: Url,
-    encoding: QuadStorageEncodingName,
+    encoding: Option<QuadStorageEncodingName>,
     options: ParquetStorageOptions,
     cache: Option<Arc<BlockCache>>,
 }
@@ -44,15 +47,18 @@ impl ParquetQuadStorageBuilder {
     pub fn new(url: Url) -> Self {
         Self {
             url,
-            encoding: QuadStorageEncodingName::String,
+            encoding: None,
             options: ParquetStorageOptions::default(),
             cache: None,
         }
     }
 
-    /// Sets the encoding for the storage.
+    /// Sets the expected encoding for the storage.
+    ///
+    /// If not set, the encoding is detected automatically from the dataset description or the
+    /// Parquet file schema. If set, building fails if it does not match the storage's encoding.
     pub fn with_encoding(mut self, encoding: QuadStorageEncodingName) -> Self {
-        self.encoding = encoding;
+        self.encoding = Some(encoding);
         self
     }
 
@@ -86,15 +92,9 @@ impl ParquetQuadStorageBuilder {
         self,
         state: &SessionState,
     ) -> Result<ParquetQuadStorage, StorageError> {
-        let encoding = match self.encoding {
-            QuadStorageEncodingName::PlainTerm => QuadStorageEncoding::PlainTerm,
-            QuadStorageEncodingName::String => QuadStorageEncoding::String,
-            QuadStorageEncodingName::ObjectId => {
-                return Err(StorageError::Other(
-                    "ObjectId encoding is not supported for Parquet storage".into(),
-                ));
-            }
-        };
+        if let Some(encoding) = self.encoding {
+            parquet_storage_encoding(encoding)?;
+        }
 
         let table_url =
             ListingTableUrl::parse(self.url.as_str()).map_err(to_storage_error)?;
@@ -112,38 +112,41 @@ impl ParquetQuadStorageBuilder {
         };
 
         let start = Instant::now();
-        let schema = encoding.quad_schema();
-        let quad_tables = match load_dataset_description(
-            state,
-            &self.url,
-            &table_url,
-            schema.inner(),
+        let (encoding, quad_tables) = match load_dataset_description(
+            state, &self.url, &table_url,
         )
         .await?
         {
             Some((directory, description)) => {
-                if description.encoding != self.encoding {
+                if let Some(requested) = self.encoding
+                    && description.encoding != requested
+                {
                     return Err(StorageError::Other(
                         format!(
                             "The dataset at {} uses the {} encoding, but {} was requested",
-                            self.url, description.encoding, self.encoding
+                            self.url, description.encoding, requested
                         )
                         .into(),
                     ));
                 }
-                description
+                let encoding = parquet_storage_encoding(description.encoding)?;
+                let quad_tables = description
                     .quad_tables
                     .into_iter()
                     .map(|table| ParquetQuadTable::from_description(&directory, table))
-                    .collect::<Vec<_>>()
+                    .collect::<Vec<_>>();
+                (encoding, quad_tables)
             }
             None => {
                 info!("Loading the footer of {}...", self.url);
-                vec![
-                    ParquetQuadTable::from_file(state, &table_url, &encoding)
-                        .await
-                        .map_err(to_storage_error)?,
-                ]
+                let (encoding, quad_table) = ParquetQuadTable::from_file(
+                    state,
+                    &self.url,
+                    &table_url,
+                    self.encoding,
+                )
+                .await?;
+                (encoding, vec![quad_table])
             }
         };
         if quad_tables.iter().all(|table| table.files.is_empty()) {
@@ -201,19 +204,50 @@ impl ParquetQuadTable {
     /// its footer.
     async fn from_file(
         state: &SessionState,
+        url: &Url,
         table_url: &ListingTableUrl,
-        encoding: &QuadStorageEncoding,
-    ) -> DFResult<Self> {
-        let store = state.runtime_env().object_store(table_url.object_store())?;
-        let files = vec![PartitionedFile::from(store.head(table_url.prefix()).await?)];
-        let footers = load_footers(state, table_url, &files).await?;
-        let sort_order = footers.first().and_then(|footer| file_sort_order(footer));
+        expected_encoding: Option<QuadStorageEncodingName>,
+    ) -> Result<(QuadStorageEncoding, Self), StorageError> {
+        let store = state
+            .runtime_env()
+            .object_store(table_url.object_store())
+            .map_err(to_storage_error)?;
+        let files = vec![PartitionedFile::from(
+            store
+                .head(table_url.prefix())
+                .await
+                .map_err(to_storage_error)?,
+        )];
+        let footers = load_footers(state, table_url, &files)
+            .await
+            .map_err(to_storage_error)?;
+        let footer = footers.first().ok_or_else(|| {
+            StorageError::Other(format!("No Parquet files found at {url}").into())
+        })?;
+        let detected_encoding = detect_parquet_file_encoding(footer)?;
+        if let Some(requested) = expected_encoding
+            && detected_encoding != requested
+        {
+            return Err(StorageError::Other(
+                format!(
+                    "The Parquet file at {url} uses the {detected_encoding} encoding, but \
+                     {requested} was requested"
+                )
+                .into(),
+            ));
+        }
+        let encoding = parquet_storage_encoding(detected_encoding)?;
+        let sort_order = file_sort_order(footer);
         let schema = encoding.quad_schema();
-        let files = with_footer_statistics(schema.inner(), files, &footers)?;
-        Ok(Self {
-            sort_order,
-            files: Arc::new(files),
-        })
+        let files = with_footer_statistics(schema.inner(), files, &footers)
+            .map_err(to_storage_error)?;
+        Ok((
+            encoding,
+            Self {
+                sort_order,
+                files: Arc::new(files),
+            },
+        ))
     }
 
     /// Creates a quad table from its description. The paths of the files are relative to the
@@ -250,7 +284,6 @@ async fn load_dataset_description(
     state: &SessionState,
     url: &Url,
     table_url: &ListingTableUrl,
-    schema: &Schema,
 ) -> Result<Option<(Path, ParquetDatasetDescription)>, StorageError> {
     let (directory, description_url) = if let Some(directory) = url
         .path()
@@ -287,9 +320,53 @@ async fn load_dataset_description(
         Err(error) => return Err(to_storage_error(error)),
     };
     let description =
-        ParquetDatasetDescription::from_turtle(&bytes, description_url.as_str(), schema)
+        ParquetDatasetDescription::from_turtle(&bytes, description_url.as_str())
             .map_err(to_storage_error)?;
     Ok(Some((directory, description)))
+}
+
+fn parquet_storage_encoding(
+    encoding: QuadStorageEncodingName,
+) -> Result<QuadStorageEncoding, StorageError> {
+    match encoding {
+        QuadStorageEncodingName::PlainTerm => Ok(QuadStorageEncoding::PlainTerm),
+        QuadStorageEncodingName::String => Ok(QuadStorageEncoding::String),
+        QuadStorageEncodingName::ObjectId => Err(StorageError::Other(
+            "ObjectId encoding is not supported for Parquet storage".into(),
+        )),
+    }
+}
+
+fn detect_parquet_file_encoding(
+    footer: &ParquetMetaData,
+) -> Result<QuadStorageEncodingName, StorageError> {
+    let file_metadata = footer.file_metadata();
+    let arrow_schema = parquet_to_arrow_schema(
+        file_metadata.schema_descr(),
+        file_metadata.key_value_metadata(),
+    )
+    .map_err(to_storage_error)?;
+    let field = arrow_schema.field_with_name(COL_SUBJECT).map_err(|_| {
+        StorageError::Other(
+            format!("Column '{COL_SUBJECT}' not found in Parquet file schema").into(),
+        )
+    })?;
+    let data_type = field.data_type();
+    if data_type == PLAIN_TERM_ENCODING.data_type() {
+        Ok(QuadStorageEncodingName::PlainTerm)
+    } else if matches!(
+        data_type,
+        DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View
+    ) {
+        Ok(QuadStorageEncodingName::String)
+    } else {
+        Err(StorageError::Other(
+            format!(
+                "Unsupported Parquet column data type for '{COL_SUBJECT}': {data_type}"
+            )
+            .into(),
+        ))
+    }
 }
 
 /// Loads the footers of the `files` into the file metadata cache. The footers are returned in the

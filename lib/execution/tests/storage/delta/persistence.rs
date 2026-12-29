@@ -489,3 +489,82 @@ async fn test_local_dictionary_in_use_is_an_error() {
         "{error}"
     );
 }
+
+#[tokio::test]
+async fn test_builder_encoding_detection_and_mismatch() {
+    let session = SessionStateBuilder::new().build();
+
+    // 1. A new store without an explicit encoding defaults to ObjectId.
+    let default_log_store = create_test_log_store();
+    let default_storage = DeltaQuadsStorageBuilder::new()
+        .with_log_store(Arc::clone(&default_log_store))
+        .with_load_mode(LoadMode::Load(Box::new(session.clone())))
+        .build()
+        .await
+        .unwrap();
+    assert_eq!(
+        default_storage.storage_encoding().name(),
+        QuadStorageEncodingName::ObjectId
+    );
+    drop(default_storage);
+
+    // Opening the existing ObjectId store without specifying an encoding succeeds.
+    let reloaded = DeltaQuadsStorageBuilder::new()
+        .with_log_store(Arc::clone(&default_log_store))
+        .with_load_mode(LoadMode::Load(Box::new(session.clone())))
+        .build()
+        .await
+        .unwrap();
+    assert_eq!(
+        reloaded.storage_encoding().name(),
+        QuadStorageEncodingName::ObjectId
+    );
+    drop(reloaded);
+
+    // Opening the existing ObjectId store with a mismatched encoding fails.
+    let err = DeltaQuadsStorageBuilder::new()
+        .with_log_store(Arc::clone(&default_log_store))
+        .with_load_mode(LoadMode::Load(Box::new(session.clone())))
+        .with_encoding(QuadStorageEncodingName::String)
+        .build()
+        .await
+        .err()
+        .expect("mismatched encoding should fail");
+    assert!(err.to_string().contains("ObjectId"), "{err}");
+
+    // 2. An existing String store is detected automatically when no encoding is provided.
+    let string_log_store = create_test_log_store();
+    let string_storage = DeltaQuadsStorageBuilder::new()
+        .with_log_store(Arc::clone(&string_log_store))
+        .with_encoding(QuadStorageEncodingName::String)
+        .build()
+        .await
+        .unwrap();
+    assert_eq!(
+        string_storage.storage_encoding().name(),
+        QuadStorageEncodingName::String
+    );
+    drop(string_storage);
+
+    let detected = DeltaQuadsStorageBuilder::new()
+        .with_log_store(Arc::clone(&string_log_store))
+        .with_load_mode(LoadMode::Load(Box::new(session.clone())))
+        .build()
+        .await
+        .unwrap();
+    assert_eq!(
+        detected.storage_encoding().name(),
+        QuadStorageEncodingName::String
+    );
+
+    // Opening the existing String store with a mismatched encoding fails.
+    let err = DeltaQuadsStorageBuilder::new()
+        .with_log_store(Arc::clone(&string_log_store))
+        .with_load_mode(LoadMode::Load(Box::new(session)))
+        .with_encoding(QuadStorageEncodingName::ObjectId)
+        .build()
+        .await
+        .err()
+        .expect("mismatched encoding should fail");
+    assert!(err.to_string().contains("String"), "{err}");
+}

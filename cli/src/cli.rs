@@ -38,12 +38,16 @@ pub struct StorageConfigArgs {
     pub location: String,
     /// The encoding to use for the storage.
     ///
+    /// For new stores, defaults to `object-id` for `delta-quads` and `string` for `parquet`.
+    /// For existing stores, the encoding is detected automatically if omitted; if provided, it
+    /// must match the store's encoding.
+    ///
     /// Supported encodings:
     /// - *plain-term*: Use the plain term encoding.
     /// - *string*: Use the string encoding.
     /// - *object-id*: Use the object ID encoding (only supported for `delta-quads`).
-    #[arg(long, default_value = "string")]
-    pub encoding: String,
+    #[arg(long)]
+    pub encoding: Option<String>,
 }
 
 #[derive(Debug, Clone, clap::ValueEnum)]

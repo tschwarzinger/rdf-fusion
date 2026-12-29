@@ -189,6 +189,15 @@ impl DeltaQuadsStorage {
         base_log_store: LogStoreRef,
         cache: Option<Arc<BlockCache>>,
     ) -> Result<Self, DeltaQuadsStorageError> {
+        Self::try_load_inner(state, base_log_store, cache, None).await
+    }
+
+    pub(crate) async fn try_load_inner(
+        state: &SessionState,
+        base_log_store: LogStoreRef,
+        cache: Option<Arc<BlockCache>>,
+        expected_encoding: Option<QuadStorageEncodingName>,
+    ) -> Result<Self, DeltaQuadsStorageError> {
         let options = state.config().rdf_fusion_options_or_default();
         let log_storage_config = base_log_store.config().options().clone();
         let base_url = base_log_store.config().location().clone();
@@ -210,12 +219,31 @@ impl DeltaQuadsStorage {
         })?;
         let data_type = graph_column.1.data_type();
 
-        let (storage_encoding, object_id_mapping) =
-            if data_type == PLAIN_TERM_ENCODING.data_type() {
-                (QuadStorageEncoding::PlainTerm, None)
-            } else if data_type == STRING_ENCODING.data_type() {
-                (QuadStorageEncoding::String, None)
-            } else if data_type == &DataType::Int64 {
+        let detected_encoding = if data_type == PLAIN_TERM_ENCODING.data_type() {
+            QuadStorageEncodingName::PlainTerm
+        } else if data_type == STRING_ENCODING.data_type() {
+            QuadStorageEncodingName::String
+        } else if data_type == &DataType::Int64 {
+            QuadStorageEncodingName::ObjectId
+        } else {
+            return Err(DeltaQuadsStorageError::Other(format!(
+                "Loading for data type {data_type} not supported."
+            )));
+        };
+
+        if let Some(expected_encoding) = expected_encoding
+            && detected_encoding != expected_encoding
+        {
+            return Err(DeltaQuadsStorageError::InvalidArguments(format!(
+                "Storage at '{base_url}' uses '{detected_encoding}' encoding, but \
+                 '{expected_encoding}' was requested."
+            )));
+        }
+
+        let (storage_encoding, object_id_mapping) = match detected_encoding {
+            QuadStorageEncodingName::PlainTerm => (QuadStorageEncoding::PlainTerm, None),
+            QuadStorageEncodingName::String => (QuadStorageEncoding::String, None),
+            QuadStorageEncodingName::ObjectId => {
                 let mapping_url = base_url.join("dictionary/").unwrap();
                 let mapping_log_store = logstore_with(
                     base_log_store.root_object_store(None),
@@ -235,11 +263,8 @@ impl DeltaQuadsStorage {
                     QuadStorageEncoding::ObjectId(Arc::new(encoding)),
                     Some(mapping),
                 )
-            } else {
-                return Err(DeltaQuadsStorageError::Other(format!(
-                    "Loading for data type {data_type} not supported."
-                )));
-            };
+            }
+        };
 
         let mut quad_tables = Vec::new();
         let object_store = base_log_store.root_object_store(None);

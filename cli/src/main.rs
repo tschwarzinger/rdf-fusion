@@ -83,8 +83,7 @@ pub async fn main() -> anyhow::Result<()> {
                     let context_view = context.create_view();
                     let sort_orders =
                         context.options().storage.parquet.sort_orders.clone();
-                    let encoding =
-                        QuadStorageEncodingName::from_str(&args.storage.encoding)?;
+                    let encoding = resolve_default_encoding(&args.storage)?;
 
                     commands::load::load(
                         commands::load::LoadCommandType::Parquet {
@@ -157,7 +156,7 @@ async fn create_store(args: &Args) -> anyhow::Result<Store> {
 
     let runtime_env = build_runtime_env(args, &rdf_fusion_options)?;
 
-    let encoding = QuadStorageEncodingName::from_str(&args.storage.encoding)?;
+    let encoding = parse_encoding(&args.storage)?;
 
     let storage: Arc<dyn QuadStorage> = match args.storage.storage_type {
         cli::QuadStorageType::DeltaQuads => {
@@ -171,7 +170,7 @@ async fn create_store(args: &Args) -> anyhow::Result<Store> {
             .await?
         }
         cli::QuadStorageType::Parquet => {
-            if matches!(encoding, QuadStorageEncodingName::ObjectId) {
+            if matches!(encoding, Some(QuadStorageEncodingName::ObjectId)) {
                 bail!("ObjectId encoding is not supported for Parquet storage");
             }
 
@@ -181,10 +180,13 @@ async fn create_store(args: &Args) -> anyhow::Result<Store> {
                 .with_runtime_env(Arc::clone(&runtime_env))
                 .with_config(session_config.clone())
                 .build();
+            let mut builder = ParquetQuadStorage::builder(location)
+                .with_options(rdf_fusion_options.storage.parquet.clone());
+            if let Some(encoding) = encoding {
+                builder = builder.with_encoding(encoding);
+            }
             Arc::new(
-                ParquetQuadStorage::builder(location)
-                    .with_encoding(encoding)
-                    .with_options(rdf_fusion_options.storage.parquet.clone())
+                builder
                     .build(&loading_state)
                     .await
                     .context("Failed to create Parquet storage")?,
@@ -227,7 +229,7 @@ fn create_cli_session_config(location: &Url) -> anyhow::Result<SessionConfig> {
 /// Helper to create a `DeltaQuadsStorage` instance.
 async fn create_delta_storage(
     location: &Url,
-    encoding: QuadStorageEncodingName,
+    encoding: Option<QuadStorageEncodingName>,
     runtime_env: &Arc<RuntimeEnv>,
     session_config: &SessionConfig,
     rdf_fusion_options: &RdfFusionOptions,
@@ -249,15 +251,39 @@ async fn create_delta_storage(
         .with_config(session_config.clone())
         .build();
 
-    Ok(Arc::new(
-        DeltaQuadsStorageBuilder::new()
-            .with_log_store(log_store)
-            .with_load_mode(LoadMode::Load(Box::new(loading_state)))
-            .with_encoding(encoding)
-            .with_log_max_age(rdf_fusion_options.storage.delta.log_max_age)
-            .build()
-            .await?,
-    ))
+    let mut builder = DeltaQuadsStorageBuilder::new()
+        .with_log_store(log_store)
+        .with_load_mode(LoadMode::Load(Box::new(loading_state)))
+        .with_log_max_age(rdf_fusion_options.storage.delta.log_max_age);
+    if let Some(encoding) = encoding {
+        builder = builder.with_encoding(encoding);
+    }
+
+    Ok(Arc::new(builder.build().await?))
+}
+
+/// Parses the optional `--encoding` CLI argument.
+fn parse_encoding(
+    storage: &cli::StorageConfigArgs,
+) -> anyhow::Result<Option<QuadStorageEncodingName>> {
+    storage
+        .encoding
+        .as_deref()
+        .map(QuadStorageEncodingName::from_str)
+        .transpose()
+        .map_err(Into::into)
+}
+
+/// Resolves the storage encoding from CLI arguments, defaulting to `object-id` for `delta-quads`
+/// and `string` for `parquet` when not provided.
+fn resolve_default_encoding(
+    storage: &cli::StorageConfigArgs,
+) -> anyhow::Result<QuadStorageEncodingName> {
+    match (parse_encoding(storage)?, &storage.storage_type) {
+        (Some(encoding), _) => Ok(encoding),
+        (None, cli::QuadStorageType::DeltaQuads) => Ok(QuadStorageEncodingName::ObjectId),
+        (None, cli::QuadStorageType::Parquet) => Ok(QuadStorageEncodingName::String),
+    }
 }
 
 /// Creates an [`RdfFusionContext`] backed by an in-memory quad storage for loading RDF files into
@@ -265,7 +291,7 @@ async fn create_delta_storage(
 fn create_context_for_parquet_load(args: &Args) -> anyhow::Result<RdfFusionContext> {
     let rdf_fusion_options = RdfFusionOptions::from_env()?;
     let runtime_env = build_runtime_env(args, &rdf_fusion_options)?;
-    let encoding = QuadStorageEncodingName::from_str(&args.storage.encoding)?;
+    let encoding = resolve_default_encoding(&args.storage)?;
 
     if matches!(encoding, QuadStorageEncodingName::ObjectId) {
         bail!("ObjectId encoding is not supported for Parquet storage");
@@ -365,7 +391,7 @@ fn storage_cache_memory(
         .context("Invalid object store URL")?;
     let memory = match args.storage.storage_type {
         cli::QuadStorageType::DeltaQuads => {
-            let encoding = QuadStorageEncodingName::from_str(&args.storage.encoding)?;
+            let encoding = resolve_default_encoding(&args.storage)?;
             let object_id_cache = match encoding {
                 QuadStorageEncodingName::ObjectId => {
                     options.storage.delta.object_id_cache_memory()

@@ -277,6 +277,103 @@ class CommandTests(TempDirTestCase):
 
         self.assertNotEqual(result.returncode, 0)
 
+    def test_delta_encoding_detection_and_mismatch(self):
+        # A string-encoded delta store is detected automatically when --encoding is omitted.
+        string_dir = tempfile.mkdtemp(dir=self.dir)
+        run(
+            [
+                "--storage-type",
+                "delta-quads",
+                "--location",
+                string_dir,
+                "--encoding",
+                "string",
+                "load",
+                demo_data("spiderman.ttl"),
+            ]
+        )
+        auto_open = run(
+            [
+                "--storage-type",
+                "delta-quads",
+                "--location",
+                string_dir,
+                "query",
+                COUNT_ALL,
+            ]
+        )
+        self.assertIn(str(SPIDERMAN_QUADS), auto_open.stdout)
+
+        # Opening with the matching encoding succeeds.
+        matching_open = run(
+            [
+                "--storage-type",
+                "delta-quads",
+                "--location",
+                string_dir,
+                "--encoding",
+                "string",
+                "query",
+                COUNT_ALL,
+            ]
+        )
+        self.assertIn(str(SPIDERMAN_QUADS), matching_open.stdout)
+
+        # Opening with a mismatched explicit encoding fails.
+        wrong_open = run(
+            [
+                "--storage-type",
+                "delta-quads",
+                "--location",
+                string_dir,
+                "--encoding",
+                "object-id",
+                "query",
+                COUNT_ALL,
+            ],
+            check=False,
+        )
+        self.assertNotEqual(wrong_open.returncode, 0)
+
+        # A default (object-id) delta store opens without --encoding and rejects --encoding string.
+        oid_storage = self.loaded_delta()
+        self.assertEqual(oid_storage.query_count(COUNT_ALL), SPIDERMAN_QUADS + PARIS_QUADS)
+        wrong_open = run(
+            [
+                "--storage-type",
+                "delta-quads",
+                "--location",
+                oid_storage.location,
+                "--encoding",
+                "string",
+                "query",
+                COUNT_ALL,
+            ],
+            check=False,
+        )
+        self.assertNotEqual(wrong_open.returncode, 0)
+
+    def test_parquet_encoding_detection_and_mismatch(self):
+        # Plain-term Parquet single file and dataset are detected automatically without --encoding.
+        for location in [
+            str(Path(self.dir, "plain.parquet")),
+            str(Path(self.dir, "plain-dataset")) + "/",
+        ]:
+            storage = Storage.parquet(location)
+            storage.run("--encoding", "plain-term", "load", demo_data("spiderman.ttl"))
+            self.assertEqual(storage.query_count(COUNT_ALL), SPIDERMAN_QUADS)
+            matching_open = storage.run("--encoding", "plain-term", "query", COUNT_ALL)
+            self.assertIn(str(SPIDERMAN_QUADS), matching_open.stdout)
+            wrong_open = storage.run("--encoding", "string", "query", COUNT_ALL, check=False)
+            self.assertNotEqual(wrong_open.returncode, 0)
+
+        # A default (string) Parquet file rejects --encoding plain-term.
+        string_storage = Storage.parquet(demo_data("spiderman.parquet"))
+        wrong_open = string_storage.run(
+            "--encoding", "plain-term", "query", COUNT_ALL, check=False
+        )
+        self.assertNotEqual(wrong_open.returncode, 0)
+
 
 class ServeTests(TempDirTestCase):
     """Smoke tests the SPARQL endpoint of `rdf-fusion serve` over HTTP."""
