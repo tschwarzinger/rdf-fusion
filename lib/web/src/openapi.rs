@@ -57,6 +57,7 @@ pub const RDF_XML_EXAMPLE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
     tags(
         (name = "Query", description = "Query the database with SPARQL"),
         (name = "Data", description = "Modify the database"),
+        (name = "Maintenance", description = "Maintain and optimize the database"),
     )
 )]
 pub struct ApiDoc;

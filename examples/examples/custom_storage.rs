@@ -15,7 +15,7 @@ use rdf_fusion::encoding::{EncodingArray, QuadStorageEncoding};
 use rdf_fusion::execution::RdfFusionContextBuilder;
 use rdf_fusion::execution::results::QueryResultsFormat;
 use rdf_fusion::extensions::storage::{
-    QuadStorage, QuadStorageSnapshot, QuadStorageTransaction,
+    OptimizeMode, QuadStorage, QuadStorageSnapshot, QuadStorageTransaction,
 };
 use rdf_fusion::logical::quad_pattern::compute_quad_pattern_filters;
 use rdf_fusion::store::Store;
@@ -103,7 +103,11 @@ impl QuadStorage for VecQuadStorage {
         ))))
     }
 
-    async fn optimize(&self, _state: &SessionState) -> Result<(), StorageError> {
+    async fn optimize(
+        &self,
+        _state: &SessionState,
+        _mode: OptimizeMode,
+    ) -> Result<(), StorageError> {
         Ok(())
     }
 

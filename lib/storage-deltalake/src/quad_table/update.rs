@@ -675,7 +675,7 @@ mod tests {
     use object_store::local::LocalFileSystem;
     use rdf_fusion_common::{GraphName, NamedNode, Quad};
     use rdf_fusion_encoding::{QuadStorageEncodingName, quads_to_plain_term_dataframe};
-    use rdf_fusion_extensions::storage::QuadStorage;
+    use rdf_fusion_extensions::storage::{OptimizeMode, QuadStorage};
     use rdf_fusion_storage::quad_tables::QuadTableName;
     use std::sync::Arc;
     use tempfile::TempDir;
@@ -746,7 +746,10 @@ mod tests {
 
         async fn insert_and_optimize(&self, quads: &[Quad]) {
             self.insert(quads).await;
-            self.storage.optimize(&self.ctx.state()).await.unwrap();
+            self.storage
+                .optimize(&self.ctx.state(), OptimizeMode::Auto)
+                .await
+                .unwrap();
         }
 
         async fn active_file_paths(&self, quad_table_idx: usize) -> Vec<String> {
@@ -972,6 +975,43 @@ mod tests {
         assert_eq!(env.active_file_paths(1).await.len(), 1);
         env.validate().await;
         assert_eq!(env.quad_count().await, 4);
+    }
+
+    #[tokio::test]
+    async fn optimize_full_compacts_when_quad_tables_are_up_to_date() {
+        let env = TestStorage::new(vec![QuadTableName::GSPO, QuadTableName::GPOS]).await;
+
+        // Two small writes with Auto leave 2 active files per quad table (below minor threshold),
+        // and quad tables are already at the latest log version.
+        for i in 1..=2 {
+            env.insert_and_optimize(&[quad(
+                None,
+                &format!("http://ex/s{i}"),
+                "http://ex/p",
+                &format!("http://ex/o{i}"),
+            )])
+            .await;
+        }
+        assert_eq!(env.active_file_paths(0).await.len(), 2);
+        assert_eq!(env.active_file_paths(1).await.len(), 2);
+
+        // Auto optimize again while up-to-date is a no-op because file count is below threshold.
+        env.storage
+            .optimize(&env.ctx.state(), OptimizeMode::Auto)
+            .await
+            .unwrap();
+        assert_eq!(env.active_file_paths(0).await.len(), 2);
+        assert_eq!(env.active_file_paths(1).await.len(), 2);
+
+        // Full optimize compacts all files into 1 file per quad table even with no new log writes.
+        env.storage
+            .optimize(&env.ctx.state(), OptimizeMode::Full)
+            .await
+            .unwrap();
+        assert_eq!(env.active_file_paths(0).await.len(), 1);
+        assert_eq!(env.active_file_paths(1).await.len(), 1);
+        env.validate().await;
+        assert_eq!(env.quad_count().await, 2);
     }
 
     #[tokio::test]

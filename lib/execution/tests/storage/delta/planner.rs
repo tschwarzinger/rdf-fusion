@@ -14,7 +14,7 @@ use rdf_fusion_common::{
 };
 use rdf_fusion_encoding::{QuadStorageEncodingName, quads_to_plain_term_dataframe};
 use rdf_fusion_execution::RdfFusionPlanner;
-use rdf_fusion_extensions::storage::{QuadStorage, QuadStorageSnapshot};
+use rdf_fusion_extensions::storage::{OptimizeMode, QuadStorage, QuadStorageSnapshot};
 use rdf_fusion_logical::ActiveGraph;
 use rdf_fusion_logical::quad_pattern::QuadPatternNode;
 use rdf_fusion_storage::quad_tables::QuadTableName;
@@ -349,7 +349,10 @@ impl PlannerTestContext {
     /// Inserts quads directly into the storage as a new transaction and optimizes the storage.
     async fn with_existing_quads(self, quads: &[Quad]) -> Self {
         self.insert(quads).await;
-        self.storage.optimize(&self.session.state()).await.unwrap();
+        self.storage
+            .optimize(&self.session.state(), OptimizeMode::Auto)
+            .await
+            .unwrap();
         self
     }
 

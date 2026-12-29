@@ -16,7 +16,7 @@ use rdf_fusion_common::quads::{COL_GRAPH, COL_OBJECT, COL_PREDICATE, COL_SUBJECT
 use rdf_fusion_encoding::EncodingArray;
 use rdf_fusion_encoding::QuadStorageEncodingName;
 use rdf_fusion_encoding::plain_term::{PlainTermArrayElementBuilder, PlainTermEncoding};
-use rdf_fusion_extensions::storage::QuadStorage;
+use rdf_fusion_extensions::storage::{OptimizeMode, QuadStorage};
 use rdf_fusion_storage::quad_tables::QuadTableName;
 use rdf_fusion_storage_deltalake::DeltaQuadsStorage;
 use rdf_fusion_storage_deltalake::{DeltaQuadsStorageBuilder, LoadMode};
@@ -118,7 +118,10 @@ async fn test_reload_storage_with_quad_table_and_optimize() {
             Arc::clone(&storage) as Arc<dyn QuadStorage>,
             Arc::clone(&log_store),
         );
-        storage.optimize(&ctx.state()).await.unwrap();
+        storage
+            .optimize(&ctx.state(), OptimizeMode::Auto)
+            .await
+            .unwrap();
     }
 
     // 2. Reload, add more data, and optimize again
@@ -135,7 +138,10 @@ async fn test_reload_storage_with_quad_table_and_optimize() {
             Arc::clone(&storage) as Arc<dyn QuadStorage>,
             Arc::clone(&log_store),
         );
-        storage.optimize(&ctx.state()).await.unwrap();
+        storage
+            .optimize(&ctx.state(), OptimizeMode::Auto)
+            .await
+            .unwrap();
         assert_eq!(storage.log().version().await, 2);
     }
 }

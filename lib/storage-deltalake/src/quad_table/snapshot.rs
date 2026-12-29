@@ -109,7 +109,7 @@ mod tests {
         Variable,
     };
     use rdf_fusion_encoding::{QuadStorageEncodingName, quads_to_plain_term_dataframe};
-    use rdf_fusion_extensions::storage::QuadStorage;
+    use rdf_fusion_extensions::storage::{OptimizeMode, QuadStorage};
     use rdf_fusion_storage::quad_tables::QuadTableName;
     use tokio::runtime::Handle;
     use url::Url;
@@ -256,7 +256,7 @@ mod tests {
 
         // Update quad tables
         let state = session_context.state();
-        storage.optimize(&state).await.unwrap();
+        storage.optimize(&state, OptimizeMode::Auto).await.unwrap();
 
         let quad_table = Arc::clone(&storage.quad_tables()[0]);
         assert_quad_count(session_context, quad_table, 2).await;

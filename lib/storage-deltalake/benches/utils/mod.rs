@@ -10,7 +10,7 @@ use deltalake::logstore::{IORuntime, StorageConfig, logstore_with};
 use object_store::local::LocalFileSystem;
 use rdf_fusion_common::config::RdfFusionOptions;
 use rdf_fusion_encoding::{QuadStorageEncoding, QuadStorageEncodingName};
-use rdf_fusion_extensions::storage::QuadStorage;
+use rdf_fusion_extensions::storage::{OptimizeMode, QuadStorage};
 use rdf_fusion_storage::quad_tables::QuadTableName;
 use rdf_fusion_storage_deltalake::{
     DeltaQuadsStorage, DeltaQuadsStorageBuilder, LoadMode,
@@ -171,7 +171,7 @@ pub async fn apply_delta_and_optimize(
         }
     }
     tx.commit().await.unwrap();
-    storage.optimize(&state).await.unwrap();
+    storage.optimize(&state, OptimizeMode::Auto).await.unwrap();
 }
 
 /// Generates delta batches for either an addition (interleaved with the base keyspace and

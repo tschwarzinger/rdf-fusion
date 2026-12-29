@@ -22,7 +22,7 @@ use rdf_fusion_common::{Dataset, GraphNameRef, NamedOrBlankNode, StorageError};
 use rdf_fusion_encoding::QuadStorageEncoding;
 use rdf_fusion_encoding::object_id::ObjectIdDictionary;
 use rdf_fusion_extensions::storage::{
-    QuadStorage, QuadStorageSnapshot, QuadStorageTransaction,
+    OptimizeMode, QuadStorage, QuadStorageSnapshot, QuadStorageTransaction,
 };
 use std::collections::HashSet;
 use std::sync::{Arc, RwLock};
@@ -121,7 +121,11 @@ impl QuadStorage for MemoryQuadStorage {
         )))
     }
 
-    async fn optimize(&self, _state: &SessionState) -> Result<(), StorageError> {
+    async fn optimize(
+        &self,
+        _state: &SessionState,
+        _mode: OptimizeMode,
+    ) -> Result<(), StorageError> {
         Ok(())
     }
 

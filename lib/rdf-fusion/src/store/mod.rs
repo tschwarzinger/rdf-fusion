@@ -34,6 +34,7 @@ mod dump;
 
 use datafusion::error::DataFusionError;
 pub use dump::{DumpEncoding, RdfDumpOptions, TripleFallbackStrategy};
+pub use rdf_fusion_extensions::storage::OptimizeMode;
 
 use crate::error::{LoaderError, SerializerError};
 use crate::options::{query_options_to_parser, update_options_to_parser};
@@ -969,13 +970,24 @@ impl Store {
         Ok(true)
     }
 
-    /// Optimizes the database for future workload.
+    /// Optimizes the database for future workloads using [`OptimizeMode::Auto`].
     ///
-    /// Useful to call after a batch upload or another similar operation. Usually
+    /// Useful to call after a batch upload or another similar operation. See
+    /// [`Self::optimize_with_mode`] to control the optimization strategy explicitly.
     pub async fn optimize(&self) -> Result<(), StorageError> {
+        self.optimize_with_mode(OptimizeMode::Auto).await
+    }
+
+    /// Optimizes the database for future workloads using the given [`OptimizeMode`].
+    ///
+    /// Useful to call after a batch upload or another similar operation.
+    pub async fn optimize_with_mode(
+        &self,
+        mode: OptimizeMode,
+    ) -> Result<(), StorageError> {
         self.context
             .storage()
-            .optimize(&self.context.session_context().state())
+            .optimize(&self.context.session_context().state(), mode)
             .await
     }
 

@@ -1,5 +1,5 @@
 #![allow(clippy::print_stderr, clippy::cast_precision_loss, clippy::use_debug)]
-use crate::cli::{Args, Command};
+use crate::cli::{Args, Command, OptimizeModeArg};
 use anyhow::{Context, bail};
 use clap::Parser;
 use datafusion::datasource::object_store::ObjectStoreRegistry;
@@ -23,7 +23,7 @@ use rdf_fusion::execution::{
 };
 use rdf_fusion::storage::delta::{DeltaQuadsStorageBuilder, LoadMode};
 use rdf_fusion::storage::parquet::ParquetQuadStorage;
-use rdf_fusion::store::Store;
+use rdf_fusion::store::{OptimizeMode, Store};
 use rdf_fusion_extensions::storage::QuadStorage;
 use std::env;
 use std::num::NonZeroUsize;
@@ -108,9 +108,13 @@ pub async fn main() -> anyhow::Result<()> {
                 }
             }
         }
-        Command::Optimize => {
+        Command::Optimize { mode } => {
             let store = create_store(&args).await?;
-            commands::optimize::optimize(store).await
+            let mode = match mode {
+                OptimizeModeArg::Auto => OptimizeMode::Auto,
+                OptimizeModeArg::Full => OptimizeMode::Full,
+            };
+            commands::optimize::optimize(store, mode).await
         }
         Command::Query {
             query,

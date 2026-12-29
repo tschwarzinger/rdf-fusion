@@ -1,10 +1,10 @@
-use rdf_fusion::store::Store;
+use rdf_fusion::store::{OptimizeMode, Store};
 use tracing::info;
 
 /// Optimizes a store.
-pub async fn optimize(store: Store) -> anyhow::Result<()> {
-    info!("Optimizing database ....");
-    store.optimize().await?;
+pub async fn optimize(store: Store, mode: OptimizeMode) -> anyhow::Result<()> {
+    info!("Optimizing database ({mode:?}) ....");
+    store.optimize_with_mode(mode).await?;
     info!("Database optimized.");
     Ok(())
 }

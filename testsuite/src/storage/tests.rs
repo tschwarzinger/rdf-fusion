@@ -6,7 +6,7 @@ use rdf_fusion::common::{GraphName, Literal, NamedNode, NamedOrBlankNode, Quad, 
 use rdf_fusion::encoding::EncodingScalar;
 use rdf_fusion::encoding::quads_to_plain_term_dataframe;
 use rdf_fusion::execution::RdfFusionContextBuilder;
-use rdf_fusion::extensions::storage::QuadStorage;
+use rdf_fusion::extensions::storage::{OptimizeMode, QuadStorage};
 use std::slice;
 use std::sync::Arc;
 
@@ -282,14 +282,18 @@ pub async fn optimize(storage: Arc<dyn QuadStorage>) -> Result<()> {
         .insert(quads_to_plain_term_dataframe(&ctx, &[example_quad()]))
         .await?;
     transaction.commit().await?;
-    storage.optimize(&ctx.state()).await?;
+    storage.optimize(&ctx.state(), OptimizeMode::Auto).await?;
+    storage.validate(&ctx.state()).await?;
+    storage.optimize(&ctx.state(), OptimizeMode::Full).await?;
     storage.validate(&ctx.state()).await?;
     Ok(())
 }
 
 pub async fn optimize_empty(storage: Arc<dyn QuadStorage>) -> Result<()> {
     let ctx = create_session_context(&storage).await;
-    storage.optimize(&ctx.state()).await?;
+    storage.optimize(&ctx.state(), OptimizeMode::Auto).await?;
+    storage.validate(&ctx.state()).await?;
+    storage.optimize(&ctx.state(), OptimizeMode::Full).await?;
     storage.validate(&ctx.state()).await?;
     Ok(())
 }

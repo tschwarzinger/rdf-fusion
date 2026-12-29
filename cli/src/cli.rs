@@ -60,6 +60,15 @@ pub enum QuadStorageType {
     Parquet,
 }
 
+#[derive(Debug, Clone, Copy, Default, clap::ValueEnum)]
+pub enum OptimizeModeArg {
+    /// Automatically chooses an appropriate optimization strategy.
+    #[default]
+    Auto,
+    /// Forces a full optimization of the database.
+    Full,
+}
+
 #[derive(Subcommand, Debug, Clone)]
 pub enum Command {
     /// Start RDF Fusion HTTP server in read-write mode
@@ -96,7 +105,11 @@ pub enum Command {
         inputs: Vec<String>,
     },
     /// Optimizes the database.
-    Optimize,
+    Optimize {
+        /// The optimization mode to use.
+        #[arg(long, value_enum, default_value_t = OptimizeModeArg::Auto)]
+        mode: OptimizeModeArg,
+    },
     /// Export the database to an RDF data dump.
     Dump {
         /// The location where the dump should be written.

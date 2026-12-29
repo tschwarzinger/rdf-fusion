@@ -6,7 +6,7 @@ use crate::storage::switch::{SwitchTest, quad, test_quads};
 use insta::assert_snapshot;
 use rdf_fusion_common::{GraphName, Literal, NamedNode, Quad};
 use rdf_fusion_encoding::{QuadStorageEncodingName, quads_to_plain_term_dataframe};
-use rdf_fusion_extensions::storage::QuadStorage;
+use rdf_fusion_extensions::storage::{OptimizeMode, QuadStorage};
 use rdf_fusion_storage_deltalake::{DeltaQuadsStorage, DeltaQuadsStorageBuilder};
 use std::sync::Arc;
 use url::Url;
@@ -117,7 +117,7 @@ async fn create_switch_test() -> (SwitchTest, Arc<DeltaQuadsStorage>) {
     let test = SwitchTest::new(context, Arc::clone(&storage) as _);
     insert(&test, &storage, &test_quads()).await;
     storage
-        .optimize(&test.writing_session().state())
+        .optimize(&test.writing_session().state(), OptimizeMode::Auto)
         .await
         .unwrap();
     (test, storage)

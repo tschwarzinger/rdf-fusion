@@ -114,6 +114,7 @@ class Server:
         self.base_url = f"http://127.0.0.1:{self.port}"
         self.query_url = f"{self.base_url}/repositories/default/query"
         self.data_url = f"{self.base_url}/repositories/default/data"
+        self.optimize_url = f"{self.base_url}/repositories/default/optimize"
         self.log_file = tempfile.NamedTemporaryFile(prefix="rdf-fusion-serve-", suffix=".log")
         self.process = subprocess.Popen(
             [str(BIN), *storage.args("serve", "--bind", f"127.0.0.1:{self.port}", *args)],
@@ -179,6 +180,12 @@ class Server:
         headers = {"Content-Type": content_type, "Accept": accept}
         return self.request(self.query_url, data=body, headers=headers)
 
+    def post_optimize(self, mode: str | None = None) -> tuple[int, str]:
+        url = self.optimize_url
+        if mode is not None:
+            url = f"{url}?{urllib.parse.urlencode({'mode': mode})}"
+        return self.request(url, data=b"")
+
 
 def free_port() -> int:
     """Asks the OS for a free port. Another process could claim it before the server binds it,
@@ -233,6 +240,7 @@ class CommandTests(TempDirTestCase):
         storage = self.loaded_delta()
 
         storage.run("optimize")
+        storage.run("optimize", "--mode", "full")
 
         self.assertEqual(storage.query_count(COUNT_ALL), SPIDERMAN_QUADS + PARIS_QUADS)
 
@@ -423,11 +431,20 @@ class ServeTests(TempDirTestCase):
     def test_serve_memory_with_data_upload(self):
         with Server(Storage("delta-quads", "memory:///")) as server:
             status, body = server.request(
-                server.data_url,
+                f"{server.data_url}?optimize=none",
                 data=Path(demo_data("spiderman.ttl")).read_bytes(),
                 headers={"Content-Type": "text/turtle"},
             )
-            self.assertIn(status, (200, 204), f"{body}\n{server.log()}")
+            self.assertEqual(status, 204, f"{body}\n{server.log()}")
+
+            status, body = server.post_optimize()
+            self.assertEqual(status, 204, f"{body}\n{server.log()}")
+
+            status, body = server.post_optimize("full")
+            self.assertEqual(status, 204, f"{body}\n{server.log()}")
+
+            status, _ = server.post_optimize("invalid")
+            self.assertEqual(status, 400, server.log())
 
             self.smoke_test_endpoint(server)
 
