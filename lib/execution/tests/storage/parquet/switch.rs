@@ -133,7 +133,7 @@ async fn test_switch_looks_up_many_values_in_planned_table() {
     scans:
       [?pub ex:authoredBy ?author] (no dynamic filter) -> none
       [?author ex:name ?name] (filter: no IN list) -> [kept: the dynamic filter has no IN list]
-      [?other ex:name ?name] (filter: object IN) -> [switched to Native(GPOS) for 153 values of object, reading 42 instead of 199 pages]
+      [?other ex:name ?name] (filter: object IN) -> [switched to Native(GPOS) for 32 values of object, reading 42 instead of 199 pages]
     ");
     // The bytes include the other scans, which do not change.
     run.assert_scanned_less_by(1);

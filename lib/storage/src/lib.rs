@@ -9,6 +9,7 @@
 //! Contains shared building blocks for the storage layer implementations of [RDF Fusion](https://docs.rs/rdf-fusion/).
 
 pub mod block_cache;
+pub mod dynamic_filter;
 pub mod memory;
 #[cfg(unix)]
 pub mod os_page_cache;

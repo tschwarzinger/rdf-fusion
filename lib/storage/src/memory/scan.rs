@@ -1,5 +1,6 @@
 //! Scanning the quads of a [`MemoryQuadStorageSnapshot`] that match a [`QuadPattern`].
 
+use crate::dynamic_filter::in_list_conditions;
 use crate::memory::MemoryQuadStorageSnapshot;
 use datafusion::arrow::array::{ArrayRef, RecordBatch, RecordBatchOptions};
 use datafusion::arrow::compute::filter_record_batch;
@@ -13,7 +14,7 @@ use datafusion::common::{Result as DFResult, Statistics};
 use datafusion::execution::TaskContext;
 use datafusion::logical_expr::Operator;
 use datafusion::physical_expr::expressions::{
-    BinaryExpr, Column, DynamicFilterPhysicalExpr, InListExpr, Literal,
+    BinaryExpr, Column, DynamicFilterPhysicalExpr, Literal,
 };
 use datafusion::physical_expr::{EquivalenceProperties, Partitioning, PhysicalExpr};
 use datafusion::physical_plan::coop::make_cooperative;
@@ -43,6 +44,7 @@ use rdf_fusion_encoding::{
     EncodingArray, QuadStorageEncoding, TermDecoder, TermEncoding,
 };
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::fmt::{Display, Formatter};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -625,22 +627,29 @@ impl MemoryQuadScan {
             }
 
             // A dynamic filter of a hash join is `<bounds> AND <membership>`, where the membership
-            // check is either an `IN` list or a hash table lookup. If an `IN` list is applied as
-            // lookups, the remaining conjuncts (the bounds) are implied and the filter must not be
-            // evaluated again.
-            let mut applied = false;
-            for (column, terms) in in_list_terms(&filter) {
-                let Some((component, _)) = self.columns.get(column) else {
+            // check is either an `IN` list or a hash table lookup. If a single-column `IN` list is
+            // applied as lookups, the remaining conjuncts (the bounds) are implied and the filter
+            // must not be evaluated again. For multi-column (`struct`) or partitioned (`CASE`)
+            // filters, the lookups are a superset so the filter is kept as a residual check.
+            let mut fully_applied = false;
+            for condition in in_list_conditions(&filter, usize::MAX) {
+                let Some((component, _)) = self.columns.get(condition.column_index)
+                else {
                     continue;
                 };
-                applied = true;
+                let Some(terms) = decode_terms(condition.values) else {
+                    continue;
+                };
+                if condition.pruned_on_open {
+                    fully_applied = true;
+                }
                 self.lookups = std::mem::take(&mut self.lookups)
                     .into_iter()
                     .flat_map(|constants| constants.restrict(*component, &terms))
                     .collect();
             }
 
-            if !applied {
+            if !fully_applied {
                 residual.push(filter);
             }
         }
@@ -715,41 +724,6 @@ impl PatternConstants {
     }
 }
 
-/// Returns the columns and their (distinct) terms of the `column IN (terms)` conjuncts of `expr`.
-fn in_list_terms(expr: &Arc<dyn PhysicalExpr>) -> Vec<(usize, Vec<Term>)> {
-    if let Some(binary) = expr.downcast_ref::<BinaryExpr>() {
-        if *binary.op() != Operator::And {
-            return Vec::new();
-        }
-        let mut result = in_list_terms(binary.left());
-        result.extend(in_list_terms(binary.right()));
-        return result;
-    }
-
-    let Some(in_list) = expr.downcast_ref::<InListExpr>() else {
-        return Vec::new();
-    };
-    let Some(column) = in_list.expr().downcast_ref::<Column>() else {
-        return Vec::new();
-    };
-    if in_list.negated() {
-        return Vec::new();
-    }
-    let values = in_list
-        .list()
-        .iter()
-        .map(|value| {
-            value
-                .downcast_ref::<Literal>()
-                .map(|literal| literal.value().clone())
-        })
-        .collect::<Option<Vec<_>>>();
-    let Some(terms) = values.and_then(decode_terms) else {
-        return Vec::new();
-    };
-    vec![(column.index(), terms)]
-}
-
 /// Decodes the distinct (non-null) terms of plain term `values`.
 fn decode_terms(values: Vec<ScalarValue>) -> Option<Vec<Term>> {
     if values.is_empty() {
@@ -757,11 +731,12 @@ fn decode_terms(values: Vec<ScalarValue>) -> Option<Vec<Term>> {
     }
     let array = ScalarValue::iter_to_array(values).ok()?;
     let array = PLAIN_TERM_ENCODING.try_new_array(array).ok()?;
-    let mut terms: Vec<Term> = Vec::new();
+    let mut seen = HashSet::new();
+    let mut terms = Vec::new();
     for term in DefaultPlainTermDecoder::decode_terms(&array).flatten() {
         let term = Term::from(term);
         // Duplicate lookups would produce duplicate quads.
-        if !terms.contains(&term) {
+        if seen.insert(term.clone()) {
             terms.push(term);
         }
     }
