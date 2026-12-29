@@ -4,7 +4,7 @@ use crate::paths::PropertyPathNode;
 use crate::quad_pattern::QuadPatternNode;
 use crate::{RdfFusionExprBuilderContext, RdfFusionLogicalPlanBuilder};
 use datafusion::arrow::datatypes::{Field, Fields};
-use datafusion::common::{DFSchema, DataFusionError};
+use datafusion::common::{DFSchema, DataFusionError, plan_err};
 use datafusion::logical_expr::builder::project;
 use datafusion::logical_expr::select_expr::SelectExpr;
 use datafusion::logical_expr::{
@@ -168,16 +168,33 @@ impl RdfFusionLogicalPlanBuilderContext {
     /// Creates a new [RdfFusionLogicalPlanBuilder] that holds the given VALUES as RDF terms.
     ///
     /// The [PlainTermEncoding](rdf_fusion_encoding::plain_term::PlainTermEncoding) is used for
-    /// encoding the terms.
+    /// encoding the terms. Each variable's field is nullable if and only if at least one binding
+    /// row has `None` (`UNDEF`) for that variable.
     pub fn create_values(
         &self,
         variables: &[Variable],
         bindings: &[Vec<Option<GroundTerm>>],
     ) -> DFResult<RdfFusionLogicalPlanBuilder> {
+        for solution in bindings {
+            if solution.len() != variables.len() {
+                return plan_err!(
+                    "VALUES row has {} values, expected {}",
+                    solution.len(),
+                    variables.len()
+                );
+            }
+        }
+
         let fields = variables
             .iter()
-            .map(|v| {
-                Field::new(v.as_str(), PLAIN_TERM_ENCODING.data_type().clone(), true)
+            .enumerate()
+            .map(|(idx, v)| {
+                let nullable = bindings.iter().any(|row| row[idx].is_none());
+                Field::new(
+                    v.as_str(),
+                    PLAIN_TERM_ENCODING.data_type().clone(),
+                    nullable,
+                )
             })
             .collect::<Fields>();
         let schema = DFSchema::from_unqualified_fields(fields, HashMap::new())?;
@@ -334,4 +351,104 @@ fn column_or_literal(term: Option<impl Into<Term>>, col_name: &str) -> DFResult<
         })
         .transpose()?
         .unwrap_or_else(|| col(col_name)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rdf_fusion_encoding::string::STRING_ENCODING;
+    use rdf_fusion_encoding::typed_family::TypedFamilyEncoding;
+    use rdf_fusion_functions::registry::DefaultRdfFusionFunctionRegistry;
+
+    fn make_builder_context() -> RdfFusionLogicalPlanBuilderContext {
+        let encodings = RdfFusionEncodings::new(
+            Arc::clone(&PLAIN_TERM_ENCODING),
+            Arc::new(TypedFamilyEncoding::default()),
+            None,
+            Arc::clone(&STRING_ENCODING),
+        );
+        let registry = Arc::new(DefaultRdfFusionFunctionRegistry::new(encodings.clone()));
+        let ctx = RdfFusionContextView::new(
+            registry,
+            encodings,
+            QuadStorageEncoding::PlainTerm,
+        );
+        RdfFusionLogicalPlanBuilderContext::new(ctx)
+    }
+
+    fn example_iri(local_name: &str) -> GroundTerm {
+        GroundTerm::NamedNode(NamedNode::new_unchecked(format!(
+            "http://example.org/{local_name}"
+        )))
+    }
+
+    fn try_values_plan(
+        variables: &[&str],
+        rows: &[&[Option<&str>]],
+    ) -> DFResult<LogicalPlan> {
+        let ctx = make_builder_context();
+        let vars: Vec<Variable> = variables
+            .iter()
+            .map(|name| Variable::new_unchecked(*name))
+            .collect();
+        let bindings: Vec<Vec<Option<GroundTerm>>> = rows
+            .iter()
+            .map(|row| row.iter().map(|value| value.map(example_iri)).collect())
+            .collect();
+        ctx.create_values(&vars, &bindings)?.build()
+    }
+
+    fn values_plan(variables: &[&str], rows: &[&[Option<&str>]]) -> LogicalPlan {
+        try_values_plan(variables, rows).unwrap()
+    }
+
+    fn assert_field_nullability(plan: &LogicalPlan, expected: &[(&str, bool)]) {
+        let actual: Vec<(&str, bool)> = plan
+            .schema()
+            .fields()
+            .iter()
+            .map(|field| (field.name().as_str(), field.is_nullable()))
+            .collect();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn create_values_non_nullable_when_no_undef() {
+        let plan = values_plan(
+            &["x", "y"],
+            &[&[Some("a"), Some("b")], &[Some("c"), Some("d")]],
+        );
+        assert_field_nullability(&plan, &[("x", false), ("y", false)]);
+    }
+
+    #[test]
+    fn create_values_mixed_nullability_per_column() {
+        let plan = values_plan(
+            &["x", "y", "z"],
+            &[&[Some("a"), None, None], &[Some("c"), Some("d"), None]],
+        );
+        assert_field_nullability(&plan, &[("x", false), ("y", true), ("z", true)]);
+    }
+
+    #[test]
+    fn create_values_empty_bindings_are_non_nullable() {
+        let plan = values_plan(&["x", "y"], &[]);
+        assert!(matches!(plan, LogicalPlan::EmptyRelation(_)));
+        assert_field_nullability(&plan, &[("x", false), ("y", false)]);
+    }
+
+    #[test]
+    fn create_values_empty_variables() {
+        let empty_rows = values_plan(&[], &[]);
+        assert_field_nullability(&empty_rows, &[]);
+
+        let one_empty_row = values_plan(&[], &[&[]]);
+        assert_field_nullability(&one_empty_row, &[]);
+    }
+
+    #[test]
+    fn create_values_mismatched_row_length_errors() {
+        let result = try_values_plan(&["x", "y"], &[&[Some("a")]]);
+        assert!(result.is_err());
+    }
 }
