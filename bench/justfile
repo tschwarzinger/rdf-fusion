@@ -4,6 +4,10 @@ set unstable := true
 prepare-benches-tests: (prepare-bsbm "1000") prepare-go
     @echo "BSBM use cases share the data"
 
+# Runs the tests of the benchmarks in an optimized build (requires `prepare-benches-tests`)
+test profile="test-optimized":
+    cargo test --package rdf-fusion-bench --profile {{ profile }}
+
 prepare-benches: (prepare-bsbm "1000") (prepare-bsbm "10000") (prepare-dblp "100k") (prepare-dblp "1m") prepare-go
     @echo "BSBM use cases share the data"
 

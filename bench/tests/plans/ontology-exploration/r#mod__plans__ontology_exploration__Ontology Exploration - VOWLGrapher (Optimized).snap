@@ -1,0 +1,700 @@
+---
+source: bench/tests/plans/ontology_exploration.rs
+expression: "&explanation.optimized_logical_plan.to_string()"
+---
+Projection: id, nodeType, target, label
+  Sort: AS_SORTABLE_BYTES(weight) ASC NULLS FIRST
+    Projection: id, nodeType, target, label, IF(BOOLEAN_AS_TERM(nodeType = Struct({term_type:0,value:http://www.w3.org/2002/07/owl#Ontology,data_type:,language_tag:})), Union 5:4:0, IF(BOOLEAN_AS_TERM(nodeType = Struct({term_type:0,value:http://www.w3.org/2002/07/owl#Class,data_type:,language_tag:}) OR target = Struct({term_type:0,value:http://www.w3.org/2002/07/owl#Axiom,data_type:,language_tag:})), Union 5:4:1, Union 5:4:2)) AS weight
+      Union
+        Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS label
+          DecodeObjectIds: columns=[target]
+            Union
+              Projection: id, nodeType, Int64(NULL) AS target, Struct({term_type:,value:,data_type:,language_tag:}) AS named, Struct({term_type:,value:,data_type:,language_tag:}) AS anon, Int64(NULL) AS base, Int64(NULL) AS list, Int64(NULL) AS owner, Struct({term_type:,value:,data_type:,language_tag:}) AS connector
+                LeftAnti Join: id = __correlated_sq_1.__inner__id
+                  Projection: id, Struct({term_type:2,value:blanknode,data_type:http://www.w3.org/2001/XMLSchema#string,language_tag:}) AS nodeType
+                    Union
+                      Filter: NOT EBV(isIRI(ENC_TF(id)))
+                        DecodeObjectIds: columns=[id]
+                          QuadPattern: triple_pattern=[?id <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Class>]
+                      Filter: NOT EBV(isIRI(ENC_TF(id)))
+                        DecodeObjectIds: columns=[id]
+                          QuadPattern: triple_pattern=[?id <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Restriction>]
+                  SubqueryAlias: __correlated_sq_1
+                    Projection: id AS __inner__id
+                      DecodeObjectIds: columns=[id]
+                        Filter: EBV(isIRI(ENC_TF(named)))
+                          DecodeObjectIds: columns=[named]
+                            Projection: lhs.named AS named, lhs.id AS id, rhs.u AS u, rhs.i AS i, rhs.c AS c, rhs.d AS d
+                              Inner Join: lhs.id = rhs.id
+                                SubqueryAlias: lhs
+                                  QuadPattern: triple_pattern=[?named <http://www.w3.org/2000/01/rdf-schema#subClassOf> ?id]
+                                SubqueryAlias: rhs
+                                  Union
+                                    Projection: id, u, Int64(NULL) AS i, Int64(NULL) AS c, Int64(NULL) AS d
+                                      QuadPattern: triple_pattern=[?id <http://www.w3.org/2002/07/owl#unionOf> ?u]
+                                    Projection: id, Int64(NULL) AS u, i, Int64(NULL) AS c, Int64(NULL) AS d
+                                      QuadPattern: triple_pattern=[?id <http://www.w3.org/2002/07/owl#intersectionOf> ?i]
+                                    Projection: id, Int64(NULL) AS u, Int64(NULL) AS i, c, Int64(NULL) AS d
+                                      QuadPattern: triple_pattern=[?id <http://www.w3.org/2002/07/owl#complementOf> ?c]
+                                    Projection: id, Int64(NULL) AS u, Int64(NULL) AS i, Int64(NULL) AS c, d
+                                      QuadPattern: triple_pattern=[?id <http://www.w3.org/2002/07/owl#disjointUnionOf> ?d]
+              Projection: id, nodeType, Int64(NULL) AS target, Struct({term_type:,value:,data_type:,language_tag:}) AS named, Struct({term_type:,value:,data_type:,language_tag:}) AS anon, Int64(NULL) AS base, Int64(NULL) AS list, Int64(NULL) AS owner, Struct({term_type:,value:,data_type:,language_tag:}) AS connector
+                Filter: EBV(isIRI(ENC_TF(id)))
+                  DecodeObjectIds: columns=[id]
+                    Projection: id, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#Class,data_type:,language_tag:}) AS nodeType
+                      QuadPattern: triple_pattern=[?id <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Class>]
+              Projection: id, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#complementOf,data_type:,language_tag:}) AS nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS named, Struct({term_type:,value:,data_type:,language_tag:}) AS anon, Int64(NULL) AS base, Int64(NULL) AS list, Int64(NULL) AS owner, Struct({term_type:,value:,data_type:,language_tag:}) AS connector
+                LeftAnti Join: id = __correlated_sq_2.__inner__id
+                  DecodeObjectIds: columns=[id]
+                    QuadPattern: triple_pattern=[?id <http://www.w3.org/2002/07/owl#complementOf> ?target]
+                  SubqueryAlias: __correlated_sq_2
+                    Projection: id AS __inner__id
+                      Filter: EBV(isIRI(ENC_TF(named))) AND NOT EBV(isIRI(ENC_TF(id)))
+                        DecodeObjectIds: columns=[id, named]
+                          QuadPattern: triple_pattern=[?named <http://www.w3.org/2000/01/rdf-schema#subClassOf> ?id]
+              Projection: id, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#complementOf,data_type:,language_tag:}) AS nodeType, target, named, anon, Int64(NULL) AS base, Int64(NULL) AS list, Int64(NULL) AS owner, Struct({term_type:,value:,data_type:,language_tag:}) AS connector
+                Filter: EBV(isIRI(ENC_TF(named))) AND NOT EBV(isIRI(ENC_TF(anon)))
+                  DecodeObjectIds: columns=[anon]
+                    Projection: named, anon, target, named AS id
+                      BasicGraphPattern: columns_to_decode=[named], 
+                        QuadPattern: triple_pattern=[?named <http://www.w3.org/2000/01/rdf-schema#subClassOf> ?anon]
+                        QuadPattern: triple_pattern=[?anon <http://www.w3.org/2002/07/owl#complementOf> ?target]
+              Projection: id, nodeType, Int64(NULL) AS target, Struct({term_type:,value:,data_type:,language_tag:}) AS named, Struct({term_type:,value:,data_type:,language_tag:}) AS anon, Int64(NULL) AS base, Int64(NULL) AS list, Int64(NULL) AS owner, Struct({term_type:,value:,data_type:,language_tag:}) AS connector
+                DecodeObjectIds: columns=[id]
+                  Projection: id, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#DeprecatedClass,data_type:,language_tag:}) AS nodeType
+                    QuadPattern: triple_pattern=[?id <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#DeprecatedClass>]
+              Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS named, Struct({term_type:,value:,data_type:,language_tag:}) AS anon, Int64(NULL) AS base, Int64(NULL) AS list, Int64(NULL) AS owner, Struct({term_type:,value:,data_type:,language_tag:}) AS connector
+                DecodeObjectIds: columns=[id]
+                  Projection: id, target, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#equivalentClass,data_type:,language_tag:}) AS nodeType
+                    QuadPattern: triple_pattern=[?id <http://www.w3.org/2002/07/owl#equivalentClass> ?target]
+              Projection: id, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#disjointUnionOf,data_type:,language_tag:}) AS nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS named, Struct({term_type:,value:,data_type:,language_tag:}) AS anon, Int64(NULL) AS base, Int64(NULL) AS list, Int64(NULL) AS owner, Struct({term_type:,value:,data_type:,language_tag:}) AS connector
+                LeftAnti Join: id = __correlated_sq_3.__inner__id
+                  Filter: target != Int64(3818)
+                    DecodeObjectIds: columns=[id]
+                      Projection: lhs._source AS id, rhs._target AS target
+                        Inner Join: lhs._target = rhs._source
+                          SubqueryAlias: lhs
+                            Projection: _source, _target
+                              Aggregate: groupBy=[[_graph, _source, _mid, _target]], aggr=[[]]
+                                Union
+                                  Projection: Int64(NULL) AS _graph, subject AS _source, object AS _mid, object AS _target
+                                    QuadPattern: triple_pattern=[?subject <http://www.w3.org/2002/07/owl#disjointUnionOf> ?object]
+                                  Projection: lhs._graph AS _graph, lhs._source AS _source, lhs._target AS _mid, rhs._target AS _target
+                                    Inner Join: lhs._target = rhs._source
+                                      SubqueryAlias: lhs
+                                        Projection: Int64(NULL) AS _graph, subject AS _source, object AS _target
+                                          QuadPattern: triple_pattern=[?subject <http://www.w3.org/2002/07/owl#disjointUnionOf> ?object]
+                                      SubqueryAlias: rhs
+                                        Projection: _source, _target
+                                          KleenePlusPath:
+                                            Projection: Int64(NULL) AS _graph, subject AS _source, object AS _target
+                                              QuadPattern: triple_pattern=[?subject <http://www.w3.org/1999/02/22-rdf-syntax-ns#rest> ?object]
+                          SubqueryAlias: rhs
+                            Projection: subject AS _source, object AS _target
+                              QuadPattern: triple_pattern=[?subject <http://www.w3.org/1999/02/22-rdf-syntax-ns#first> ?object]
+                  SubqueryAlias: __correlated_sq_3
+                    Projection: id AS __inner__id
+                      Filter: EBV(isIRI(ENC_TF(named))) AND NOT EBV(isIRI(ENC_TF(id)))
+                        DecodeObjectIds: columns=[id, named]
+                          QuadPattern: triple_pattern=[?named <http://www.w3.org/2000/01/rdf-schema#subClassOf> ?id]
+              Projection: id, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#disjointUnionOf,data_type:,language_tag:}) AS nodeType, target, named, anon, Int64(NULL) AS base, Int64(NULL) AS list, Int64(NULL) AS owner, Struct({term_type:,value:,data_type:,language_tag:}) AS connector
+                Filter: target != Int64(3818) AND EBV(isIRI(ENC_TF(named))) AND NOT EBV(isIRI(ENC_TF(anon)))
+                  DecodeObjectIds: columns=[anon]
+                    Projection: named, anon, target, named AS id
+                      DecodeObjectIds: columns=[named]
+                        Projection: lhs.named AS named, lhs.anon AS anon, rhs.target AS target
+                          Inner Join: lhs.anon = rhs.anon
+                            SubqueryAlias: lhs
+                              QuadPattern: triple_pattern=[?named <http://www.w3.org/2000/01/rdf-schema#subClassOf> ?anon]
+                            SubqueryAlias: rhs
+                              Projection: lhs._source AS anon, rhs._target AS target
+                                Inner Join: lhs._target = rhs._source
+                                  SubqueryAlias: lhs
+                                    Projection: _source, _target
+                                      Aggregate: groupBy=[[_graph, _source, _mid, _target]], aggr=[[]]
+                                        Union
+                                          Projection: Int64(NULL) AS _graph, subject AS _source, object AS _mid, object AS _target
+                                            QuadPattern: triple_pattern=[?subject <http://www.w3.org/2002/07/owl#disjointUnionOf> ?object]
+                                          Projection: lhs._graph AS _graph, lhs._source AS _source, lhs._target AS _mid, rhs._target AS _target
+                                            Inner Join: lhs._target = rhs._source
+                                              SubqueryAlias: lhs
+                                                Projection: Int64(NULL) AS _graph, subject AS _source, object AS _target
+                                                  QuadPattern: triple_pattern=[?subject <http://www.w3.org/2002/07/owl#disjointUnionOf> ?object]
+                                              SubqueryAlias: rhs
+                                                Projection: _source, _target
+                                                  KleenePlusPath:
+                                                    Projection: Int64(NULL) AS _graph, subject AS _source, object AS _target
+                                                      QuadPattern: triple_pattern=[?subject <http://www.w3.org/1999/02/22-rdf-syntax-ns#rest> ?object]
+                                  SubqueryAlias: rhs
+                                    Projection: subject AS _source, object AS _target
+                                      QuadPattern: triple_pattern=[?subject <http://www.w3.org/1999/02/22-rdf-syntax-ns#first> ?object]
+              Projection: id, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#intersectionOf,data_type:,language_tag:}) AS nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS named, Struct({term_type:,value:,data_type:,language_tag:}) AS anon, Int64(NULL) AS base, Int64(NULL) AS list, Int64(NULL) AS owner, Struct({term_type:,value:,data_type:,language_tag:}) AS connector
+                LeftAnti Join: id = __correlated_sq_4.__inner__id
+                  Filter: target != Int64(3818)
+                    DecodeObjectIds: columns=[id]
+                      Projection: lhs._source AS id, rhs._target AS target
+                        Inner Join: lhs._target = rhs._source
+                          SubqueryAlias: lhs
+                            Projection: _source, _target
+                              Aggregate: groupBy=[[_graph, _source, _mid, _target]], aggr=[[]]
+                                Union
+                                  Projection: Int64(NULL) AS _graph, subject AS _source, object AS _mid, object AS _target
+                                    QuadPattern: triple_pattern=[?subject <http://www.w3.org/2002/07/owl#intersectionOf> ?object]
+                                  Projection: lhs._graph AS _graph, lhs._source AS _source, lhs._target AS _mid, rhs._target AS _target
+                                    Inner Join: lhs._target = rhs._source
+                                      SubqueryAlias: lhs
+                                        Projection: Int64(NULL) AS _graph, subject AS _source, object AS _target
+                                          QuadPattern: triple_pattern=[?subject <http://www.w3.org/2002/07/owl#intersectionOf> ?object]
+                                      SubqueryAlias: rhs
+                                        Projection: _source, _target
+                                          KleenePlusPath:
+                                            Projection: Int64(NULL) AS _graph, subject AS _source, object AS _target
+                                              QuadPattern: triple_pattern=[?subject <http://www.w3.org/1999/02/22-rdf-syntax-ns#rest> ?object]
+                          SubqueryAlias: rhs
+                            Projection: subject AS _source, object AS _target
+                              QuadPattern: triple_pattern=[?subject <http://www.w3.org/1999/02/22-rdf-syntax-ns#first> ?object]
+                  SubqueryAlias: __correlated_sq_4
+                    Projection: id AS __inner__id
+                      Filter: EBV(isIRI(ENC_TF(named))) AND NOT EBV(isIRI(ENC_TF(id)))
+                        DecodeObjectIds: columns=[id, named]
+                          QuadPattern: triple_pattern=[?named <http://www.w3.org/2000/01/rdf-schema#subClassOf> ?id]
+              Projection: id, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#intersectionOf,data_type:,language_tag:}) AS nodeType, target, named, anon, Int64(NULL) AS base, Int64(NULL) AS list, Int64(NULL) AS owner, Struct({term_type:,value:,data_type:,language_tag:}) AS connector
+                Filter: target != Int64(3818) AND EBV(isIRI(ENC_TF(named))) AND NOT EBV(isIRI(ENC_TF(anon)))
+                  DecodeObjectIds: columns=[anon]
+                    Projection: named, anon, target, named AS id
+                      DecodeObjectIds: columns=[named]
+                        Projection: lhs.named AS named, lhs.anon AS anon, rhs.target AS target
+                          Inner Join: lhs.anon = rhs.anon
+                            SubqueryAlias: lhs
+                              QuadPattern: triple_pattern=[?named <http://www.w3.org/2000/01/rdf-schema#subClassOf> ?anon]
+                            SubqueryAlias: rhs
+                              Projection: lhs._source AS anon, rhs._target AS target
+                                Inner Join: lhs._target = rhs._source
+                                  SubqueryAlias: lhs
+                                    Projection: _source, _target
+                                      Aggregate: groupBy=[[_graph, _source, _mid, _target]], aggr=[[]]
+                                        Union
+                                          Projection: Int64(NULL) AS _graph, subject AS _source, object AS _mid, object AS _target
+                                            QuadPattern: triple_pattern=[?subject <http://www.w3.org/2002/07/owl#intersectionOf> ?object]
+                                          Projection: lhs._graph AS _graph, lhs._source AS _source, lhs._target AS _mid, rhs._target AS _target
+                                            Inner Join: lhs._target = rhs._source
+                                              SubqueryAlias: lhs
+                                                Projection: Int64(NULL) AS _graph, subject AS _source, object AS _target
+                                                  QuadPattern: triple_pattern=[?subject <http://www.w3.org/2002/07/owl#intersectionOf> ?object]
+                                              SubqueryAlias: rhs
+                                                Projection: _source, _target
+                                                  KleenePlusPath:
+                                                    Projection: Int64(NULL) AS _graph, subject AS _source, object AS _target
+                                                      QuadPattern: triple_pattern=[?subject <http://www.w3.org/1999/02/22-rdf-syntax-ns#rest> ?object]
+                                  SubqueryAlias: rhs
+                                    Projection: subject AS _source, object AS _target
+                                      QuadPattern: triple_pattern=[?subject <http://www.w3.org/1999/02/22-rdf-syntax-ns#first> ?object]
+              Projection: id, nodeType, Int64(NULL) AS target, Struct({term_type:,value:,data_type:,language_tag:}) AS named, Struct({term_type:,value:,data_type:,language_tag:}) AS anon, Int64(NULL) AS base, Int64(NULL) AS list, Int64(NULL) AS owner, Struct({term_type:,value:,data_type:,language_tag:}) AS connector
+                DecodeObjectIds: columns=[id]
+                  Projection: id, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#Thing,data_type:,language_tag:}) AS nodeType
+                    QuadPattern: triple_pattern=[?id <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Thing>]
+              Projection: id, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#unionOf,data_type:,language_tag:}) AS nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS named, Struct({term_type:,value:,data_type:,language_tag:}) AS anon, Int64(NULL) AS base, Int64(NULL) AS list, Int64(NULL) AS owner, Struct({term_type:,value:,data_type:,language_tag:}) AS connector
+                LeftAnti Join: id = __correlated_sq_5.__inner__id
+                  Filter: target != Int64(3818)
+                    DecodeObjectIds: columns=[id]
+                      Projection: lhs._source AS id, rhs._target AS target
+                        Inner Join: lhs._target = rhs._source
+                          SubqueryAlias: lhs
+                            Projection: _source, _target
+                              Aggregate: groupBy=[[_graph, _source, _mid, _target]], aggr=[[]]
+                                Union
+                                  Projection: Int64(NULL) AS _graph, subject AS _source, object AS _mid, object AS _target
+                                    QuadPattern: triple_pattern=[?subject <http://www.w3.org/2002/07/owl#unionOf> ?object]
+                                  Projection: lhs._graph AS _graph, lhs._source AS _source, lhs._target AS _mid, rhs._target AS _target
+                                    Inner Join: lhs._target = rhs._source
+                                      SubqueryAlias: lhs
+                                        Projection: Int64(NULL) AS _graph, subject AS _source, object AS _target
+                                          QuadPattern: triple_pattern=[?subject <http://www.w3.org/2002/07/owl#unionOf> ?object]
+                                      SubqueryAlias: rhs
+                                        Projection: _source, _target
+                                          KleenePlusPath:
+                                            Projection: Int64(NULL) AS _graph, subject AS _source, object AS _target
+                                              QuadPattern: triple_pattern=[?subject <http://www.w3.org/1999/02/22-rdf-syntax-ns#rest> ?object]
+                          SubqueryAlias: rhs
+                            Projection: subject AS _source, object AS _target
+                              QuadPattern: triple_pattern=[?subject <http://www.w3.org/1999/02/22-rdf-syntax-ns#first> ?object]
+                  SubqueryAlias: __correlated_sq_5
+                    Projection: id AS __inner__id
+                      Filter: EBV(isIRI(ENC_TF(named))) AND NOT EBV(isIRI(ENC_TF(id)))
+                        DecodeObjectIds: columns=[id, named]
+                          QuadPattern: triple_pattern=[?named <http://www.w3.org/2000/01/rdf-schema#subClassOf> ?id]
+              Projection: id, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#unionOf,data_type:,language_tag:}) AS nodeType, target, named, anon, Int64(NULL) AS base, Int64(NULL) AS list, Int64(NULL) AS owner, Struct({term_type:,value:,data_type:,language_tag:}) AS connector
+                Filter: target != Int64(3818) AND EBV(isIRI(ENC_TF(named))) AND NOT EBV(isIRI(ENC_TF(anon)))
+                  DecodeObjectIds: columns=[anon]
+                    Projection: named, anon, target, named AS id
+                      DecodeObjectIds: columns=[named]
+                        Projection: lhs.named AS named, lhs.anon AS anon, rhs.target AS target
+                          Inner Join: lhs.anon = rhs.anon
+                            SubqueryAlias: lhs
+                              QuadPattern: triple_pattern=[?named <http://www.w3.org/2000/01/rdf-schema#subClassOf> ?anon]
+                            SubqueryAlias: rhs
+                              Projection: lhs._source AS anon, rhs._target AS target
+                                Inner Join: lhs._target = rhs._source
+                                  SubqueryAlias: lhs
+                                    Projection: _source, _target
+                                      Aggregate: groupBy=[[_graph, _source, _mid, _target]], aggr=[[]]
+                                        Union
+                                          Projection: Int64(NULL) AS _graph, subject AS _source, object AS _mid, object AS _target
+                                            QuadPattern: triple_pattern=[?subject <http://www.w3.org/2002/07/owl#unionOf> ?object]
+                                          Projection: lhs._graph AS _graph, lhs._source AS _source, lhs._target AS _mid, rhs._target AS _target
+                                            Inner Join: lhs._target = rhs._source
+                                              SubqueryAlias: lhs
+                                                Projection: Int64(NULL) AS _graph, subject AS _source, object AS _target
+                                                  QuadPattern: triple_pattern=[?subject <http://www.w3.org/2002/07/owl#unionOf> ?object]
+                                              SubqueryAlias: rhs
+                                                Projection: _source, _target
+                                                  KleenePlusPath:
+                                                    Projection: Int64(NULL) AS _graph, subject AS _source, object AS _target
+                                                      QuadPattern: triple_pattern=[?subject <http://www.w3.org/1999/02/22-rdf-syntax-ns#rest> ?object]
+                                  SubqueryAlias: rhs
+                                    Projection: subject AS _source, object AS _target
+                                      QuadPattern: triple_pattern=[?subject <http://www.w3.org/1999/02/22-rdf-syntax-ns#first> ?object]
+              Projection: id, nodeType, Int64(NULL) AS target, Struct({term_type:,value:,data_type:,language_tag:}) AS named, Struct({term_type:,value:,data_type:,language_tag:}) AS anon, Int64(NULL) AS base, Int64(NULL) AS list, Int64(NULL) AS owner, Struct({term_type:,value:,data_type:,language_tag:}) AS connector
+                DecodeObjectIds: columns=[id]
+                  Projection: id, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#real,data_type:,language_tag:}) AS nodeType
+                    QuadPattern: triple_pattern=[?id <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#real>]
+              Projection: id, nodeType, Int64(NULL) AS target, Struct({term_type:,value:,data_type:,language_tag:}) AS named, Struct({term_type:,value:,data_type:,language_tag:}) AS anon, Int64(NULL) AS base, Int64(NULL) AS list, Int64(NULL) AS owner, Struct({term_type:,value:,data_type:,language_tag:}) AS connector
+                DecodeObjectIds: columns=[id]
+                  Projection: id, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#rational,data_type:,language_tag:}) AS nodeType
+                    QuadPattern: triple_pattern=[?id <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#rational>]
+              Projection: id, nodeType, Int64(NULL) AS target, Struct({term_type:,value:,data_type:,language_tag:}) AS named, Struct({term_type:,value:,data_type:,language_tag:}) AS anon, Int64(NULL) AS base, Int64(NULL) AS list, Int64(NULL) AS owner, Struct({term_type:,value:,data_type:,language_tag:}) AS connector
+                DecodeObjectIds: columns=[id]
+                  Projection: id, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#DatatypeProperty,data_type:,language_tag:}) AS nodeType
+                    QuadPattern: triple_pattern=[?id <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#DatatypeProperty>]
+              Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS named, Struct({term_type:,value:,data_type:,language_tag:}) AS anon, Int64(NULL) AS base, Int64(NULL) AS list, Int64(NULL) AS owner, Struct({term_type:,value:,data_type:,language_tag:}) AS connector
+                DecodeObjectIds: columns=[id]
+                  Projection: id, target, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#disjointWith,data_type:,language_tag:}) AS nodeType
+                    QuadPattern: triple_pattern=[?id <http://www.w3.org/2002/07/owl#disjointWith> ?target]
+              Projection: id, nodeType, Int64(NULL) AS target, Struct({term_type:,value:,data_type:,language_tag:}) AS named, Struct({term_type:,value:,data_type:,language_tag:}) AS anon, Int64(NULL) AS base, Int64(NULL) AS list, Int64(NULL) AS owner, Struct({term_type:,value:,data_type:,language_tag:}) AS connector
+                DecodeObjectIds: columns=[id]
+                  Projection: id, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#DeprecatedProperty,data_type:,language_tag:}) AS nodeType
+                    QuadPattern: triple_pattern=[?id <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#DeprecatedProperty>]
+              Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS named, Struct({term_type:,value:,data_type:,language_tag:}) AS anon, Int64(NULL) AS base, Int64(NULL) AS list, Int64(NULL) AS owner, Struct({term_type:,value:,data_type:,language_tag:}) AS connector
+                DecodeObjectIds: columns=[id]
+                  Projection: id, target, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#inverseOf,data_type:,language_tag:}) AS nodeType
+                    QuadPattern: triple_pattern=[?id <http://www.w3.org/2002/07/owl#inverseOf> ?target]
+              Projection: id, nodeType, Int64(NULL) AS target, Struct({term_type:,value:,data_type:,language_tag:}) AS named, Struct({term_type:,value:,data_type:,language_tag:}) AS anon, Int64(NULL) AS base, Int64(NULL) AS list, Int64(NULL) AS owner, Struct({term_type:,value:,data_type:,language_tag:}) AS connector
+                DecodeObjectIds: columns=[id]
+                  Projection: id, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#ObjectProperty,data_type:,language_tag:}) AS nodeType
+                    QuadPattern: triple_pattern=[?id <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#ObjectProperty>]
+              Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS named, Struct({term_type:,value:,data_type:,language_tag:}) AS anon, Int64(NULL) AS base, Int64(NULL) AS list, Int64(NULL) AS owner, Struct({term_type:,value:,data_type:,language_tag:}) AS connector
+                DecodeObjectIds: columns=[id]
+                  Union
+                    Projection: id, target, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#onProperty,data_type:,language_tag:}) AS nodeType
+                      QuadPattern: triple_pattern=[?id <http://www.w3.org/2002/07/owl#onProperty> ?target]
+                    Projection: id, target, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#someValuesFrom,data_type:,language_tag:}) AS nodeType
+                      QuadPattern: triple_pattern=[?id <http://www.w3.org/2002/07/owl#someValuesFrom> ?target]
+                    Projection: id, target, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#allValuesFrom,data_type:,language_tag:}) AS nodeType
+                      QuadPattern: triple_pattern=[?id <http://www.w3.org/2002/07/owl#allValuesFrom> ?target]
+                    Projection: id, target, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#hasSelf,data_type:,language_tag:}) AS nodeType
+                      QuadPattern: triple_pattern=[?id <http://www.w3.org/2002/07/owl#hasSelf> ?target]
+                    Projection: id, target, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#hasValue,data_type:,language_tag:}) AS nodeType
+                      QuadPattern: triple_pattern=[?id <http://www.w3.org/2002/07/owl#hasValue> ?target]
+                    Projection: id, target, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#minCardinality,data_type:,language_tag:}) AS nodeType
+                      QuadPattern: triple_pattern=[?id <http://www.w3.org/2002/07/owl#minCardinality> ?target]
+                    Projection: id, target, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#maxCardinality,data_type:,language_tag:}) AS nodeType
+                      QuadPattern: triple_pattern=[?id <http://www.w3.org/2002/07/owl#maxCardinality> ?target]
+                    Projection: id, target, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#cardinality,data_type:,language_tag:}) AS nodeType
+                      QuadPattern: triple_pattern=[?id <http://www.w3.org/2002/07/owl#cardinality> ?target]
+                    Projection: id, target, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#minQualifiedCardinality,data_type:,language_tag:}) AS nodeType
+                      QuadPattern: triple_pattern=[?id <http://www.w3.org/2002/07/owl#minQualifiedCardinality> ?target]
+                    Projection: id, target, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#maxQualifiedCardinality,data_type:,language_tag:}) AS nodeType
+                      QuadPattern: triple_pattern=[?id <http://www.w3.org/2002/07/owl#maxQualifiedCardinality> ?target]
+                    Projection: id, target, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#qualifiedCardinality,data_type:,language_tag:}) AS nodeType
+                      QuadPattern: triple_pattern=[?id <http://www.w3.org/2002/07/owl#qualifiedCardinality> ?target]
+                    Projection: id, target, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#onClass,data_type:,language_tag:}) AS nodeType
+                      QuadPattern: triple_pattern=[?id <http://www.w3.org/2002/07/owl#onClass> ?target]
+                    Projection: id, target, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#onDataRange,data_type:,language_tag:}) AS nodeType
+                      QuadPattern: triple_pattern=[?id <http://www.w3.org/2002/07/owl#onDataRange> ?target]
+              Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS named, Struct({term_type:,value:,data_type:,language_tag:}) AS anon, Int64(NULL) AS base, Int64(NULL) AS list, Int64(NULL) AS owner, Struct({term_type:,value:,data_type:,language_tag:}) AS connector
+                DecodeObjectIds: columns=[id]
+                  Projection: id, target, Struct({term_type:0,value:http://www.w3.org/1999/02/22-rdf-syntax-ns#Property,data_type:,language_tag:}) AS nodeType
+                    QuadPattern: triple_pattern=[?id <http://www.w3.org/1999/02/22-rdf-syntax-ns#Property> ?target]
+              Projection: id, nodeType, Int64(NULL) AS target, Struct({term_type:,value:,data_type:,language_tag:}) AS named, Struct({term_type:,value:,data_type:,language_tag:}) AS anon, Int64(NULL) AS base, Int64(NULL) AS list, Int64(NULL) AS owner, Struct({term_type:,value:,data_type:,language_tag:}) AS connector
+                DecodeObjectIds: columns=[id]
+                  Projection: id, Struct({term_type:0,value:http://www.w3.org/1999/02/22-rdf-syntax-ns#HTML,data_type:,language_tag:}) AS nodeType
+                    QuadPattern: triple_pattern=[?id <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/1999/02/22-rdf-syntax-ns#HTML>]
+              Projection: id, nodeType, Int64(NULL) AS target, Struct({term_type:,value:,data_type:,language_tag:}) AS named, Struct({term_type:,value:,data_type:,language_tag:}) AS anon, Int64(NULL) AS base, Int64(NULL) AS list, Int64(NULL) AS owner, Struct({term_type:,value:,data_type:,language_tag:}) AS connector
+                DecodeObjectIds: columns=[id]
+                  Projection: id, Struct({term_type:0,value:http://www.w3.org/1999/02/22-rdf-syntax-ns#PlainLiteral,data_type:,language_tag:}) AS nodeType
+                    QuadPattern: triple_pattern=[?id <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/1999/02/22-rdf-syntax-ns#PlainLiteral>]
+              Projection: id, nodeType, Int64(NULL) AS target, Struct({term_type:,value:,data_type:,language_tag:}) AS named, Struct({term_type:,value:,data_type:,language_tag:}) AS anon, Int64(NULL) AS base, Int64(NULL) AS list, Int64(NULL) AS owner, Struct({term_type:,value:,data_type:,language_tag:}) AS connector
+                DecodeObjectIds: columns=[id]
+                  Projection: id, Struct({term_type:0,value:http://www.w3.org/1999/02/22-rdf-syntax-ns#XMLLiteral,data_type:,language_tag:}) AS nodeType
+                    QuadPattern: triple_pattern=[?id <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/1999/02/22-rdf-syntax-ns#XMLLiteral>]
+              Projection: id, nodeType, Int64(NULL) AS target, Struct({term_type:,value:,data_type:,language_tag:}) AS named, Struct({term_type:,value:,data_type:,language_tag:}) AS anon, Int64(NULL) AS base, Int64(NULL) AS list, Int64(NULL) AS owner, Struct({term_type:,value:,data_type:,language_tag:}) AS connector
+                DecodeObjectIds: columns=[id]
+                  LeftAnti Join: id = __correlated_sq_6.__inner__id
+                    Projection: id, Struct({term_type:0,value:http://www.w3.org/2000/01/rdf-schema#Class,data_type:,language_tag:}) AS nodeType
+                      Filter: id != Int64(3461)
+                        QuadPattern: triple_pattern=[?id <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2000/01/rdf-schema#Class>]
+                    SubqueryAlias: __correlated_sq_6
+                      Projection: id AS __inner__id
+                        Filter: id != Int64(3461)
+                          QuadPattern: triple_pattern=[?id <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Class>]
+              Projection: id, nodeType, Int64(NULL) AS target, Struct({term_type:,value:,data_type:,language_tag:}) AS named, Struct({term_type:,value:,data_type:,language_tag:}) AS anon, Int64(NULL) AS base, Int64(NULL) AS list, Int64(NULL) AS owner, Struct({term_type:,value:,data_type:,language_tag:}) AS connector
+                DecodeObjectIds: columns=[id]
+                  Projection: id, Struct({term_type:0,value:http://www.w3.org/2000/01/rdf-schema#Literal,data_type:,language_tag:}) AS nodeType
+                    QuadPattern: triple_pattern=[?id <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2000/01/rdf-schema#Literal>]
+              Projection: id, nodeType, Int64(NULL) AS target, Struct({term_type:,value:,data_type:,language_tag:}) AS named, Struct({term_type:,value:,data_type:,language_tag:}) AS anon, Int64(NULL) AS base, Int64(NULL) AS list, Int64(NULL) AS owner, Struct({term_type:,value:,data_type:,language_tag:}) AS connector
+                Filter: EBV(isIRI(ENC_TF(id))) OR EBV(isBLANK(ENC_TF(id)))
+                  DecodeObjectIds: columns=[id]
+                    Projection: id, Struct({term_type:0,value:http://www.w3.org/2000/01/rdf-schema#Resource,data_type:,language_tag:}) AS nodeType
+                      QuadPattern: triple_pattern=[?id <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2000/01/rdf-schema#Resource>]
+              Projection: id, nodeType, Int64(NULL) AS target, Struct({term_type:,value:,data_type:,language_tag:}) AS named, Struct({term_type:,value:,data_type:,language_tag:}) AS anon, Int64(NULL) AS base, Int64(NULL) AS list, Int64(NULL) AS owner, Struct({term_type:,value:,data_type:,language_tag:}) AS connector
+                DecodeObjectIds: columns=[id]
+                  Projection: id, Struct({term_type:0,value:http://www.w3.org/2000/01/rdf-schema#Datatype,data_type:,language_tag:}) AS nodeType
+                    QuadPattern: triple_pattern=[?id <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2000/01/rdf-schema#Datatype>]
+              Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS named, Struct({term_type:,value:,data_type:,language_tag:}) AS anon, Int64(NULL) AS base, Int64(NULL) AS list, Int64(NULL) AS owner, Struct({term_type:,value:,data_type:,language_tag:}) AS connector
+                DecodeObjectIds: columns=[id]
+                  LeftAnti Join: target = __correlated_sq_10.__inner__target
+                    LeftAnti Join: target = __correlated_sq_9.__inner__target
+                      LeftAnti Join: target = __correlated_sq_8.__inner__target
+                        LeftAnti Join: target = __correlated_sq_7.__inner__target
+                          Projection: id, target, Struct({term_type:0,value:http://www.w3.org/2000/01/rdf-schema#subClassOf,data_type:,language_tag:}) AS nodeType
+                            QuadPattern: triple_pattern=[?id <http://www.w3.org/2000/01/rdf-schema#subClassOf> ?target]
+                          SubqueryAlias: __correlated_sq_7
+                            Projection: target AS __inner__target
+                              QuadPattern: triple_pattern=[?target <http://www.w3.org/2002/07/owl#unionOf> ?u], projection=[0]
+                        SubqueryAlias: __correlated_sq_8
+                          Projection: target AS __inner__target
+                            QuadPattern: triple_pattern=[?target <http://www.w3.org/2002/07/owl#intersectionOf> ?i], projection=[0]
+                      SubqueryAlias: __correlated_sq_9
+                        Projection: target AS __inner__target
+                          QuadPattern: triple_pattern=[?target <http://www.w3.org/2002/07/owl#complementOf> ?c], projection=[0]
+                    SubqueryAlias: __correlated_sq_10
+                      Projection: target AS __inner__target
+                        QuadPattern: triple_pattern=[?target <http://www.w3.org/2002/07/owl#disjointUnionOf> ?d], projection=[0]
+              Projection: id, nodeType, Int64(NULL) AS target, Struct({term_type:,value:,data_type:,language_tag:}) AS named, Struct({term_type:,value:,data_type:,language_tag:}) AS anon, Int64(NULL) AS base, Int64(NULL) AS list, Int64(NULL) AS owner, Struct({term_type:,value:,data_type:,language_tag:}) AS connector
+                Filter: id != Struct({term_type:0,value:http://www.w3.org/2000/01/rdf-schema#subClassOf,data_type:,language_tag:}) AND id != Struct({term_type:0,value:http://www.w3.org/2000/01/rdf-schema#subPropertyOf,data_type:,language_tag:})
+                  DecodeObjectIds: columns=[id]
+                    Projection: id, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#TransitiveProperty,data_type:,language_tag:}) AS nodeType
+                      QuadPattern: triple_pattern=[?id <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#TransitiveProperty>]
+              Projection: id, nodeType, Int64(NULL) AS target, Struct({term_type:,value:,data_type:,language_tag:}) AS named, Struct({term_type:,value:,data_type:,language_tag:}) AS anon, Int64(NULL) AS base, Int64(NULL) AS list, Int64(NULL) AS owner, Struct({term_type:,value:,data_type:,language_tag:}) AS connector
+                Filter: id != Struct({term_type:0,value:http://www.w3.org/2000/01/rdf-schema#subClassOf,data_type:,language_tag:}) AND id != Struct({term_type:0,value:http://www.w3.org/2000/01/rdf-schema#subPropertyOf,data_type:,language_tag:})
+                  DecodeObjectIds: columns=[id]
+                    Projection: id, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#FunctionalProperty,data_type:,language_tag:}) AS nodeType
+                      QuadPattern: triple_pattern=[?id <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#FunctionalProperty>]
+              Projection: id, nodeType, Int64(NULL) AS target, Struct({term_type:,value:,data_type:,language_tag:}) AS named, Struct({term_type:,value:,data_type:,language_tag:}) AS anon, Int64(NULL) AS base, Int64(NULL) AS list, Int64(NULL) AS owner, Struct({term_type:,value:,data_type:,language_tag:}) AS connector
+                Filter: id != Struct({term_type:0,value:http://www.w3.org/2000/01/rdf-schema#subClassOf,data_type:,language_tag:}) AND id != Struct({term_type:0,value:http://www.w3.org/2000/01/rdf-schema#subPropertyOf,data_type:,language_tag:})
+                  DecodeObjectIds: columns=[id]
+                    Projection: id, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#InverseFunctionalProperty,data_type:,language_tag:}) AS nodeType
+                      QuadPattern: triple_pattern=[?id <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#InverseFunctionalProperty>]
+              Projection: id, nodeType, Int64(NULL) AS target, Struct({term_type:,value:,data_type:,language_tag:}) AS named, Struct({term_type:,value:,data_type:,language_tag:}) AS anon, Int64(NULL) AS base, Int64(NULL) AS list, Int64(NULL) AS owner, Struct({term_type:,value:,data_type:,language_tag:}) AS connector
+                Filter: id != Struct({term_type:0,value:http://www.w3.org/2000/01/rdf-schema#subClassOf,data_type:,language_tag:}) AND id != Struct({term_type:0,value:http://www.w3.org/2000/01/rdf-schema#subPropertyOf,data_type:,language_tag:})
+                  DecodeObjectIds: columns=[id]
+                    Projection: id, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#ReflexiveProperty,data_type:,language_tag:}) AS nodeType
+                      QuadPattern: triple_pattern=[?id <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#ReflexiveProperty>]
+              Projection: id, nodeType, Int64(NULL) AS target, Struct({term_type:,value:,data_type:,language_tag:}) AS named, Struct({term_type:,value:,data_type:,language_tag:}) AS anon, Int64(NULL) AS base, Int64(NULL) AS list, Int64(NULL) AS owner, Struct({term_type:,value:,data_type:,language_tag:}) AS connector
+                Filter: id != Struct({term_type:0,value:http://www.w3.org/2000/01/rdf-schema#subClassOf,data_type:,language_tag:}) AND id != Struct({term_type:0,value:http://www.w3.org/2000/01/rdf-schema#subPropertyOf,data_type:,language_tag:})
+                  DecodeObjectIds: columns=[id]
+                    Projection: id, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#IrreflexiveProperty,data_type:,language_tag:}) AS nodeType
+                      QuadPattern: triple_pattern=[?id <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#IrreflexiveProperty>]
+              Projection: id, nodeType, Int64(NULL) AS target, Struct({term_type:,value:,data_type:,language_tag:}) AS named, Struct({term_type:,value:,data_type:,language_tag:}) AS anon, Int64(NULL) AS base, Int64(NULL) AS list, Int64(NULL) AS owner, Struct({term_type:,value:,data_type:,language_tag:}) AS connector
+                Filter: id != Struct({term_type:0,value:http://www.w3.org/2000/01/rdf-schema#subClassOf,data_type:,language_tag:}) AND id != Struct({term_type:0,value:http://www.w3.org/2000/01/rdf-schema#subPropertyOf,data_type:,language_tag:})
+                  DecodeObjectIds: columns=[id]
+                    Projection: id, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#SymmetricProperty,data_type:,language_tag:}) AS nodeType
+                      QuadPattern: triple_pattern=[?id <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#SymmetricProperty>]
+              Projection: id, nodeType, Int64(NULL) AS target, Struct({term_type:,value:,data_type:,language_tag:}) AS named, Struct({term_type:,value:,data_type:,language_tag:}) AS anon, Int64(NULL) AS base, Int64(NULL) AS list, Int64(NULL) AS owner, Struct({term_type:,value:,data_type:,language_tag:}) AS connector
+                DecodeObjectIds: columns=[id]
+                  Projection: id, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#AsymmetricProperty,data_type:,language_tag:}) AS nodeType
+                    QuadPattern: triple_pattern=[?id <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#AsymmetricProperty>]
+              Projection: id, nodeType, Int64(NULL) AS target, Struct({term_type:,value:,data_type:,language_tag:}) AS named, Struct({term_type:,value:,data_type:,language_tag:}) AS anon, Int64(NULL) AS base, Int64(NULL) AS list, Int64(NULL) AS owner, Struct({term_type:,value:,data_type:,language_tag:}) AS connector
+                DecodeObjectIds: columns=[id]
+                  Projection: id, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#hasKey,data_type:,language_tag:}) AS nodeType
+                    QuadPattern: triple_pattern=[?id <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#hasKey>]
+              Projection: id, nodeType, Int64(NULL) AS target, Struct({term_type:,value:,data_type:,language_tag:}) AS named, Struct({term_type:,value:,data_type:,language_tag:}) AS anon, Int64(NULL) AS base, Int64(NULL) AS list, Int64(NULL) AS owner, Struct({term_type:,value:,data_type:,language_tag:}) AS connector
+                DecodeObjectIds: columns=[id]
+                  Projection: id, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#Ontology,data_type:,language_tag:}) AS nodeType
+                    QuadPattern: triple_pattern=[?id <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Ontology>]
+              Projection: id, nodeType, Int64(NULL) AS target, Struct({term_type:,value:,data_type:,language_tag:}) AS named, Struct({term_type:,value:,data_type:,language_tag:}) AS anon, base, Int64(NULL) AS list, Int64(NULL) AS owner, Struct({term_type:,value:,data_type:,language_tag:}) AS connector
+                DecodeObjectIds: columns=[id]
+                  Projection: id, base, Struct({term_type:0,value:http://www.w3.org/XML/1998/namespacebase,data_type:,language_tag:}) AS nodeType
+                    QuadPattern: triple_pattern=[?id <http://www.w3.org/XML/1998/namespacebase> ?base]
+              Projection: lhs.id AS id, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#oneOf,data_type:,language_tag:}) AS nodeType, rhs.target AS target, Struct({term_type:,value:,data_type:,language_tag:}) AS named, Struct({term_type:,value:,data_type:,language_tag:}) AS anon, Int64(NULL) AS base, lhs.list AS list, lhs.owner AS owner, lhs.connector AS connector
+                Inner Join: lhs.list = rhs.list
+                  SubqueryAlias: lhs
+                    Union
+                      Projection: id, list, Int64(NULL) AS owner, Struct({term_type:,value:,data_type:,language_tag:}) AS connector
+                        DecodeObjectIds: columns=[id]
+                          QuadPattern: triple_pattern=[?id <http://www.w3.org/2002/07/owl#oneOf> ?list]
+                      BasicGraphPattern: projection=[id, list, owner, connector], columns_to_decode=[connector, id], filters=[connector = Struct({term_type:0,value:http://www.w3.org/2002/07/owl#equivalentClass,data_type:,language_tag:}) OR connector = Struct({term_type:0,value:http://www.w3.org/2000/01/rdf-schema#subClassOf,data_type:,language_tag:}) OR connector = Struct({term_type:0,value:http://www.w3.org/2000/01/rdf-schema#range,data_type:,language_tag:}), NOT EBV(isIRI(ENC_TF(id)))]
+                        QuadPattern: triple_pattern=[?owner ?connector ?id]
+                        QuadPattern: triple_pattern=[?id <http://www.w3.org/2002/07/owl#oneOf> ?list]
+                  SubqueryAlias: rhs
+                    Projection: _source AS list, _target AS target
+                      Aggregate: groupBy=[[_graph, _source, _mid, _target]], aggr=[[]]
+                        Union
+                          Projection: Int64(NULL) AS _graph, subject AS _source, subject AS _mid, object AS _target
+                            Filter: object != Int64(3818)
+                              QuadPattern: triple_pattern=[?subject <http://www.w3.org/1999/02/22-rdf-syntax-ns#first> ?object]
+                          Projection: rhs._graph AS _graph, lhs._source AS _source, rhs._source AS _mid, rhs._target AS _target
+                            Inner Join: lhs._target = rhs._source
+                              SubqueryAlias: lhs
+                                Projection: _source, _target
+                                  KleenePlusPath:
+                                    Projection: Int64(NULL) AS _graph, subject AS _source, object AS _target
+                                      QuadPattern: triple_pattern=[?subject <http://www.w3.org/1999/02/22-rdf-syntax-ns#rest> ?object]
+                              SubqueryAlias: rhs
+                                Projection: Int64(NULL) AS _graph, subject AS _source, object AS _target
+                                  Filter: object != Int64(3818)
+                                    QuadPattern: triple_pattern=[?subject <http://www.w3.org/1999/02/22-rdf-syntax-ns#first> ?object]
+        Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS label
+          DecodeObjectIds: columns=[nodeType]
+            Union
+              DecodeObjectIds: columns=[target]
+                Union
+                  DecodeObjectIds: columns=[id]
+                    Projection: lhs.property AS property, rhs.nodeType AS nodeType, rhs.target AS target, rhs.id AS id
+                      Inner Join: lhs.property = rhs.property
+                        SubqueryAlias: lhs
+                          Values: (Struct({term_type:0,value:http://www.w3.org/2002/07/owl#DeprecatedProperty,data_type:,language_tag:})), (Struct({term_type:0,value:http://www.w3.org/2002/07/owl#DatatypeProperty,data_type:,language_tag:})), (Struct({term_type:0,value:http://www.w3.org/2002/07/owl#ObjectProperty,data_type:,language_tag:})), (Struct({term_type:0,value:http://www.w3.org/1999/02/22-rdf-syntax-ns#Property,data_type:,language_tag:})), (Struct({term_type:0,value:http://www.w3.org/2002/07/owl#FunctionalProperty,data_type:,language_tag:}))...
+                        SubqueryAlias: rhs
+                          BasicGraphPattern: columns_to_decode=[property], 
+                            QuadPattern: triple_pattern=[?nodeType <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> ?property]
+                            QuadPattern: triple_pattern=[?nodeType <http://www.w3.org/2000/01/rdf-schema#range> ?target]
+                            QuadPattern: triple_pattern=[?nodeType <http://www.w3.org/2000/01/rdf-schema#domain> ?id]
+                  Projection: property, nodeType, target, ENC_PT(id) AS id
+                    LeftAnti Join: nodeType = __correlated_sq_11.__inner__nodeType
+                      Projection: lhs.property AS property, rhs.nodeType AS nodeType, rhs.target AS target, IF(BOOLEAN_AS_TERM(lhs.property = Struct({term_type:0,value:http://www.w3.org/2002/07/owl#DatatypeProperty,data_type:,language_tag:})), Union 2:http://www.w3.org/2000/01/rdf-schema#Literal, Union 2:http://www.w3.org/2002/07/owl#Thing) AS id
+                        Inner Join: lhs.property = rhs.property
+                          SubqueryAlias: lhs
+                            Values: (Struct({term_type:0,value:http://www.w3.org/2002/07/owl#DeprecatedProperty,data_type:,language_tag:})), (Struct({term_type:0,value:http://www.w3.org/2002/07/owl#DatatypeProperty,data_type:,language_tag:})), (Struct({term_type:0,value:http://www.w3.org/2002/07/owl#ObjectProperty,data_type:,language_tag:})), (Struct({term_type:0,value:http://www.w3.org/1999/02/22-rdf-syntax-ns#Property,data_type:,language_tag:})), (Struct({term_type:0,value:http://www.w3.org/2002/07/owl#FunctionalProperty,data_type:,language_tag:}))...
+                          SubqueryAlias: rhs
+                            BasicGraphPattern: columns_to_decode=[property], 
+                              QuadPattern: triple_pattern=[?nodeType <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> ?property]
+                              QuadPattern: triple_pattern=[?nodeType <http://www.w3.org/2000/01/rdf-schema#range> ?target]
+                      SubqueryAlias: __correlated_sq_11
+                        Projection: nodeType AS __inner__nodeType
+                          QuadPattern: triple_pattern=[?nodeType <http://www.w3.org/2000/01/rdf-schema#domain> ?x], projection=[0]
+              Projection: property, nodeType, ENC_PT(target) AS target, id
+                DecodeObjectIds: columns=[id]
+                  LeftAnti Join: nodeType = __correlated_sq_12.__inner__nodeType
+                    Projection: lhs.property AS property, rhs.nodeType AS nodeType, rhs.id AS id, IF(BOOLEAN_AS_TERM(lhs.property = Struct({term_type:0,value:http://www.w3.org/2002/07/owl#DatatypeProperty,data_type:,language_tag:})), Union 2:http://www.w3.org/2000/01/rdf-schema#Literal, Union 2:http://www.w3.org/2002/07/owl#Thing) AS target
+                      Inner Join: lhs.property = rhs.property
+                        SubqueryAlias: lhs
+                          Values: (Struct({term_type:0,value:http://www.w3.org/2002/07/owl#DeprecatedProperty,data_type:,language_tag:})), (Struct({term_type:0,value:http://www.w3.org/2002/07/owl#DatatypeProperty,data_type:,language_tag:})), (Struct({term_type:0,value:http://www.w3.org/2002/07/owl#ObjectProperty,data_type:,language_tag:})), (Struct({term_type:0,value:http://www.w3.org/1999/02/22-rdf-syntax-ns#Property,data_type:,language_tag:})), (Struct({term_type:0,value:http://www.w3.org/2002/07/owl#FunctionalProperty,data_type:,language_tag:}))...
+                        SubqueryAlias: rhs
+                          BasicGraphPattern: columns_to_decode=[property], 
+                            QuadPattern: triple_pattern=[?nodeType <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> ?property]
+                            QuadPattern: triple_pattern=[?nodeType <http://www.w3.org/2000/01/rdf-schema#domain> ?id]
+                    SubqueryAlias: __correlated_sq_12
+                      Projection: nodeType AS __inner__nodeType
+                        QuadPattern: triple_pattern=[?nodeType <http://www.w3.org/2000/01/rdf-schema#range> ?x], projection=[0]
+              Projection: property, nodeType, ENC_PT(target) AS target, id
+                LeftAnti Join: nodeType = __correlated_sq_14.__inner__nodeType
+                  LeftAnti Join: nodeType = __correlated_sq_13.__inner__nodeType
+                    Projection: lhs.property AS property, rhs.nodeType AS nodeType, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#Thing,data_type:,language_tag:}) AS id, IF(BOOLEAN_AS_TERM(lhs.property = Struct({term_type:0,value:http://www.w3.org/2002/07/owl#DatatypeProperty,data_type:,language_tag:})), Union 2:http://www.w3.org/2000/01/rdf-schema#Literal, Union 2:http://www.w3.org/2002/07/owl#Thing) AS target
+                      Inner Join: lhs.property = rhs.property
+                        SubqueryAlias: lhs
+                          Values: (Struct({term_type:0,value:http://www.w3.org/2002/07/owl#DeprecatedProperty,data_type:,language_tag:})), (Struct({term_type:0,value:http://www.w3.org/2002/07/owl#DatatypeProperty,data_type:,language_tag:})), (Struct({term_type:0,value:http://www.w3.org/2002/07/owl#ObjectProperty,data_type:,language_tag:})), (Struct({term_type:0,value:http://www.w3.org/1999/02/22-rdf-syntax-ns#Property,data_type:,language_tag:})), (Struct({term_type:0,value:http://www.w3.org/2002/07/owl#FunctionalProperty,data_type:,language_tag:}))...
+                        SubqueryAlias: rhs
+                          DecodeObjectIds: columns=[property]
+                            QuadPattern: triple_pattern=[?nodeType <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> ?property]
+                    SubqueryAlias: __correlated_sq_13
+                      Projection: nodeType AS __inner__nodeType
+                        QuadPattern: triple_pattern=[?nodeType <http://www.w3.org/2000/01/rdf-schema#range> ?x], projection=[0]
+                  SubqueryAlias: __correlated_sq_14
+                    Projection: nodeType AS __inner__nodeType
+                      QuadPattern: triple_pattern=[?nodeType <http://www.w3.org/2000/01/rdf-schema#domain> ?x], projection=[0]
+        Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS label
+          DecodeObjectIds: columns=[id]
+            Filter: EBV(EQ(ENC_TF(target), Union 4:true)) OR EBV(EQ(LCASE(ENC_TF(STR(target))), Union 3:{value:true,language:}))
+              DecodeObjectIds: columns=[target]
+                Projection: id, target, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#deprecated,data_type:,language_tag:}) AS nodeType
+                  QuadPattern: triple_pattern=[?id <http://www.w3.org/2002/07/owl#deprecated> ?target]
+        Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS label
+          Filter: id != Struct({term_type:0,value:http://www.w3.org/2002/07/owl#NamedIndividual,data_type:,language_tag:}) AND EBV(isIRI(ENC_TF(id))) AND EBV(isIRI(ENC_TF(target)))
+            DecodeObjectIds: columns=[id, target]
+              Projection: target, id, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#NamedIndividual,data_type:,language_tag:}) AS nodeType
+                QuadPattern: triple_pattern=[?target <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> ?id]
+        Projection: id, Struct({term_type:,value:,data_type:,language_tag:}) AS nodeType, Struct({term_type:,value:,data_type:,language_tag:}) AS target, label
+          DecodeObjectIds: columns=[id]
+            Projection: id, theLabel, resLabel, idLabel, COALESCE(ENC_PT(IF(BOUND(theLabel), ENC_TF(theLabel), Union 0:NULL)), ENC_PT(IF(BOUND(resLabel), ENC_TF(resLabel), Union 0:NULL)), ENC_PT(IF(BOUND(idLabel), ENC_TF(idLabel), Union 0:NULL)), Struct({term_type:2,value:,data_type:http://www.w3.org/2001/XMLSchema#string,language_tag:})) AS label
+              DecodeObjectIds: columns=[idLabel, resLabel, theLabel]
+                Projection: COALESCE(lhs.id, rhs.id) AS id, lhs.theLabel AS theLabel, lhs.resLabel AS resLabel, rhs.idLabel AS idLabel
+                  Left Join:  Filter: IS_COMPATIBLE(lhs.id, rhs.id)
+                    SubqueryAlias: lhs
+                      Projection: COALESCE(lhs.id, rhs.id) AS id, lhs.theLabel AS theLabel, rhs.resLabel AS resLabel
+                        Left Join:  Filter: IS_COMPATIBLE(lhs.id, rhs.id)
+                          SubqueryAlias: lhs
+                            Left Join:
+                              EmptyRelation: rows=1
+                              QuadPattern: triple_pattern=[?id <http://www.w3.org/2000/01/rdf-schema#label> ?theLabel]
+                          SubqueryAlias: rhs
+                            QuadPattern: triple_pattern=[?id <http://www.w3.org/1999/02/22-rdf-syntax-ns#resource> ?resLabel]
+                    SubqueryAlias: rhs
+                      QuadPattern: triple_pattern=[?id <http://www.w3.org/1999/02/22-rdf-syntax-ns#ID> ?idLabel]
+        Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS label
+          DecodeObjectIds: columns=[id, target]
+            Projection: id, target, Struct({term_type:0,value:http://www.w3.org/2000/01/rdf-schema#comment,data_type:,language_tag:}) AS nodeType
+              QuadPattern: triple_pattern=[?id <http://www.w3.org/2000/01/rdf-schema#comment> ?target]
+        Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS label
+          DecodeObjectIds: columns=[id, target]
+            Projection: id, target, Struct({term_type:0,value:http://www.w3.org/2000/01/rdf-schema#isDefinedBy,data_type:,language_tag:}) AS nodeType
+              QuadPattern: triple_pattern=[?id <http://www.w3.org/2000/01/rdf-schema#isDefinedBy> ?target]
+        Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS label
+          DecodeObjectIds: columns=[id, target]
+            Projection: id, target, Struct({term_type:0,value:http://www.w3.org/2000/01/rdf-schema#seeAlso,data_type:,language_tag:}) AS nodeType
+              QuadPattern: triple_pattern=[?id <http://www.w3.org/2000/01/rdf-schema#seeAlso> ?target]
+        Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS label
+          DecodeObjectIds: columns=[id, target]
+            Projection: id, target, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#versionInfo,data_type:,language_tag:}) AS nodeType
+              QuadPattern: triple_pattern=[?id <http://www.w3.org/2002/07/owl#versionInfo> ?target]
+        Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS label
+          DecodeObjectIds: columns=[id, target]
+            Projection: id, target, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#versionIRI,data_type:,language_tag:}) AS nodeType
+              QuadPattern: triple_pattern=[?id <http://www.w3.org/2002/07/owl#versionIRI> ?target]
+        Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS label
+          DecodeObjectIds: columns=[id, target]
+            Projection: id, target, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#priorVersion,data_type:,language_tag:}) AS nodeType
+              QuadPattern: triple_pattern=[?id <http://www.w3.org/2002/07/owl#priorVersion> ?target]
+        Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS label
+          DecodeObjectIds: columns=[id, target]
+            Projection: id, target, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#incompatibleWith,data_type:,language_tag:}) AS nodeType
+              QuadPattern: triple_pattern=[?id <http://www.w3.org/2002/07/owl#incompatibleWith> ?target]
+        Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS label
+          DecodeObjectIds: columns=[id, target]
+            Projection: id, target, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#backwardCompatibleWith,data_type:,language_tag:}) AS nodeType
+              QuadPattern: triple_pattern=[?id <http://www.w3.org/2002/07/owl#backwardCompatibleWith> ?target]
+        Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS label
+          DecodeObjectIds: columns=[id, target]
+            Projection: id, target, Struct({term_type:0,value:http://purl.org/dc/elements/1.1/contributor,data_type:,language_tag:}) AS nodeType
+              QuadPattern: triple_pattern=[?id <http://purl.org/dc/elements/1.1/contributor> ?target]
+        Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS label
+          DecodeObjectIds: columns=[id, target]
+            Projection: id, target, Struct({term_type:0,value:http://purl.org/dc/elements/1.1/coverage,data_type:,language_tag:}) AS nodeType
+              QuadPattern: triple_pattern=[?id <http://purl.org/dc/elements/1.1/coverage> ?target]
+        Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS label
+          DecodeObjectIds: columns=[id, target]
+            Projection: id, target, Struct({term_type:0,value:http://purl.org/dc/elements/1.1/creator,data_type:,language_tag:}) AS nodeType
+              QuadPattern: triple_pattern=[?id <http://purl.org/dc/elements/1.1/creator> ?target]
+        Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS label
+          DecodeObjectIds: columns=[id, target]
+            Projection: id, target, Struct({term_type:0,value:http://purl.org/dc/elements/1.1/date,data_type:,language_tag:}) AS nodeType
+              QuadPattern: triple_pattern=[?id <http://purl.org/dc/elements/1.1/date> ?target]
+        Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS label
+          DecodeObjectIds: columns=[id, target]
+            Projection: id, target, Struct({term_type:0,value:http://purl.org/dc/elements/1.1/description,data_type:,language_tag:}) AS nodeType
+              QuadPattern: triple_pattern=[?id <http://purl.org/dc/elements/1.1/description> ?target]
+        Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS label
+          DecodeObjectIds: columns=[id, target]
+            Projection: id, target, Struct({term_type:0,value:http://purl.org/dc/elements/1.1/format,data_type:,language_tag:}) AS nodeType
+              QuadPattern: triple_pattern=[?id <http://purl.org/dc/elements/1.1/format> ?target]
+        Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS label
+          DecodeObjectIds: columns=[id, target]
+            Projection: id, target, Struct({term_type:0,value:http://purl.org/dc/elements/1.1/identifier,data_type:,language_tag:}) AS nodeType
+              QuadPattern: triple_pattern=[?id <http://purl.org/dc/elements/1.1/identifier> ?target]
+        Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS label
+          DecodeObjectIds: columns=[id, target]
+            Projection: id, target, Struct({term_type:0,value:http://purl.org/dc/elements/1.1/language,data_type:,language_tag:}) AS nodeType
+              QuadPattern: triple_pattern=[?id <http://purl.org/dc/elements/1.1/language> ?target]
+        Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS label
+          DecodeObjectIds: columns=[id, target]
+            Projection: id, target, Struct({term_type:0,value:http://purl.org/dc/elements/1.1/publisher,data_type:,language_tag:}) AS nodeType
+              QuadPattern: triple_pattern=[?id <http://purl.org/dc/elements/1.1/publisher> ?target]
+        Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS label
+          DecodeObjectIds: columns=[id, target]
+            Projection: id, target, Struct({term_type:0,value:http://purl.org/dc/elements/1.1/relation,data_type:,language_tag:}) AS nodeType
+              QuadPattern: triple_pattern=[?id <http://purl.org/dc/elements/1.1/relation> ?target]
+        Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS label
+          DecodeObjectIds: columns=[id, target]
+            Projection: id, target, Struct({term_type:0,value:http://purl.org/dc/elements/1.1/rights,data_type:,language_tag:}) AS nodeType
+              QuadPattern: triple_pattern=[?id <http://purl.org/dc/elements/1.1/rights> ?target]
+        Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS label
+          DecodeObjectIds: columns=[id, target]
+            Projection: id, target, Struct({term_type:0,value:http://purl.org/dc/elements/1.1/source,data_type:,language_tag:}) AS nodeType
+              QuadPattern: triple_pattern=[?id <http://purl.org/dc/elements/1.1/source> ?target]
+        Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS label
+          DecodeObjectIds: columns=[id, target]
+            Projection: id, target, Struct({term_type:0,value:http://purl.org/dc/elements/1.1/subject,data_type:,language_tag:}) AS nodeType
+              QuadPattern: triple_pattern=[?id <http://purl.org/dc/elements/1.1/subject> ?target]
+        Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS label
+          DecodeObjectIds: columns=[id, target]
+            Projection: id, target, Struct({term_type:0,value:http://purl.org/dc/elements/1.1/title,data_type:,language_tag:}) AS nodeType
+              QuadPattern: triple_pattern=[?id <http://purl.org/dc/elements/1.1/title> ?target]
+        Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS label
+          DecodeObjectIds: columns=[id, target]
+            Projection: id, target, Struct({term_type:0,value:http://purl.org/dc/elements/1.1/type,data_type:,language_tag:}) AS nodeType
+              QuadPattern: triple_pattern=[?id <http://purl.org/dc/elements/1.1/type> ?target]
+        Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS label
+          DecodeObjectIds: columns=[id, target]
+            Projection: id, target, Struct({term_type:0,value:http://purl.org/dc/terms/contributor,data_type:,language_tag:}) AS nodeType
+              QuadPattern: triple_pattern=[?id <http://purl.org/dc/terms/contributor> ?target]
+        Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS label
+          DecodeObjectIds: columns=[id, target]
+            Projection: id, target, Struct({term_type:0,value:http://purl.org/dc/terms/coverage,data_type:,language_tag:}) AS nodeType
+              QuadPattern: triple_pattern=[?id <http://purl.org/dc/terms/coverage> ?target]
+        Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS label
+          DecodeObjectIds: columns=[id, target]
+            Projection: id, target, Struct({term_type:0,value:http://purl.org/dc/terms/creator,data_type:,language_tag:}) AS nodeType
+              QuadPattern: triple_pattern=[?id <http://purl.org/dc/terms/creator> ?target]
+        Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS label
+          DecodeObjectIds: columns=[id, target]
+            Projection: id, target, Struct({term_type:0,value:http://purl.org/dc/terms/date,data_type:,language_tag:}) AS nodeType
+              QuadPattern: triple_pattern=[?id <http://purl.org/dc/terms/date> ?target]
+        Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS label
+          DecodeObjectIds: columns=[id, target]
+            Projection: id, target, Struct({term_type:0,value:http://purl.org/dc/terms/description,data_type:,language_tag:}) AS nodeType
+              QuadPattern: triple_pattern=[?id <http://purl.org/dc/terms/description> ?target]
+        Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS label
+          DecodeObjectIds: columns=[id, target]
+            Projection: id, target, Struct({term_type:0,value:http://purl.org/dc/terms/format,data_type:,language_tag:}) AS nodeType
+              QuadPattern: triple_pattern=[?id <http://purl.org/dc/terms/format> ?target]
+        Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS label
+          DecodeObjectIds: columns=[id, target]
+            Projection: id, target, Struct({term_type:0,value:http://purl.org/dc/terms/identifier,data_type:,language_tag:}) AS nodeType
+              QuadPattern: triple_pattern=[?id <http://purl.org/dc/terms/identifier> ?target]
+        Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS label
+          DecodeObjectIds: columns=[id, target]
+            Projection: id, target, Struct({term_type:0,value:http://purl.org/dc/terms/language,data_type:,language_tag:}) AS nodeType
+              QuadPattern: triple_pattern=[?id <http://purl.org/dc/terms/language> ?target]
+        Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS label
+          DecodeObjectIds: columns=[id, target]
+            Projection: id, target, Struct({term_type:0,value:http://purl.org/dc/terms/publisher,data_type:,language_tag:}) AS nodeType
+              QuadPattern: triple_pattern=[?id <http://purl.org/dc/terms/publisher> ?target]
+        Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS label
+          DecodeObjectIds: columns=[id, target]
+            Projection: id, target, Struct({term_type:0,value:http://purl.org/dc/terms/relation,data_type:,language_tag:}) AS nodeType
+              QuadPattern: triple_pattern=[?id <http://purl.org/dc/terms/relation> ?target]
+        Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS label
+          DecodeObjectIds: columns=[id, target]
+            Projection: id, target, Struct({term_type:0,value:http://purl.org/dc/terms/rights,data_type:,language_tag:}) AS nodeType
+              QuadPattern: triple_pattern=[?id <http://purl.org/dc/terms/rights> ?target]
+        Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS label
+          DecodeObjectIds: columns=[id, target]
+            Projection: id, target, Struct({term_type:0,value:http://purl.org/dc/terms/source,data_type:,language_tag:}) AS nodeType
+              QuadPattern: triple_pattern=[?id <http://purl.org/dc/terms/source> ?target]
+        Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS label
+          DecodeObjectIds: columns=[id, target]
+            Projection: id, target, Struct({term_type:0,value:http://purl.org/dc/terms/subject,data_type:,language_tag:}) AS nodeType
+              QuadPattern: triple_pattern=[?id <http://purl.org/dc/terms/subject> ?target]
+        Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS label
+          DecodeObjectIds: columns=[id, target]
+            Projection: id, target, Struct({term_type:0,value:http://purl.org/dc/terms/title,data_type:,language_tag:}) AS nodeType
+              QuadPattern: triple_pattern=[?id <http://purl.org/dc/terms/title> ?target]
+        Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS label
+          DecodeObjectIds: columns=[id, target]
+            Projection: id, target, Struct({term_type:0,value:http://purl.org/dc/terms/type,data_type:,language_tag:}) AS nodeType
+              QuadPattern: triple_pattern=[?id <http://purl.org/dc/terms/type> ?target]
+        Projection: id, nodeType, Struct({term_type:,value:,data_type:,language_tag:}) AS target, Struct({term_type:,value:,data_type:,language_tag:}) AS label
+          DecodeObjectIds: columns=[id]
+            Projection: id, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#Axiom,data_type:,language_tag:}) AS nodeType
+              QuadPattern: triple_pattern=[?id <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Axiom>]
+        Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS label
+          DecodeObjectIds: columns=[id, target]
+            Projection: id, target, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#annotatedSource,data_type:,language_tag:}) AS nodeType
+              QuadPattern: triple_pattern=[?id <http://www.w3.org/2002/07/owl#annotatedSource> ?target]
+        Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS label
+          DecodeObjectIds: columns=[id, target]
+            Projection: id, target, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#annotatedProperty,data_type:,language_tag:}) AS nodeType
+              QuadPattern: triple_pattern=[?id <http://www.w3.org/2002/07/owl#annotatedProperty> ?target]
+        Projection: id, nodeType, target, Struct({term_type:,value:,data_type:,language_tag:}) AS label
+          DecodeObjectIds: columns=[id, target]
+            Projection: id, target, Struct({term_type:0,value:http://www.w3.org/2002/07/owl#annotatedTarget,data_type:,language_tag:}) AS nodeType
+              QuadPattern: triple_pattern=[?id <http://www.w3.org/2002/07/owl#annotatedTarget> ?target]

@@ -1,0 +1,5 @@
+---
+source: bench/tests/query_results/ontology_exploration.rs
+expression: "count_select_query_results(&store, query_text).await"
+---
+901379

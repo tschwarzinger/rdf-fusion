@@ -653,8 +653,7 @@ async fn test_parquet_storage_detects_encoding_and_errors_on_mismatch() {
             .with_encoding(other_encoding)
             .build(&state)
             .await
-            .err()
-            .expect("mismatched encoding should fail");
+            .expect_err("mismatched encoding should fail");
         assert!(err.to_string().contains(&encoding.to_string()), "{err}");
     }
 }

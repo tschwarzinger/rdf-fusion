@@ -198,6 +198,21 @@ debug-assertions = false
 strip = "debuginfo"
 incremental = false
 
+# Optimized build for the tests of the benchmarks (`just bench test`), which run queries on larger
+# datasets. Debug assertions stay enabled for our own crates.
+#
+# `incremental` speeds up local rebuilds. The CI disables it via `CARGO_INCREMENTAL=0`, as its cache
+# only contains the dependencies.
+[profile.test-optimized]
+inherits = "release-nonlto"
+debug = "line-tables-only"
+debug-assertions = true
+incremental = true
+
+[profile.test-optimized.package."*"]
+debug = false
+debug-assertions = false
+
 # release inherited profile keeping debug information and symbols
 # for mem/cpu profiling
 [profile.profiling]

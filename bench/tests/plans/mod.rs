@@ -8,6 +8,7 @@ use insta::Settings;
 
 mod bsbm_business_intelligence;
 mod bsbm_explore;
+mod ontology_exploration;
 
 fn run_plan_assertions(snapshot_path: &str, assertions: impl FnOnce()) {
     let mut settings = Settings::default();

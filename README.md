@@ -39,6 +39,8 @@ commands, also used for continuous integration builds.
 git clone --recursive https://codeberg.org/rdf-fusion/rdf-fusion.git # Clone Repository
 git submodule update --init # Initialize submodules
 just test # Run tests 
+just bench prepare-benches-tests # Download the data for the benchmark tests
+just bench test # Run the benchmark tests (optimized build)
 ```
 
 ### Using RDF Fusion's CLI

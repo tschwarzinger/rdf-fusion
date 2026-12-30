@@ -33,11 +33,12 @@ jobs:
         run: |
           just lint
           just lint-os
-          just bench::prepare-benches-tests
           just test
           # Uses the binary that `just test` built for the CLI tests.
           python3 cli/tests/integration.py --bin target/debug/rdf-fusion
           just test-examples rustdoc
+          just bench::prepare-benches-tests
+          just bench::test
 
       - name: Check Version
         run: bash misc/ci/check-version.sh ${{ github.ref_name }}

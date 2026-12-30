@@ -20,7 +20,7 @@
 //! have been compared manually.
 
 use crate::load_queries;
-use crate::query_results::{run_graph_result_query, run_select_query};
+use crate::query_results::{run_graph_result_query, run_select_query, snapshot_settings};
 use insta::assert_snapshot;
 use rdf_fusion::encoding::QuadStorageEncodingName;
 use rdf_fusion_bench::benchmarks::Benchmark;
@@ -62,6 +62,7 @@ async fn run_bsbm_1000_test_results(encoding: QuadStorageEncodingName) {
     //
     // Explore
     //
+    let explore_settings = snapshot_settings("bsbm-explore").bind_to_scope();
     let explore_queries = load_queries("tests/test_queries/bsbm/explore").unwrap();
     for (name, query_str) in explore_queries {
         let formatted_name = name
@@ -77,10 +78,12 @@ async fn run_bsbm_1000_test_results(encoding: QuadStorageEncodingName) {
             }
         );
     }
+    drop(explore_settings);
 
     //
     // Business Intelligence
     //
+    let _bi_settings = snapshot_settings("bsbm-bi").bind_to_scope();
     let bi_queries = load_queries("tests/test_queries/bsbm/bi").unwrap();
     for (name, query_str) in bi_queries {
         let formatted_name = name.replace("bi-q", "Q");

@@ -41,9 +41,9 @@ lint-web:
     npx --yes prettier@3 --check "**/*.{css,html}"
     npm run lint --prefix misc/pages
 
-# Run all regular tests
+# Run all regular tests, except for the tests of the benchmarks (see `just bench test`)
 test profile="test":
-    cargo test --workspace --exclude rdf-fusion-examples --exclude rdf-fusion-wasm --profile {{ profile }}
+    cargo test --workspace --exclude rdf-fusion-examples --exclude rdf-fusion-wasm --exclude rdf-fusion-bench --profile {{ profile }}
 
 # Builds the `rdf-fusion` binary and runs the integration tests (`cli/tests/integration.py`) that use
 # every command on the demo data, including smoke tests of the SPARQL endpoint.

@@ -14,8 +14,9 @@ Everything goes through the [`justfile`](./justfile) (plus `bench/justfile` for 
 
 | Command | Purpose |
 | --- | --- |
-| `just test` | Run the suite: `cargo test --workspace --exclude rdf-fusion-examples --exclude rdf-fusion-wasm --profile test`. Excludes examples and wasm by design. |
-| `just bench prepare-benches-tests` | **Must run before `just test`** (network download to `bench/data/bsbm-1000`). CI does this first. |
+| `just test` | Run the suite: `cargo test --workspace --exclude rdf-fusion-examples --exclude rdf-fusion-wasm --exclude rdf-fusion-bench --profile test`. Excludes examples, wasm, and the benchmark tests by design. |
+| `just bench test` | Run the tests of the `bench` crate (query plans and results on the benchmark data) in an optimized build (profile `test-optimized`). Not part of `just test`. |
+| `just bench prepare-benches-tests` | **Must run before `just bench test`** (network download to `bench/data/bsbm-1000` and `bench/data/go`). |
 | `just lint` | `cargo fmt --all -- --check` + `taplo fmt **.toml --check` + `cargo clippy --workspace --all-targets --profile dev -- -D warnings -D clippy::all`. Pass a profile arg (`ci`) to mirror CI. |
 | `just lint-os` | Clippy for Windows and macOS (needs `rustup target add x86_64-pc-windows-gnu aarch64-apple-darwin`). CI runs it for PRs with the `os` label and for releases. |
 | `just test-integration` | Build the `rdf-fusion` binary and run `cli/tests/integration.py` (Python, stdlib only): every CLI command plus SPARQL endpoint smoke tests against `examples/data`. Not part of `just test`. Run the script with `--bin <path>` to test another binary (e.g., a release). |
@@ -25,7 +26,7 @@ Everything goes through the [`justfile`](./justfile) (plus `bench/justfile` for 
 | `just serve` | Run the CLI query server on `0.0.0.0:7878` (`--profile profiling-nonlto`). |
 | `just lint-wasm` / `just lint-web` / `just test-web` | WAsm/web targets; see "Web / Wasm" below. |
 
-The canonical check order is `lint` then `test` (as in CI). CI runs `cli/tests/integration.py` in the test job against the binary that `just test ci` builds for the CLI tests.
+The canonical check order is `lint` then `test` (as in CI). CI runs `just test ci` and `just bench test` in separate jobs, so each build type has its own cache. CI runs `cli/tests/integration.py` in the test job against the binary that `just test ci` builds for the CLI tests.
 
 ## Workspace layout
 
@@ -48,6 +49,7 @@ The canonical check order is `lint` then `test` (as in CI). CI runs `cli/tests/i
 - `dev` and `test` set `overflow-checks = false` (workaround for DataFusion join-estimation overflow). Don't re-enable casually.
 - `release` enables `lto = true` and is slow. Use `release-nonlto` for local "release-ish" builds during development.
 - CI uses `ci` (make deps smaller for caching); bench/`serve` uses `profiling-nonlto`.
+- `just bench test` uses `test-optimized` (optimized, but with debug assertions for our own crates), both locally and in CI.
 
 ## Testing quirks
 
