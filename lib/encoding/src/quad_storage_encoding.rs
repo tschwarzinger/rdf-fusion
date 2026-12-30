@@ -1,10 +1,11 @@
-use crate::TermEncoding;
 use crate::encoding::EncodingScalar;
 use crate::object_id::{ObjectIdEncoding, ObjectIdEncodingRef};
 use crate::plain_term::{PLAIN_TERM_ENCODING, PlainTermEncoding};
 use crate::string::STRING_ENCODING;
+use crate::{EncodingName, TermEncoding};
 use datafusion::arrow::datatypes::{DataType, Field, Fields, Schema, SchemaRef};
 use datafusion::common::{DFSchema, DFSchemaRef, ScalarValue};
+use datafusion::logical_expr::Expr;
 use rdf_fusion_common::quads::{COL_GRAPH, COL_OBJECT, COL_PREDICATE, COL_SUBJECT};
 use rdf_fusion_common::{DFResult, TermRef};
 use std::collections::HashMap;
@@ -161,6 +162,48 @@ impl QuadStorageEncoding {
             QuadStorageEncoding::String => Ok(Some(
                 STRING_ENCODING.encode_term(Ok(term))?.into_scalar_value(),
             )),
+        }
+    }
+
+    /// Returns the [`EncodingName`] of the term columns.
+    pub fn encoding_name(&self) -> EncodingName {
+        match self {
+            QuadStorageEncoding::PlainTerm => EncodingName::PlainTerm,
+            QuadStorageEncoding::ObjectId(_) => EncodingName::ObjectId,
+            QuadStorageEncoding::String => EncodingName::String,
+        }
+    }
+
+    /// Returns the [`Field`] of a single term column called `name`, given the current encoding.
+    ///
+    /// The field is annotated with the extension type of the encoding.
+    pub fn term_field(&self, name: impl Into<String>, nullable: bool) -> Field {
+        match self {
+            QuadStorageEncoding::PlainTerm => PLAIN_TERM_ENCODING.field(name, nullable),
+            QuadStorageEncoding::ObjectId(enc) => enc.field(name, nullable),
+            QuadStorageEncoding::String => STRING_ENCODING.field(name, nullable),
+        }
+    }
+
+    /// Annotates `field` with the extension type of this storage encoding after validating that
+    /// its [`DataType`] is compatible.
+    pub fn try_with_extension_type(&self, field: Field) -> DFResult<Field> {
+        match self {
+            QuadStorageEncoding::PlainTerm => {
+                PLAIN_TERM_ENCODING.try_with_extension_type(field)
+            }
+            QuadStorageEncoding::ObjectId(enc) => enc.try_with_extension_type(field),
+            QuadStorageEncoding::String => STRING_ENCODING.try_with_extension_type(field),
+        }
+    }
+
+    /// Creates a literal [`Expr`] for `value` annotated with the extension type of this storage
+    /// encoding after validating that `value`'s [`DataType`] is compatible.
+    pub fn try_lit(&self, value: ScalarValue) -> DFResult<Expr> {
+        match self {
+            QuadStorageEncoding::PlainTerm => PLAIN_TERM_ENCODING.try_lit(value),
+            QuadStorageEncoding::ObjectId(enc) => enc.try_lit(value),
+            QuadStorageEncoding::String => STRING_ENCODING.try_lit(value),
         }
     }
 

@@ -1,7 +1,8 @@
 use crate::encoding::TermEncoding;
 use crate::plain_term::encoders::DefaultPlainTermEncoder;
 use crate::plain_term::{PlainTermArray, PlainTermScalar};
-use crate::{EncodingName, TermEncoder};
+use crate::{EncodingName, PlainTermExtensionType, TermEncoder};
+use arrow_schema::extension::ExtensionType;
 use datafusion::arrow::array::{Array, ArrayRef, Int8Array, StringArray, StructArray};
 use datafusion::arrow::datatypes::DataType;
 use datafusion::arrow::datatypes::{Field, Fields};
@@ -214,6 +215,7 @@ impl PlainTermEncoding {
 impl TermEncoding for PlainTermEncoding {
     type Array = PlainTermArray;
     type Scalar = PlainTermScalar;
+    type ExtensionType = PlainTermExtensionType;
 
     fn name(&self) -> EncodingName {
         EncodingName::PlainTerm
@@ -223,6 +225,14 @@ impl TermEncoding for PlainTermEncoding {
         static DATA_TYPE: LazyLock<DataType> =
             LazyLock::new(PlainTermEncoding::data_type);
         &DATA_TYPE
+    }
+
+    fn extension_type(&self) -> Self::ExtensionType {
+        PlainTermExtensionType
+    }
+
+    fn supports_data_type(&self, data_type: &DataType) -> bool {
+        PlainTermExtensionType.supports_data_type(data_type).is_ok()
     }
 
     fn try_new_array(self: &Arc<Self>, array: ArrayRef) -> DFResult<Self::Array> {

@@ -1,8 +1,10 @@
 use crate::EncodingName;
+use arrow_schema::extension::ExtensionType;
 use datafusion::arrow::array::{Array, ArrayRef};
-use datafusion::arrow::datatypes::DataType;
-use datafusion::common::{ScalarValue, exec_err};
-use datafusion::logical_expr::ColumnarValue;
+use datafusion::arrow::datatypes::{DataType, Field, FieldRef};
+use datafusion::common::metadata::FieldMetadata;
+use datafusion::common::{ScalarValue, exec_err, plan_err};
+use datafusion::logical_expr::{ColumnarValue, Expr, lit_with_metadata};
 use rdf_fusion_common::DFResult;
 use rdf_fusion_common::ThinResult;
 use std::fmt::Debug;
@@ -54,6 +56,18 @@ pub trait EncodingScalar: Clone {
     /// Consumes `self` and returns the inner scalar value.
     fn into_scalar_value(self) -> ScalarValue;
 
+    /// Consumes `self` and returns a literal [`Expr`] that is annotated with the extension type of
+    /// the encoding.
+    ///
+    /// Always prefer this over `lit(scalar.into_scalar_value())`, as the latter loses the
+    /// information that the literal is an RDF term.
+    fn into_lit(self) -> Expr {
+        let encoding = Arc::clone(self.encoding());
+        encoding
+            .try_lit(self.into_scalar_value())
+            .expect("EncodingScalar always has a valid data type for its encoding")
+    }
+
     /// Produces a new array with `number_of_rows`.
     fn to_array(
         &self,
@@ -90,6 +104,8 @@ pub trait TermEncoding: Debug + Send + Sync {
     /// Represents a wrapper for Arrow scalars of this encoding. This can be used in
     /// conjunction with [TermDecoder] to obtain the values from an Arrow scalar.
     type Scalar: EncodingScalar<Encoding = Self>;
+    /// The Arrow [`ExtensionType`] marking fields of this encoding.
+    type ExtensionType: ExtensionType;
 
     /// Returns the name of the encoding.
     fn name(&self) -> EncodingName;
@@ -100,6 +116,53 @@ pub trait TermEncoding: Debug + Send + Sync {
     /// such that the data type changes (at least in the future). Some encodings also expose a
     /// statically known data type (e.g., [PlainTermEncoding::data_type](crate::plain_term::PlainTermEncoding::data_type)).
     fn data_type(&self) -> &DataType;
+
+    /// Returns the Arrow [`ExtensionType`] marking fields of this encoding.
+    fn extension_type(&self) -> Self::ExtensionType;
+
+    /// Returns whether `data_type` is a valid Arrow storage type for this encoding instance.
+    ///
+    /// By default, `data_type` must equal [`Self::data_type`]. Encodings that accept multiple
+    /// Arrow storage types (such as `Utf8`, `LargeUtf8`, and `Utf8View`) override this method.
+    fn supports_data_type(&self, data_type: &DataType) -> bool {
+        data_type == self.data_type()
+    }
+
+    /// Creates a new [`Field`] called `name` for RDF terms in this encoding, annotated with the
+    /// encoding's Arrow extension type.
+    fn field(&self, name: impl Into<String>, nullable: bool) -> Field {
+        Field::new(name, self.data_type().clone(), nullable)
+            .with_extension_type(self.extension_type())
+    }
+
+    /// Creates a new [`FieldRef`] called `name` for RDF terms in this encoding, annotated with the
+    /// encoding's Arrow extension type.
+    fn field_ref(&self, name: impl Into<String>, nullable: bool) -> FieldRef {
+        Arc::new(self.field(name, nullable))
+    }
+
+    /// Annotates `field` with this encoding's Arrow extension type after validating that its
+    /// [`DataType`] is compatible with this encoding.
+    fn try_with_extension_type(&self, mut field: Field) -> DFResult<Field> {
+        if !self.supports_data_type(field.data_type()) {
+            return plan_err!(
+                "Data type {} is not compatible with {} encoding",
+                field.data_type(),
+                self.name()
+            );
+        }
+        field.try_with_extension_type(self.extension_type())?;
+        Ok(field)
+    }
+
+    /// Creates a literal [`Expr`] for `value` annotated with this encoding's Arrow extension type,
+    /// after validating that `value`'s [`DataType`] is compatible with this encoding.
+    fn try_lit(&self, value: ScalarValue) -> DFResult<Expr> {
+        let field =
+            self.try_with_extension_type(Field::new("", value.data_type(), true))?;
+        let metadata = FieldMetadata::new_from_field(&field);
+        Ok(lit_with_metadata(value, Some(metadata)))
+    }
 
     /// Checks whether `array` contains a value with the correct encoding (i.e., type and possibly
     /// metadata checks). If yes, returns an instance of [Self::Array]. Otherwise, an error is

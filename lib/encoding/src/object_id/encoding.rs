@@ -1,9 +1,9 @@
-use crate::EncodingName;
 use crate::encoding::TermEncoding;
 use crate::object_id::{
     ObjectIdArray, ObjectIdDataType, ObjectIdDictionary, ObjectIdDictionaryRef,
     ObjectIdScalar,
 };
+use crate::{EncodingName, ObjectIdExtensionType};
 use datafusion::arrow::array::ArrayRef;
 use datafusion::arrow::datatypes::DataType;
 use datafusion::common::ScalarValue;
@@ -102,6 +102,7 @@ impl ObjectIdEncoding {
 impl TermEncoding for ObjectIdEncoding {
     type Array = ObjectIdArray;
     type Scalar = ObjectIdScalar;
+    type ExtensionType = ObjectIdExtensionType;
 
     fn name(&self) -> EncodingName {
         EncodingName::ObjectId
@@ -109,6 +110,10 @@ impl TermEncoding for ObjectIdEncoding {
 
     fn data_type(&self) -> &DataType {
         &self.arrow_data_type
+    }
+
+    fn extension_type(&self) -> Self::ExtensionType {
+        ObjectIdExtensionType
     }
 
     fn try_new_array(self: &Arc<Self>, array: ArrayRef) -> DFResult<Self::Array> {

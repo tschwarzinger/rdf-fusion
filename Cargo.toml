@@ -70,6 +70,7 @@ redb = "5.0"
 
 # DataFusion and Related Dependencies (we try to keep them in-sync with DataFusion)
 foldhash = "0.2"
+arrow-schema = "59.3"
 arrow-string = "59.3"
 datafusion = "55.3"
 datafusion-common = "55.3"

@@ -1,6 +1,7 @@
 use crate::encoding::TermEncoding;
 use crate::string::{StringEncodingScalar, StringTermArray};
-use crate::{EncodingName, TermEncoder};
+use crate::{EncodingName, StringExtensionType, TermEncoder};
+use arrow_schema::extension::ExtensionType;
 use datafusion::arrow::array::{Array, ArrayRef, StringBuilder};
 use datafusion::arrow::datatypes::DataType;
 use datafusion::common::{ScalarValue, exec_err};
@@ -41,6 +42,7 @@ impl StringEncoding {
 impl TermEncoding for StringEncoding {
     type Array = StringTermArray;
     type Scalar = StringEncodingScalar;
+    type ExtensionType = StringExtensionType;
 
     fn name(&self) -> EncodingName {
         EncodingName::String
@@ -49,6 +51,14 @@ impl TermEncoding for StringEncoding {
     fn data_type(&self) -> &DataType {
         static DATA_TYPE: LazyLock<DataType> = LazyLock::new(StringEncoding::data_type);
         &DATA_TYPE
+    }
+
+    fn extension_type(&self) -> Self::ExtensionType {
+        StringExtensionType
+    }
+
+    fn supports_data_type(&self, data_type: &DataType) -> bool {
+        StringExtensionType.supports_data_type(data_type).is_ok()
     }
 
     fn try_new_array(self: &Arc<Self>, array: ArrayRef) -> DFResult<Self::Array> {

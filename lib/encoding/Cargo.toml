@@ -10,6 +10,7 @@ rust-version.workspace = true
 description = "Arrow encodings of RDF terms for RDF Fusion"
 
 [dependencies]
+arrow-schema.workspace = true
 async-trait.workspace = true
 foldhash.workspace = true
 rdf-fusion-common.workspace = true

@@ -7,7 +7,7 @@ use crate::typed_family::{
     FamilyArray, NullFamilyArray, TypeClaim, TypedFamily, TypedFamilyArray,
 };
 use crate::typed_family::{TypedFamilyArrayBuilder, TypedFamilyId, TypedFamilyScalar};
-use crate::{EncodingArray, EncodingName, TermEncoding};
+use crate::{EncodingArray, EncodingName, TermEncoding, TypedFamilyExtensionType};
 use datafusion::arrow::array::{
     Array, ArrayRef, BooleanArray, NullArray, UnionArray, new_empty_array,
 };
@@ -567,6 +567,7 @@ impl Default for TypedFamilyEncoding {
 impl TermEncoding for TypedFamilyEncoding {
     type Array = TypedFamilyArray;
     type Scalar = TypedFamilyScalar;
+    type ExtensionType = TypedFamilyExtensionType;
 
     fn name(&self) -> EncodingName {
         EncodingName::TypedFamily
@@ -574,6 +575,10 @@ impl TermEncoding for TypedFamilyEncoding {
 
     fn data_type(&self) -> &DataType {
         &self.data_type
+    }
+
+    fn extension_type(&self) -> Self::ExtensionType {
+        TypedFamilyExtensionType
     }
 
     fn try_new_array(self: &Arc<Self>, array: ArrayRef) -> DFResult<Self::Array> {
