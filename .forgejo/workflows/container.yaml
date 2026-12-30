@@ -1,12 +1,12 @@
 name: Publish Container Image
 
-# Publishes the container image for an existing release from its binary on the release page.
+# Publishes the container image for an existing release from its published binaries.
 # Releases do this automatically (see release.yaml); use this to (re-)publish older releases.
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g., release/0.3.1)'
+        description: 'Release tag (e.g., release/0.4.0)'
         required: true
         type: string
 
@@ -20,23 +20,28 @@ jobs:
 
       - name: Install crane
         run: |
-          VERSION=$(curl -sSf https://api.github.com/repos/google/go-containerregistry/releases/latest | grep -oP '"tag_name": "\K[^"]+')
-          curl -sSfL "https://github.com/google/go-containerregistry/releases/download/${VERSION}/go-containerregistry_Linux_x86_64.tar.gz" \
+          curl -sSfL "https://github.com/google/go-containerregistry/releases/download/v0.22.1/go-containerregistry_Linux_x86_64.tar.gz" \
             | tar -xz -C /usr/local/bin crane
 
-      - name: Download Release Binary
+      - name: Download Release Binaries
         env:
           TAG: ${{ inputs.tag }}
         run: |
           VERSION="${TAG#release/}"
-          TARBALL="rdf-fusion-$VERSION-x86_64-unknown-linux-gnu.tar.gz"
+          BASE_URL="https://cdn.rdf-fusion.org/releases/$VERSION"
+          AMD64="rdf-fusion-$VERSION-x86_64-unknown-linux-gnu.tar.gz"
+          ARM64="rdf-fusion-$VERSION-aarch64-unknown-linux-gnu.tar.gz"
           mkdir -p artifacts
-          curl -sSfL -o "artifacts/$TARBALL" \
-            "https://codeberg.org/${{ github.repository }}/releases/download/${TAG//\//%2F}/$TARBALL"
+          curl -fsSL -o "artifacts/$AMD64" "$BASE_URL/$AMD64"
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
-          echo "TARBALL=artifacts/$TARBALL" >> "$GITHUB_ENV"
+          echo "AMD64_TARBALL=artifacts/$AMD64" >> "$GITHUB_ENV"
+          if curl -fsSL -o "artifacts/$ARM64" "$BASE_URL/$ARM64"; then
+            echo "ARM64_TARBALL=artifacts/$ARM64" >> "$GITHUB_ENV"
+          else
+            rm -f "artifacts/$ARM64"
+          fi
 
       - name: Build and Push
-        run: bash misc/ci/build-container.sh "$TARBALL" "$VERSION"
+        run: bash misc/ci/build-container.sh "$VERSION" "$AMD64_TARBALL" "${ARM64_TARBALL:-}"
         env:
           CODEBERG_PACKAGES_TOKEN: ${{ secrets.CODEBERG_PACKAGES_TOKEN }}

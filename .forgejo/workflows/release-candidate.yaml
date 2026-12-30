@@ -1,0 +1,234 @@
+name: Release Candidate
+
+# Builds and tests everything for a release and publishes it as a pre-release. Push the tag
+# `rc/<version>-rc.<n>` (e.g., rc/0.4.0-rc.1) on a commit whose version in Cargo.toml is already the
+# final one (e.g., 0.4.0). To release it, push `release/<version>` on the same commit (see release.yaml).
+on:
+  push:
+    tags:
+      - 'rc/*'
+
+jobs:
+  validate:
+    name: Validate
+    runs-on: tuw-runner
+    steps:
+      - name: Install git-lfs
+        run: |
+          apt-get update
+          apt-get install -y git-lfs
+          git lfs install --skip-repo
+
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+          submodules: true
+
+      - name: Check Version
+        run: bash misc/ci/check-version.sh ${{ github.ref_name }}
+
+      - name: Setup Rust Environment
+        uses: ./.forgejo/actions/setup-rust
+        with:
+          targets: x86_64-pc-windows-gnu, aarch64-apple-darwin
+          extra-system-packages: 'python3 unzip'
+          tools: 'just taplo-cli'
+
+      - name: Run Tests
+        run: |
+          just lint
+          just lint-os
+          just test
+          # Uses the binary that `just test` built for the CLI tests.
+          python3 cli/tests/integration.py --bin target/debug/rdf-fusion
+          just test-examples rustdoc
+          just bench::prepare-benches-tests
+          just bench::test
+
+  build-binaries:
+    name: Build Binary (${{ matrix.target }})
+    needs: validate
+    runs-on: tuw-runner
+    strategy:
+      # Limit concurrent full-LTO builds so `tuw-runner` does not run out of memory.
+      max-parallel: 2
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            native-test: true
+          - target: aarch64-unknown-linux-gnu
+            native-test: false
+          - target: x86_64-unknown-linux-musl
+            native-test: true
+          - target: aarch64-unknown-linux-musl
+            native-test: false
+          - target: x86_64-pc-windows-gnullvm
+            native-test: false
+          - target: aarch64-pc-windows-gnullvm
+            native-test: false
+    steps:
+      - name: Install git-lfs
+        run: |
+          apt-get update
+          apt-get install -y git-lfs
+          git lfs install --skip-repo
+
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+          submodules: true
+
+      - name: Setup Rust Environment
+        uses: ./.forgejo/actions/setup-rust
+        with:
+          cache: false
+          targets: ${{ matrix.target }}
+          extra-system-packages: 'python3 python3-venv'
+          tools: ''
+
+      # All targets are cross-compiled on Linux with Zig as C/C++ compiler and linker.
+      - name: Install Zig
+        run: |
+          python3 -m venv /opt/zig
+          /opt/zig/bin/pip install ziglang==0.17.1 cargo-zigbuild==0.25.1
+          echo "/opt/zig/bin" >> "$GITHUB_PATH"
+
+      - name: Build Binary
+        run: bash misc/ci/build-binary.sh ${{ matrix.target }}
+
+      # Tests native Linux x86-64 binaries directly. ARM64 and Windows binaries are tested on real
+      # machines via `.github/workflows/test-rc.yaml` before releasing.
+      - name: Integration Tests
+        if: matrix.native-test
+        run: python3 cli/tests/integration.py --bin "target/${{ matrix.target }}/release/rdf-fusion"
+
+      - name: Upload Artifact
+        uses: https://data.forgejo.org/forgejo/upload-artifact@v4
+        with:
+          name: rdf-fusion-${{ matrix.target }}
+          path: |
+            target/rdf-fusion-*.tar.gz
+            target/rdf-fusion-*.zip
+
+  build-wasm:
+    name: Build Wasm Bindings
+    needs: validate
+    runs-on: tuw-runner
+    steps:
+      - name: Install git-lfs
+        run: |
+          apt-get update
+          apt-get install -y git-lfs
+          git lfs install --skip-repo
+
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+          submodules: true
+
+      - name: Setup Rust Environment
+        uses: ./.forgejo/actions/setup-rust
+        with:
+          targets: wasm32-unknown-unknown
+          components: ''
+          tools: ''
+
+      - name: Install wasm-pack
+        uses: https://github.com/jetli/wasm-pack-action@v0.4.0
+        with:
+          # With `latest`, the action silently installs an outdated version if the GitHub API is not
+          # available (e.g., due to rate limits).
+          version: 'v0.15.2'
+
+      - name: Build WebAssembly
+        run: |
+          mkdir -p target
+          wasm-pack build --target web --release lib/wasm
+          tar -czvf target/rdf-fusion-wasm.tar.gz -C lib/wasm pkg
+
+      - name: Upload Artifact
+        uses: https://data.forgejo.org/forgejo/upload-artifact@v4
+        with:
+          name: rdf-fusion-wasm
+          path: target/rdf-fusion-wasm.tar.gz
+
+  package-crates:
+    name: Package Crates
+    needs: validate
+    runs-on: tuw-runner
+    steps:
+      - name: Install git-lfs
+        run: |
+          apt-get update
+          apt-get install -y git-lfs
+          git lfs install --skip-repo
+
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+          submodules: true
+
+      - name: Setup Rust Environment
+        uses: ./.forgejo/actions/setup-rust
+        with:
+          components: ''
+          tools: ''
+
+      # Finds problems that would otherwise only show up when publishing the release.
+      - name: Package
+        run: cargo publish --workspace --dry-run
+
+  create-release:
+    name: Create Release Candidate
+    needs: [ build-binaries, build-wasm, package-crates ]
+    runs-on: tuw-runner
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Download Binaries
+        uses: https://data.forgejo.org/forgejo/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      # The install scripts and release promotion verify the archives with this file.
+      - name: Create Checksums
+        run: sha256sum rdf-fusion-* > SHA256SUMS
+        working-directory: artifacts
+
+      - name: Install AWS CLI
+        run: |
+          apt-get update
+          apt-get install -y unzip
+          curl -sSfL "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o /tmp/awscli.zip
+          unzip -q /tmp/awscli.zip -d /tmp
+          /tmp/aws/install
+
+      - name: Upload to CDN
+        run: bash misc/ci/upload-release.sh artifacts "$GITHUB_REF_NAME"
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.RDF_FUSION_PUBLIC_S3_ACCESS_TOKEN }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.RDF_FUSION_PUBLIC_S3_SECRET_ACCESS_TOKEN }}
+          AWS_DEFAULT_REGION: de
+
+      # The Codeberg release only carries source archives and links to the CDN files.
+      - name: Prepare Release Page
+        run: |
+          mkdir -p empty
+          bash misc/ci/prepare-release-notes.sh artifacts/SHA256SUMS "${GITHUB_REF_NAME#*/}" notes.md
+
+      - name: Create Pre-Release
+        uses: https://code.forgejo.org/actions/forgejo-release@v2
+        with:
+          direction: upload
+          release-dir: empty
+          release-notes-file: notes.md
+          title: RDF Fusion ${{ github.ref_name }}
+          tag: ${{ github.ref_name }}
+          prerelease: true
+          token: ${{ secrets.GITHUB_TOKEN }}

@@ -48,6 +48,9 @@ The canonical check order is `lint` then `test` (as in CI). CI runs `just test c
 
 - `dev` and `test` set `overflow-checks = false` (workaround for DataFusion join-estimation overflow). Don't re-enable casually.
 - `release` enables `lto = true` and is slow. Use `release-nonlto` for local "release-ish" builds during development.
+- Release binaries (Linux with glibc and musl, and Windows; x86-64 and ARM64) are cross-compiled on Linux with `cargo-zigbuild` (`misc/ci/build-binary.sh <target>`). Native Linux x86-64 binaries are tested in Forgejo CI; cross-compiled targets are tested on real machines before releasing.
+- Releases have two steps on the **same commit**, whose version in `Cargo.toml` is already the final one (e.g., `0.4.0`): the tag `rc/0.4.0-rc.1` builds and validates everything and uploads the candidate (`release-candidate.yaml`); the tag `release/0.4.0` promotes the files of the newest candidate without rebuilding them, then publishes to crates.io and pushes the multi-arch (`linux/amd64` + `linux/arm64`) container image (`release.yaml`). Any change requires a new candidate.
+- The files of candidates and releases are hosted on the CDN (`releases/<version>/`, see `misc/ci/upload-release.sh`); the release pages on Codeberg only carry source archives and links to the CDN.
 - CI uses `ci` (make deps smaller for caching); bench/`serve` uses `profiling-nonlto`.
 - `just bench test` uses `test-optimized` (optimized, but with debug assertions for our own crates), both locally and in CI.
 

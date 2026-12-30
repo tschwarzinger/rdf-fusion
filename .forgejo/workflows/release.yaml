@@ -1,51 +1,62 @@
 name: Release
 
+# Publishes a tested release candidate (see release-candidate.yaml). Nothing is built here: the
+# release consists of the exact files of the newest candidate on the same commit.
 on:
   push:
     tags:
       - 'release/*'
 
 jobs:
-  validate:
-    name: Validate Version
+  create-release:
+    name: Create Forgejo Release
     runs-on: tuw-runner
     steps:
-      - name: Install git-lfs
-        run: |
-          apt-get update
-          apt-get install -y git-lfs
-          git lfs install --skip-repo
-
       - name: Checkout Code
         uses: actions/checkout@v4
-        with:
-          lfs: true
-          submodules: true
-
-      - name: Setup Rust Environment
-        uses: ./.forgejo/actions/setup-rust
-        with:
-          targets: x86_64-pc-windows-gnu, aarch64-apple-darwin
-          extra-system-packages: 'python3'
-          tools: 'just taplo-cli'
-
-      - name: Run Tests
-        run: |
-          just lint
-          just lint-os
-          just test
-          # Uses the binary that `just test` built for the CLI tests.
-          python3 cli/tests/integration.py --bin target/debug/rdf-fusion
-          just test-examples rustdoc
-          just bench::prepare-benches-tests
-          just bench::test
 
       - name: Check Version
         run: bash misc/ci/check-version.sh ${{ github.ref_name }}
 
+      - name: Download Release Candidate
+        run: bash misc/ci/download-rc.sh "${GITHUB_REF_NAME#release/}" artifacts
+
+      - name: Install AWS CLI
+        run: |
+          apt-get update
+          apt-get install -y unzip
+          curl -sSfL "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o /tmp/awscli.zip
+          unzip -q /tmp/awscli.zip -d /tmp
+          /tmp/aws/install
+
+      - name: Upload to CDN
+        run: bash misc/ci/upload-release.sh artifacts "$GITHUB_REF_NAME"
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.RDF_FUSION_PUBLIC_S3_ACCESS_TOKEN }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.RDF_FUSION_PUBLIC_S3_SECRET_ACCESS_TOKEN }}
+          AWS_DEFAULT_REGION: de
+          BUNNY_API_KEY: ${{ secrets.BUNNY_API_KEY }}
+
+      # The Codeberg release only carries source archives and links to the CDN files.
+      - name: Prepare Release Page
+        run: |
+          mkdir -p empty
+          bash misc/ci/prepare-release-notes.sh artifacts/SHA256SUMS "${GITHUB_REF_NAME#*/}" notes.md
+
+      - name: Create Release
+        uses: https://code.forgejo.org/actions/forgejo-release@v2
+        with:
+          direction: upload
+          release-dir: empty
+          release-notes-file: notes.md
+          title: RDF Fusion ${{ github.ref_name }}
+          tag: ${{ github.ref_name }}
+          token: ${{ secrets.GITHUB_TOKEN }}
+
   publish-crates:
     name: Publish to Crates.io
-    needs: validate
+    # Publishing cannot be undone, so wait until the binaries are released.
+    needs: create-release
     runs-on: tuw-runner
     steps:
       - name: Install git-lfs
@@ -71,109 +82,6 @@ jobs:
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
 
-  build-binaries:
-    name: Build Binaries
-    needs: validate
-    runs-on: tuw-runner
-    strategy:
-      matrix:
-        target: [ x86_64-unknown-linux-gnu ]
-    steps:
-      - name: Install git-lfs
-        run: |
-          apt-get update
-          apt-get install -y git-lfs
-          git lfs install --skip-repo
-
-      - name: Checkout Code
-        uses: actions/checkout@v4
-        with:
-          lfs: true
-          submodules: true
-
-      - name: Setup Rust Environment
-        uses: ./.forgejo/actions/setup-rust
-        with:
-          system-deps: 'true'
-          cache: false
-          targets: ${{ matrix.target }}
-          extra-system-packages: 'python3'
-          tools: 'just taplo-cli'
-
-      - name: Build Binary
-        run: bash misc/ci/build-binary.sh ${{ matrix.target }}
-
-      # Tests the exact binary that is released.
-      - name: Integration Tests
-        run: python3 cli/tests/integration.py --bin target/${{ matrix.target }}/release/rdf-fusion
-
-      - name: Upload Artifact
-        uses: https://data.forgejo.org/forgejo/upload-artifact@v4
-        with:
-          name: rdf-fusion-${{ matrix.target }}
-          path: target/rdf-fusion-*.tar.gz
-
-  build-wasm:
-    name: Build Wasm Bindings
-    needs: validate
-    runs-on: tuw-runner
-    steps:
-      - name: Install git-lfs
-        run: |
-          apt-get update
-          apt-get install -y git-lfs
-          git lfs install --skip-repo
-
-      - name: Checkout Code
-        uses: actions/checkout@v4
-        with:
-          lfs: true
-          submodules: true
-
-      - name: Setup Rust Environment
-        uses: ./.forgejo/actions/setup-rust
-        with:
-          targets: wasm32-unknown-unknown
-          components: ''
-          tools: ''
-
-      - name: Install wasm-pack
-        uses: https://github.com/jetli/wasm-pack-action@v0.4.0
-        with:
-          version: 'latest'
-
-      - name: Build WebAssembly
-        run: |
-          mkdir -p target
-          wasm-pack build --target web --release lib/wasm
-          tar -czvf target/rdf-fusion-wasm.tar.gz -C lib/wasm pkg
-
-      - name: Upload Artifact
-        uses: https://data.forgejo.org/forgejo/upload-artifact@v4
-        with:
-          name: rdf-fusion-wasm
-          path: target/rdf-fusion-wasm.tar.gz
-
-  create-release:
-    name: Create Forgejo Release
-    needs: [ build-binaries, build-wasm ]
-    runs-on: tuw-runner
-    steps:
-      - name: Download Binaries
-        uses: https://data.forgejo.org/forgejo/download-artifact@v4
-        with:
-          path: artifacts
-          merge-multiple: true
-
-      - name: Create Release
-        uses: https://code.forgejo.org/actions/forgejo-release@v2
-        with:
-          direction: upload
-          release-dir: artifacts
-          title: RDF Fusion ${{ github.ref_name }}
-          tag: ${{ github.ref_name }}
-          token: ${{ secrets.GITHUB_TOKEN }}
-
   publish-container:
     name: Publish Container Image
     needs: create-release
@@ -182,21 +90,28 @@ jobs:
       - name: Checkout Code
         uses: actions/checkout@v4
 
-      - name: Install Podman
+      - name: Install crane
         run: |
-          apt-get update
-          apt-get install -y podman
+          curl -sSfL "https://github.com/google/go-containerregistry/releases/download/v0.22.1/go-containerregistry_Linux_x86_64.tar.gz" \
+            | tar -xz -C /usr/local/bin crane
 
-      - name: Download Binaries
-        uses: https://data.forgejo.org/forgejo/download-artifact@v4
-        with:
-          name: rdf-fusion-x86_64-unknown-linux-gnu
-          path: artifacts
+      - name: Download Release Binaries from CDN
+        run: |
+          VERSION="${GITHUB_REF_NAME#release/}"
+          BASE_URL="https://cdn.rdf-fusion.org/releases/$VERSION"
+          AMD64="rdf-fusion-$VERSION-x86_64-unknown-linux-gnu.tar.gz"
+          ARM64="rdf-fusion-$VERSION-aarch64-unknown-linux-gnu.tar.gz"
+          mkdir -p artifacts
+          curl -fsSL --retry 5 --retry-delay 10 -o "artifacts/SHA256SUMS" "$BASE_URL/SHA256SUMS"
+          curl -fsSL --retry 5 --retry-delay 10 -o "artifacts/$AMD64" "$BASE_URL/$AMD64"
+          curl -fsSL --retry 5 --retry-delay 10 -o "artifacts/$ARM64" "$BASE_URL/$ARM64"
+          (cd artifacts && sha256sum --check --ignore-missing --strict SHA256SUMS)
 
       - name: Build and Push
-        run: bash misc/ci/build-container.sh artifacts/rdf-fusion-*-x86_64-unknown-linux-gnu.tar.gz "${GITHUB_REF_NAME#release/}"
+        run: |
+          VERSION="${GITHUB_REF_NAME#release/}"
+          bash misc/ci/build-container.sh "$VERSION" \
+            "artifacts/rdf-fusion-$VERSION-x86_64-unknown-linux-gnu.tar.gz" \
+            "artifacts/rdf-fusion-$VERSION-aarch64-unknown-linux-gnu.tar.gz"
         env:
-          # `vfs` storage and `chroot` isolation work inside unprivileged job containers.
-          STORAGE_DRIVER: vfs
-          BUILDAH_ISOLATION: chroot
           CODEBERG_PACKAGES_TOKEN: ${{ secrets.CODEBERG_PACKAGES_TOKEN }}
