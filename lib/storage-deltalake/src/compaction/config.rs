@@ -2,6 +2,11 @@ use crate::error::DeltaQuadsStorageError;
 use datafusion::arrow::compute::SortOptions;
 use deltalake::DeltaTable;
 use deltalake::table::config::TablePropertiesExt;
+use rdf_fusion_common::config::DeltaStorageOptions;
+
+/// Delta table property storing the compaction-time deleted-row ratio threshold.
+pub const PROP_COMPACTION_MAX_DELETED_ROWS_RATIO: &str =
+    "rdf_fusion.compaction.maxDeletedRowsRatio";
 
 /// Factor between consecutive auto-derived size tiers.
 pub const DEFAULT_TIER_RATIO: u64 = 16;
@@ -13,7 +18,7 @@ pub const MIN_AUTO_TIER_SIZE: u64 = 256 * 1024;
 pub const DEFAULT_MIN_FILES_PER_TIER: usize = 4;
 
 /// Configuration for schema-agnostic sorted-table compaction.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SortedCompactionConfig {
     /// Columns defining the lexicographical sort order of the table.
     ///
@@ -26,6 +31,9 @@ pub struct SortedCompactionConfig {
     min_files_per_tier: usize,
     /// Rollover threshold (in bytes) for major compaction and lower bound for top-tier files.
     target_file_size: u64,
+    /// Deleted-row ratio threshold in `[0.0, 1.0]` at or above which a disjoint file with a
+    /// deletion vector is rewritten during major compaction.
+    max_deleted_rows_ratio: f64,
 }
 
 impl SortedCompactionConfig {
@@ -57,17 +65,34 @@ impl SortedCompactionConfig {
             size_tiers: derive_size_tiers(target_file_size),
             min_files_per_tier: DEFAULT_MIN_FILES_PER_TIER,
             target_file_size,
+            max_deleted_rows_ratio:
+                DeltaStorageOptions::DEFAULT_COMPACTION_MAX_DELETED_ROWS_RATIO,
         })
     }
 
-    /// Creates a new configuration using `table`'s `delta.targetFileSize` property.
+    /// Creates a new configuration using `table`'s `delta.targetFileSize` and
+    /// [`PROP_COMPACTION_MAX_DELETED_ROWS_RATIO`] properties.
     pub fn for_table(
         table: &DeltaTable,
         sort_columns: impl IntoIterator<Item = impl Into<String>>,
     ) -> Result<Self, DeltaQuadsStorageError> {
-        let target_file_size =
-            u64::from(table.snapshot()?.table_config().target_file_size());
-        Self::new(sort_columns, target_file_size)
+        let snapshot = table.snapshot()?;
+        let target_file_size = u64::from(snapshot.table_config().target_file_size());
+        let mut config = Self::new(sort_columns, target_file_size)?;
+        if let Some(raw) = snapshot
+            .snapshot()
+            .table_properties()
+            .unknown_properties
+            .get(PROP_COMPACTION_MAX_DELETED_ROWS_RATIO)
+        {
+            let ratio: f64 = raw.parse().map_err(|e| {
+                DeltaQuadsStorageError::Corruption(format!(
+                    "Invalid {PROP_COMPACTION_MAX_DELETED_ROWS_RATIO} property '{raw}': {e}"
+                ))
+            })?;
+            config = config.with_max_deleted_rows_ratio(ratio)?;
+        }
+        Ok(config)
     }
 
     /// Overrides the derived size-tier upper bounds (in bytes).
@@ -105,6 +130,23 @@ impl SortedCompactionConfig {
         Ok(self)
     }
 
+    /// Sets the deleted-row ratio threshold in `[0.0, 1.0]` at or above which a disjoint file
+    /// with a deletion vector is rewritten during major compaction.
+    pub fn with_max_deleted_rows_ratio(
+        mut self,
+        max_deleted_rows_ratio: f64,
+    ) -> Result<Self, DeltaQuadsStorageError> {
+        if !max_deleted_rows_ratio.is_finite()
+            || !(0.0..=1.0).contains(&max_deleted_rows_ratio)
+        {
+            return Err(DeltaQuadsStorageError::InvalidArguments(format!(
+                "max_deleted_rows_ratio must be in [0.0, 1.0], got {max_deleted_rows_ratio}"
+            )));
+        }
+        self.max_deleted_rows_ratio = max_deleted_rows_ratio;
+        Ok(self)
+    }
+
     /// Returns the configured sort columns.
     pub fn sort_columns(&self) -> &[String] {
         &self.sort_columns
@@ -132,6 +174,11 @@ impl SortedCompactionConfig {
     /// Returns the target file size (in bytes).
     pub fn target_file_size(&self) -> u64 {
         self.target_file_size
+    }
+
+    /// Returns the compaction-time deleted-row ratio threshold in `[0.0, 1.0]`.
+    pub fn max_deleted_rows_ratio(&self) -> f64 {
+        self.max_deleted_rows_ratio
     }
 }
 

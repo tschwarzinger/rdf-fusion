@@ -127,11 +127,13 @@ pub fn plan_compaction(
                 .collect();
             plan_minor_compaction(sub_target, config)
         }
-        CompactionMode::Major => {
-            plan_major_compaction(files.to_vec(), config.target_file_size())
-        }
+        CompactionMode::Major => plan_major_compaction(
+            files.to_vec(),
+            config.target_file_size(),
+            config.max_deleted_rows_ratio(),
+        ),
         CompactionMode::Full => {
-            if files.len() < 2 {
+            if files.len() < 2 && !files.iter().any(|f| f.deleted_rows > 0) {
                 Vec::new()
             } else {
                 let mut all_files = files.to_vec();
@@ -252,12 +254,19 @@ fn plan_minor_compaction(
 fn plan_major_compaction(
     mut files: Vec<CompactionFile>,
     target_file_size: u64,
+    max_deleted_rows_ratio: f64,
 ) -> Vec<CompactionTask> {
-    if files.len() < 2 {
+    if files.is_empty() {
         return Vec::new();
     }
 
     sort_files_deterministically(&mut files);
+
+    let should_emit = |group: &[CompactionFile]| {
+        group.len() >= 2
+            || (group.len() == 1
+                && exceeds_deleted_rows_ratio(&group[0], max_deleted_rows_ratio))
+    };
 
     let mut tasks = Vec::new();
     let mut current_group: Vec<CompactionFile> = Vec::new();
@@ -272,7 +281,7 @@ fn plan_major_compaction(
                 current_group.push(file);
             }
             _ => {
-                if current_group.len() >= 2 {
+                if should_emit(&current_group) {
                     tasks.push(CompactionTask::Major {
                         files: std::mem::take(&mut current_group),
                         target_file_size,
@@ -286,7 +295,7 @@ fn plan_major_compaction(
         }
     }
 
-    if current_group.len() >= 2 {
+    if should_emit(&current_group) {
         tasks.push(CompactionTask::Major {
             files: current_group,
             target_file_size,
@@ -294,6 +303,10 @@ fn plan_major_compaction(
     }
 
     tasks
+}
+
+fn exceeds_deleted_rows_ratio(file: &CompactionFile, threshold: f64) -> bool {
+    file.deleted_rows > 0 && file.deleted_rows_ratio() >= threshold
 }
 
 fn sort_files_deterministically(files: &mut [CompactionFile]) {
@@ -374,7 +387,7 @@ fn fmt_task(task: &CompactionTask, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         } => {
             let range = task
                 .combined_key_range()
-                .expect("Major task always has at least two files");
+                .expect("Major task always has at least one file");
             writeln!(
                 f,
                 "Major ({} files, {}, rollover {}, range {range})",

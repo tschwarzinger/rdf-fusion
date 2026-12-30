@@ -5280,6 +5280,7 @@ dependencies = [
  "async-trait",
  "bytes",
  "chrono",
+ "crc32fast",
  "criterion",
  "datafusion",
  "deltalake",
@@ -5297,12 +5298,15 @@ dependencies = [
  "rdf-fusion-storage",
  "rdf-fusion-storage-parquet",
  "redb",
+ "roaring",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
  "url",
+ "uuid",
+ "z85",
 ]
 
 [[package]]

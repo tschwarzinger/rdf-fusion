@@ -9,7 +9,7 @@ mod snapshot;
 pub use compactor::{CompactionResult, SortedTableCompactor};
 pub use config::{
     DEFAULT_MIN_FILES_PER_TIER, DEFAULT_TIER_RATIO, MIN_AUTO_TIER_SIZE,
-    SortedCompactionConfig,
+    PROP_COMPACTION_MAX_DELETED_ROWS_RATIO, SortedCompactionConfig,
 };
 pub use key_range::{KeyRange, KeyTuple};
 pub use planner::{CompactionMode, CompactionPlan, CompactionTask, plan_compaction};
@@ -82,7 +82,7 @@ pub(crate) mod test_utils {
     pub struct TestTable {
         location: String,
         target_file_size: Option<u64>,
-        files: Vec<RecordBatch>,
+        files: Vec<(RecordBatch, Vec<u64>)>,
     }
 
     impl TestTable {
@@ -155,20 +155,31 @@ pub(crate) mod test_utils {
 
         /// Appends a file containing `rows`.
         pub fn with_file(mut self, rows: &[(Option<i64>, &str, i64)]) -> Self {
-            self.files.push(Self::batch(rows));
+            self.files.push((Self::batch(rows), Vec::new()));
+            self
+        }
+
+        /// Appends a file containing `rows` and attaches a Delta Lake Deletion Vector marking
+        /// `deleted_rows` (0-based row indices) as deleted.
+        pub fn with_file_and_deletions(
+            mut self,
+            rows: &[(Option<i64>, &str, i64)],
+            deleted_rows: &[u64],
+        ) -> Self {
+            self.files.push((Self::batch(rows), deleted_rows.to_vec()));
             self
         }
 
         /// Appends a file containing owned `rows`.
         pub fn with_owned_file(mut self, rows: &[TestRow]) -> Self {
-            self.files.push(Self::owned_batch(rows));
+            self.files.push((Self::owned_batch(rows), Vec::new()));
             self
         }
 
         /// Appends one file per slice in `files`.
         pub fn with_owned_files(mut self, files: &[Vec<TestRow>]) -> Self {
             for rows in files {
-                self.files.push(Self::owned_batch(rows));
+                self.files.push((Self::owned_batch(rows), Vec::new()));
             }
             self
         }
@@ -203,6 +214,7 @@ pub(crate) mod test_utils {
                 .map(|f| StructField::try_from_arrow(f.as_ref()).unwrap())
                 .collect();
 
+            let has_deletions = self.files.iter().any(|(_, d)| !d.is_empty());
             let mut builder = CreateBuilder::new()
                 .with_location(self.location)
                 .with_columns(fields);
@@ -212,9 +224,70 @@ pub(crate) mod test_utils {
                     Some(target_file_size.to_string()),
                 );
             }
+            if has_deletions {
+                builder = builder.with_configuration_property(
+                    TableProperty::EnableDeletionVectors,
+                    Some("true"),
+                );
+            }
             let mut table = builder.await.unwrap();
-            for batch in self.files {
+            for (batch, deleted_rows) in self.files {
+                let before_paths: std::collections::HashSet<String> = table
+                    .snapshot()
+                    .unwrap()
+                    .log_data()
+                    .into_iter()
+                    .map(|f| f.path().into_owned())
+                    .collect();
                 table = table.write(vec![batch]).await.unwrap();
+
+                if !deleted_rows.is_empty() {
+                    let snapshot = table.snapshot().unwrap();
+                    let new_add = snapshot
+                        .log_data()
+                        .into_iter()
+                        .map(|f| {
+                            #[allow(deprecated)]
+                            f.add_action().clone()
+                        })
+                        .find(|a| !before_paths.contains(&a.path))
+                        .expect("newly written file");
+                    let treemap: roaring::RoaringTreemap =
+                        deleted_rows.into_iter().collect();
+                    let dv_desc = crate::deletion_vector::write_deletion_vector(
+                        table.object_store().as_ref(),
+                        &treemap,
+                    )
+                    .await
+                    .unwrap();
+                    let mut updated_add = new_add.clone();
+                    updated_add.deletion_vector = dv_desc;
+                    let remove = deltalake::kernel::Remove {
+                        path: new_add.path,
+                        deletion_timestamp: Some(0),
+                        data_change: true,
+                        extended_file_metadata: Some(true),
+                        partition_values: Some(new_add.partition_values),
+                        size: Some(new_add.size),
+                        tags: new_add.tags,
+                        deletion_vector: new_add.deletion_vector,
+                        base_row_id: new_add.base_row_id,
+                        default_row_commit_version: new_add.default_row_commit_version,
+                    };
+                    CommitBuilder::default()
+                        .with_actions(vec![
+                            Action::Remove(remove),
+                            Action::Add(updated_add),
+                        ])
+                        .build(
+                            Some(snapshot),
+                            table.log_store(),
+                            DeltaOperation::Delete { predicate: None },
+                        )
+                        .await
+                        .unwrap();
+                    table.load().await.unwrap();
+                }
             }
             table
         }

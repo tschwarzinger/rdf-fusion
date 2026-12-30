@@ -1,3 +1,4 @@
+use crate::deletion_vector::DeletionVectorFetcher;
 use crate::error::DeltaQuadsStorageError;
 use crate::log::{
     ChangesetContext, DeltaQuadsStorageLog, DeltaQuadsStorageLogChangesetRef,
@@ -458,16 +459,18 @@ impl DeltaQuadsStorageScanPlanBuilder {
             cache: self.cache.clone(),
             edge_page_cache: self.edge_page_cache.clone(),
         };
-        let mut builder = quad_tables.scan_builder(
-            quad_table,
-            &self.pattern,
-            pushdown_projection.clone(),
-            &self.session_state,
-            self.session_state
-                .config_options()
-                .execution
-                .target_partitions,
-        )?;
+        let mut builder = quad_tables
+            .scan_builder(
+                quad_table,
+                &self.pattern,
+                pushdown_projection.clone(),
+                &self.session_state,
+                self.session_state
+                    .config_options()
+                    .execution
+                    .target_partitions,
+            )
+            .await?;
         let planned_table = self
             .switchable_quad_tables
             .iter()
@@ -563,7 +566,7 @@ struct DeltaSwitchableQuadTables {
 impl DeltaSwitchableQuadTables {
     /// Creates the builder for the scan of the `pattern` from the `quad_table`. The files are
     /// distributed over (at most) `num_partitions` groups.
-    fn scan_builder<'a>(
+    async fn scan_builder<'a>(
         &self,
         quad_table: &DeltaQuadsQuadTableSnapshot,
         pattern: &QuadPattern,
@@ -571,14 +574,22 @@ impl DeltaSwitchableQuadTables {
         session_state: &'a SessionState,
         num_partitions: usize,
     ) -> Result<ParquetQuadScanBuilder<'a>, DeltaQuadsStorageError> {
-        let table_uri = quad_table.log_store().config().location().clone();
+        let log_store = quad_table.log_store();
+        let table_uri = log_store.config().location().clone();
         let table_path = object_store::path::Path::from(table_uri.path());
+        let dv_fetcher = DeletionVectorFetcher::new(session_state, log_store.as_ref());
 
         let mut file_groups = vec![Vec::new(); num_partitions.max(1)];
         let num_groups = file_groups.len();
         for (i, file) in quad_table.active_files().iter().enumerate() {
-            let partitioned_file =
+            let mut partitioned_file =
                 PartitionedFile::new_from_meta(add_to_object_meta(&table_path, file)?);
+            if let Some(dv_desc) = &file.deletion_vector {
+                let dv = dv_fetcher.fetch(dv_desc).await?;
+                if !dv.is_empty() {
+                    partitioned_file = partitioned_file.with_extension(dv);
+                }
+            }
             file_groups[i % num_groups].push(partitioned_file);
         }
         file_groups.retain(|g| !g.is_empty());
@@ -623,6 +634,7 @@ impl SwitchableQuadTables for DeltaSwitchableQuadTables {
             state,
             num_partitions,
         )
+        .await
         .map_err(|e| datafusion::error::DataFusionError::External(Box::new(e)))?
         .with_edge_page_refinement(false)
         .with_additional_filter(filter)

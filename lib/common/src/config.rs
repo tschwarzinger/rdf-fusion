@@ -242,6 +242,25 @@ pub struct DeltaStorageOptions {
     /// fraction of the system's memory (see [`default_data_cache_num_blocks`]). Storages on the
     /// local file system (`file://`) or in memory (`memory://`) do not cache reads.
     pub data_cache_num_blocks: usize,
+    /// Default for whether Delta Lake Deletion Vectors (`delta.enableDeletionVectors`) are
+    /// enabled on newly created quad tables.
+    ///
+    /// When `false`, the property is omitted on creation (preserving legacy Delta protocol
+    /// versions) and affected Parquet files are rewritten on delete instead of writing deletion
+    /// vectors. Existing quad tables always honor the property persisted in their Delta metadata.
+    pub enable_deletion_vectors: bool,
+    /// Default write-time deleted-row ratio threshold in `[0.0, 1.0]` persisted in newly created
+    /// quad tables (`rdf_fusion.deletionVectors.writeRewriteThreshold`).
+    ///
+    /// During incremental updates, if a file's deleted-row ratio reaches or exceeds this
+    /// threshold, the file is rewritten without a deletion vector instead of persisting one.
+    pub deletion_vector_write_rewrite_threshold: f64,
+    /// Default compaction-time deleted-row ratio threshold in `[0.0, 1.0]` persisted in newly
+    /// created quad tables (`rdf_fusion.compaction.maxDeletedRowsRatio`).
+    ///
+    /// During major compaction, disjoint files whose deleted-row ratio reaches or exceeds this
+    /// threshold are rewritten to purge their deletion vectors.
+    pub compaction_max_deleted_rows_ratio: f64,
 }
 
 impl DeltaStorageOptions {
@@ -249,6 +268,11 @@ impl DeltaStorageOptions {
     pub const DEFAULT_MAX_BUFFERED_ROWS: usize = 1_000_000;
     /// The default for [`DeltaStorageOptions::max_buffered_ids`].
     pub const DEFAULT_MAX_BUFFERED_IDS: usize = 1_000_000;
+    /// The default for [`DeltaStorageOptions::deletion_vector_write_rewrite_threshold`] (20%).
+    pub const DEFAULT_DELETION_VECTOR_WRITE_REWRITE_THRESHOLD: f64 = 0.2;
+    /// The default for [`DeltaStorageOptions::compaction_max_deleted_rows_ratio`] (5%, matching
+    /// Delta Lake's `optimize.maxDeletedRowsRatio`).
+    pub const DEFAULT_COMPACTION_MAX_DELETED_ROWS_RATIO: f64 = 0.05;
     /// The estimated memory of an entry in the object id cache (the term, plus an entry in the
     /// caches of both directions).
     pub const OBJECT_ID_CACHE_ENTRY_SIZE: usize = 256;
@@ -293,6 +317,11 @@ impl Default for DeltaStorageOptions {
             data_cache_num_blocks: default_data_cache_num_blocks(
                 DEFAULT_DATA_CACHE_BLOCK_SIZE,
             ),
+            enable_deletion_vectors: true,
+            deletion_vector_write_rewrite_threshold:
+                Self::DEFAULT_DELETION_VECTOR_WRITE_REWRITE_THRESHOLD,
+            compaction_max_deleted_rows_ratio:
+                Self::DEFAULT_COMPACTION_MAX_DELETED_ROWS_RATIO,
         }
     }
 }
@@ -363,6 +392,10 @@ impl ExtensionOptions for RdfFusionOptions {
                 })?;
                 self.storage.delta.assume_single_node = value;
             }
+            "storage.delta.compaction_max_deleted_rows_ratio" => {
+                let ratio = parse_ratio(key, value)?;
+                self.storage.delta.compaction_max_deleted_rows_ratio = ratio;
+            }
             "storage.delta.data_cache_block_size" => {
                 let size = SessionContext::parse_capacity_limit(key, value)?;
                 self.storage.delta.data_cache_block_size = size;
@@ -374,6 +407,18 @@ impl ExtensionOptions for RdfFusionOptions {
                     ))
                 })?;
                 self.storage.delta.data_cache_num_blocks = size;
+            }
+            "storage.delta.deletion_vector_write_rewrite_threshold" => {
+                let ratio = parse_ratio(key, value)?;
+                self.storage.delta.deletion_vector_write_rewrite_threshold = ratio;
+            }
+            "storage.delta.enable_deletion_vectors" => {
+                let value: bool = value.parse().map_err(|e| {
+                    DataFusionError::Configuration(format!(
+                        "Invalid value for storage.delta.enable_deletion_vectors: {e}"
+                    ))
+                })?;
+                self.storage.delta.enable_deletion_vectors = value;
             }
             "storage.delta.log_max_age" => {
                 if value.to_lowercase() == "inf" || value.to_lowercase() == "none" {
@@ -504,6 +549,19 @@ impl ExtensionOptions for RdfFusionOptions {
                 description: "Whether the node can assume that no other node is currently working on the DeltaQuadss database.",
             },
             ConfigEntry {
+                key: format!(
+                    "{}.storage.delta.compaction_max_deleted_rows_ratio",
+                    Self::PREFIX
+                ),
+                value: Some(
+                    self.storage
+                        .delta
+                        .compaction_max_deleted_rows_ratio
+                        .to_string(),
+                ),
+                description: "Default compaction-time deleted-row ratio threshold in [0.0, 1.0] for newly created Delta quad tables.",
+            },
+            ConfigEntry {
                 key: format!("{}.storage.delta.data_cache_block_size", Self::PREFIX),
                 value: Some(self.storage.delta.data_cache_block_size.to_string()),
                 description: "The size of the blocks used for caching object store reads in bytes.",
@@ -512,6 +570,24 @@ impl ExtensionOptions for RdfFusionOptions {
                 key: format!("{}.storage.delta.data_cache_num_blocks", Self::PREFIX),
                 value: Some(self.storage.delta.data_cache_num_blocks.to_string()),
                 description: "The number of blocks to cache for object store reads.",
+            },
+            ConfigEntry {
+                key: format!(
+                    "{}.storage.delta.deletion_vector_write_rewrite_threshold",
+                    Self::PREFIX
+                ),
+                value: Some(
+                    self.storage
+                        .delta
+                        .deletion_vector_write_rewrite_threshold
+                        .to_string(),
+                ),
+                description: "Default write-time deleted-row ratio threshold in [0.0, 1.0] above which affected Parquet files are rewritten instead of writing a deletion vector.",
+            },
+            ConfigEntry {
+                key: format!("{}.storage.delta.enable_deletion_vectors", Self::PREFIX),
+                value: Some(self.storage.delta.enable_deletion_vectors.to_string()),
+                description: "Default for whether Delta Lake Deletion Vectors are enabled on newly created quad tables.",
             },
             ConfigEntry {
                 key: format!("{}.storage.delta.log_max_age", Self::PREFIX),
@@ -672,6 +748,18 @@ impl RdfFusionSessionConfigExt for SessionConfig {
     }
 }
 
+fn parse_ratio(key: &str, value: &str) -> DFResult<f64> {
+    let ratio: f64 = value.parse().map_err(|e| {
+        DataFusionError::Configuration(format!("Invalid value for {key}: {e}"))
+    })?;
+    if !ratio.is_finite() || !(0.0..=1.0).contains(&ratio) {
+        return Err(DataFusionError::Configuration(format!(
+            "Invalid value for {key}: expected a ratio in [0.0, 1.0], got {value}"
+        )));
+    }
+    Ok(ratio)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -731,7 +819,7 @@ mod tests {
     #[test]
     fn test_env_mappings() {
         let mappings = RdfFusionOptions::env_mappings();
-        assert_eq!(mappings.len(), 19);
+        assert_eq!(mappings.len(), 22);
         assert!(mappings.iter().any(|(env, id)| {
             env == "RDF_FUSION_STORAGE_DELTA_LOG_MAX_AGE"
                 && id == "storage.delta.log_max_age"
@@ -812,7 +900,7 @@ mod tests {
     fn test_config_extension_options() {
         let config = RdfFusionOptions::default();
         let entries = config.entries();
-        assert_eq!(entries.len(), 19);
+        assert_eq!(entries.len(), 22);
     }
 
     #[test]

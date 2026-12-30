@@ -32,15 +32,39 @@ pub struct CompactionFile {
     /// Derived from per-column Delta/Parquet min/max statistics, so secondary sort columns may
     /// overestimate the true first/last row tuple.
     pub key_range: KeyRange,
+    /// Total physical row count of the Parquet file, when known.
+    pub total_rows: Option<u64>,
+    /// Number of logically deleted rows recorded in this file's Delta Lake Deletion Vector.
+    pub deleted_rows: u64,
 }
 
 impl CompactionFile {
-    /// Creates a new [`CompactionFile`].
+    /// Creates a new [`CompactionFile`] with no recorded deletions.
     pub fn new(path: impl Into<String>, size: u64, key_range: KeyRange) -> Self {
         Self {
             path: path.into(),
             size,
             key_range,
+            total_rows: None,
+            deleted_rows: 0,
+        }
+    }
+
+    /// Sets the file's total physical row count and logically deleted row count.
+    pub fn with_row_counts(mut self, total_rows: u64, deleted_rows: u64) -> Self {
+        self.total_rows = Some(total_rows);
+        self.deleted_rows = deleted_rows;
+        self
+    }
+
+    /// Returns the ratio of logically deleted rows to total physical rows (`0.0` if unknown or
+    /// zero).
+    pub fn deleted_rows_ratio(&self) -> f64 {
+        match self.total_rows {
+            Some(total) if total > 0 && self.deleted_rows > 0 => {
+                self.deleted_rows as f64 / total as f64
+            }
+            _ => 0.0,
         }
     }
 }
@@ -66,7 +90,7 @@ pub async fn extract_compaction_files(
     let log_data = snapshot.log_data();
     let delta_stats = DeltaStatsColumns::extract(&log_data, &sort_fields);
 
-    let file_metas: Vec<(String, u64, i64)> = log_data
+    let file_metas: Vec<(String, u64, i64, u64)> = log_data
         .into_iter()
         .map(|fv| {
             let path = fv.path().into_owned();
@@ -76,14 +100,21 @@ pub async fn extract_compaction_files(
                     fv.size()
                 ))
             })?;
-            Ok((path, size, fv.modification_time()))
+            let deleted_rows = fv
+                .deletion_vector_descriptor()
+                .map_or(0, |dv| u64::try_from(dv.cardinality).unwrap_or(0));
+            Ok((path, size, fv.modification_time(), deleted_rows))
         })
         .collect::<Result<Vec<_>, DeltaQuadsStorageError>>()?;
 
     let mut files = Vec::with_capacity(file_metas.len());
-    for (idx, (path, size, modification_time)) in file_metas.into_iter().enumerate() {
-        let key_range = match delta_stats.extract_file_range(idx, &sort_fields)? {
-            StatsExtraction::Exact(range) => range,
+    for (idx, (path, size, modification_time, deleted_rows)) in
+        file_metas.into_iter().enumerate()
+    {
+        let (key_range, total_rows) = match delta_stats
+            .extract_file_range(idx, &sort_fields)?
+        {
+            StatsExtraction::Exact(range, rows) => (range, rows),
             StatsExtraction::EmptyFile => continue,
             StatsExtraction::NeedsParquetFallback => {
                 match extract_key_range_from_parquet(
@@ -96,12 +127,12 @@ pub async fn extract_compaction_files(
                 )
                 .await?
                 {
-                    ParquetExtraction::Range(range) => range,
+                    ParquetExtraction::Range(range, rows) => (range, rows),
                     ParquetExtraction::EmptyFile => continue,
                     ParquetExtraction::MissingStats => {
                         return Err(DeltaQuadsStorageError::Other(format!(
                             "Cannot extract key range for file '{path}' over sort columns {:?}: \
-                             missing or unsupported Parquet statistics",
+                                 missing or unsupported Parquet statistics",
                             config.sort_columns()
                         )));
                     }
@@ -109,11 +140,10 @@ pub async fn extract_compaction_files(
             }
         };
 
-        files.push(CompactionFile {
-            path,
-            size,
-            key_range,
-        });
+        files.push(
+            CompactionFile::new(path, size, key_range)
+                .with_row_counts(total_rows, deleted_rows),
+        );
     }
 
     Ok(files)
@@ -236,10 +266,10 @@ impl DeltaStatsColumns {
             max_values.push(parsed_max);
         }
 
-        Ok(StatsExtraction::Exact(KeyRange::new(
-            KeyTuple::new(min_values),
-            KeyTuple::new(max_values),
-        )))
+        Ok(StatsExtraction::Exact(
+            KeyRange::new(KeyTuple::new(min_values), KeyTuple::new(max_values)),
+            row_count,
+        ))
     }
 }
 
@@ -257,7 +287,7 @@ fn extract_u64_at(array: Option<&ArrayRef>, idx: usize) -> Option<u64> {
 
 #[derive(Debug, PartialEq, Eq)]
 enum StatsExtraction {
-    Exact(KeyRange),
+    Exact(KeyRange, u64),
     EmptyFile,
     NeedsParquetFallback,
 }
@@ -280,7 +310,7 @@ fn is_possibly_truncated(value: &ScalarValue) -> bool {
 }
 
 enum ParquetExtraction {
-    Range(KeyRange),
+    Range(KeyRange, u64),
     EmptyFile,
     MissingStats,
 }
@@ -341,10 +371,10 @@ fn extract_key_range_from_parquet_metadata(
         max_values.push(bounds.max);
     }
 
-    ParquetExtraction::Range(KeyRange::new(
-        KeyTuple::new(min_values),
-        KeyTuple::new(max_values),
-    ))
+    ParquetExtraction::Range(
+        KeyRange::new(KeyTuple::new(min_values), KeyTuple::new(max_values)),
+        total_rows as u64,
+    )
 }
 
 struct FieldBounds {

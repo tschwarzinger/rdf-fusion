@@ -10,6 +10,7 @@
 
 mod builder;
 pub mod compaction;
+mod deletion_vector;
 mod error;
 pub mod exec;
 pub mod local_object_ids;

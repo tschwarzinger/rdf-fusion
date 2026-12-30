@@ -144,9 +144,9 @@ impl DeltaQuadsStorage {
                 storage_encoding.clone(),
                 quad_table_log_store,
                 quad_table,
+                &options.storage.delta,
             )
-            .await
-            .unwrap();
+            .await?;
             quad_tables.push(Arc::new(new_quad_table));
         }
 

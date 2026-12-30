@@ -3,12 +3,16 @@ use crate::compaction::planner::{
     CompactionMode, CompactionPlan, CompactionTask, plan_compaction,
 };
 use crate::compaction::snapshot::{CompactionFile, extract_compaction_files};
+use crate::deletion_vector::DeletionVectorFetcher;
 use crate::error::DeltaQuadsStorageError;
+use crate::quad_table::fetch_parquet_footer;
 use crate::writer::create_delta_writer;
 use datafusion::arrow::datatypes::SchemaRef;
 use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::datasource::listing::PartitionedFile;
-use datafusion::datasource::physical_plan::parquet::DefaultParquetFileReaderFactory;
+use datafusion::datasource::physical_plan::parquet::{
+    DefaultParquetFileReaderFactory, ParquetAccessPlan,
+};
 use datafusion::datasource::physical_plan::{
     FileGroup, FileScanConfigBuilder, ParquetSource,
 };
@@ -135,6 +139,7 @@ impl SortedTableCompactor {
                 Arc::clone(&schema),
                 ordering.clone(),
                 task,
+                &active_adds,
             ))
             .await?;
 
@@ -186,9 +191,20 @@ impl SortedTableCompactor {
         schema: SchemaRef,
         ordering: LexOrdering,
         task: &CompactionTask,
+        active_adds: &HashMap<String, Add>,
     ) -> Result<Vec<Add>, DeltaQuadsStorageError> {
-        let merge_plan =
-            self.build_merge_plan(table, Arc::clone(&schema), ordering, task.files())?;
+        let Some(merge_plan) = self
+            .build_merge_plan(
+                table,
+                Arc::clone(&schema),
+                ordering,
+                task.files(),
+                active_adds,
+            )
+            .await?
+        else {
+            return Ok(Vec::new());
+        };
 
         let sort_col_refs: Vec<&str> = self
             .config
@@ -236,22 +252,49 @@ impl SortedTableCompactor {
     /// Builds a streaming $k$-way merge plan (`DataSourceExec` -> `SortPreservingMergeExec`)
     /// with one `FileGroup` per input file, declaring `output_ordering` so DataFusion does not
     /// re-sort the already-sorted input files.
-    fn build_merge_plan(
+    ///
+    /// Materializes any Delta Lake Deletion Vectors attached to input files into each file's
+    /// [`ParquetAccessPlan`]. Returns `Ok(None)` if all input rows were deleted by DVs.
+    async fn build_merge_plan(
         &self,
         table: &DeltaTable,
         schema: SchemaRef,
         ordering: LexOrdering,
         files: &[CompactionFile],
-    ) -> Result<Arc<dyn ExecutionPlan>, DeltaQuadsStorageError> {
-        let file_groups: Vec<FileGroup> = files
-            .iter()
-            .map(|file| {
-                FileGroup::new(vec![PartitionedFile::new(file.path.clone(), file.size)])
-            })
-            .collect();
+        active_adds: &HashMap<String, Add>,
+    ) -> Result<Option<Arc<dyn ExecutionPlan>>, DeltaQuadsStorageError> {
+        let log_store = table.log_store();
+        let table_store = table.object_store();
+        let dv_fetcher = DeletionVectorFetcher::new(&self.state, log_store.as_ref());
+        let mut file_groups: Vec<FileGroup> = Vec::with_capacity(files.len());
+        for file in files {
+            let mut partitioned_file = PartitionedFile::new(file.path.clone(), file.size);
+            if let Some(old_add) = active_adds.get(&file.path)
+                && let Some(dv_desc) = old_add.deletion_vector.as_ref()
+            {
+                let dv = dv_fetcher.fetch(dv_desc).await?;
+                if !dv.is_empty() {
+                    let footer =
+                        fetch_parquet_footer(&self.state, log_store.as_ref(), old_add)
+                            .await?;
+                    let mut access_plan =
+                        ParquetAccessPlan::new_all(footer.num_row_groups());
+                    dv.apply_to_access_plan(&footer, &mut access_plan);
+                    if access_plan.row_group_indexes().is_empty() {
+                        continue;
+                    }
+                    partitioned_file = partitioned_file.with_extension(access_plan);
+                }
+            }
+            file_groups.push(FileGroup::new(vec![partitioned_file]));
+        }
+
+        if file_groups.is_empty() {
+            return Ok(None);
+        }
 
         let table_schema = TableSchema::builder(schema).build();
-        let file_factory = DefaultParquetFileReaderFactory::new(table.object_store());
+        let file_factory = DefaultParquetFileReaderFactory::new(table_store);
         let source = Arc::new(
             ParquetSource::new(table_schema)
                 .with_parquet_file_reader_factory(Arc::new(file_factory)),
@@ -260,6 +303,7 @@ impl SortedTableCompactor {
         let object_store_url =
             table.log_store().config().location().as_object_store_url();
 
+        let num_groups = file_groups.len();
         let file_scan_config = FileScanConfigBuilder::new(object_store_url, source)
             .with_file_groups(file_groups)
             .with_output_ordering(vec![ordering.clone()])
@@ -268,14 +312,14 @@ impl SortedTableCompactor {
         let datasource = Arc::new(DataSourceExec::new(Arc::new(file_scan_config)))
             as Arc<dyn ExecutionPlan>;
 
-        let merged = if files.len() > 1 {
+        let merged = if num_groups > 1 {
             Arc::new(SortPreservingMergeExec::new(ordering, datasource))
                 as Arc<dyn ExecutionPlan>
         } else {
             datasource
         };
 
-        Ok(merged)
+        Ok(Some(merged))
     }
 
     fn build_lex_ordering(
@@ -486,6 +530,47 @@ mod tests {
         | 10 | b     | 1   |
         | 20 | c     | 4   |
         | 30 | d     | 2   |
+        +----+-------+-----+
+        ");
+    }
+
+    #[tokio::test]
+    async fn compactor_materializes_deletion_vectors() {
+        let table = TestTable::in_memory()
+            .with_file_and_deletions(
+                &[(Some(10), "b", 1), (Some(20), "c", 2), (Some(30), "d", 3)],
+                &[1],
+            )
+            .with_file(&[(Some(5), "a", 4), (Some(25), "e", 5)])
+            .build()
+            .await;
+
+        let config =
+            SortedCompactionConfig::for_table(&table, TEST_TABLE_SORT_COLS).unwrap();
+        let compactor =
+            SortedTableCompactor::new(SessionContext::new().state(), config.clone());
+        let result = compactor
+            .compact(&table, CompactionMode::Full)
+            .await
+            .unwrap();
+
+        assert_eq!(result.files_removed, 2);
+        assert_eq!(result.files_added, 1);
+
+        // Output file must have no deletion vector and exclude the deleted row (`id=20`).
+        for file in result.table.snapshot().unwrap().log_data() {
+            #[allow(deprecated)]
+            let add = file.add_action();
+            assert!(add.deletion_vector.is_none());
+        }
+        assert_snapshot!(TestTable::read_pretty(&result.table, &config).await, @r"
+        +----+-------+-----+
+        | id | label | seq |
+        +----+-------+-----+
+        | 5  | a     | 4   |
+        | 10 | b     | 1   |
+        | 25 | e     | 5   |
+        | 30 | d     | 3   |
         +----+-------+-----+
         ");
     }

@@ -275,6 +275,7 @@ mod tests {
             QuadStorageEncoding::PlainTerm,
             log_store,
             components,
+            &rdf_fusion_common::config::DeltaStorageOptions::default(),
         )
         .await
         .expect("Failed to create test quad_table")

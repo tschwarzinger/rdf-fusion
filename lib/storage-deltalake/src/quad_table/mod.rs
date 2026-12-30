@@ -3,24 +3,27 @@ mod update;
 mod validation;
 
 use crate::compaction::{
-    CompactionMode, SortedCompactionConfig, SortedTableCompactor,
-    extract_compaction_files, plan_compaction,
+    CompactionMode, PROP_COMPACTION_MAX_DELETED_ROWS_RATIO, SortedCompactionConfig,
+    SortedTableCompactor, extract_compaction_files, plan_compaction,
 };
+use crate::deletion_vector::DeletionVectorFetcher;
 use crate::error::DeltaQuadsStorageError;
 use crate::log::DeltaQuadsStorageLogChangesetRef;
 use crate::quad_table::update::DeltaStorageQuadTableUpdater;
 use crate::quad_table::validation::validate_quad_table;
 use chrono::DateTime;
 use datafusion::execution::SessionState;
+use datafusion::parquet::file::metadata::{PageIndexPolicy, ParquetMetaData};
 use deltalake::kernel::engine::arrow_conversion::TryFromArrow;
 use deltalake::kernel::transaction::CommitProperties;
 use deltalake::kernel::{Add, Transaction};
-use deltalake::logstore::LogStoreRef;
+use deltalake::logstore::{LogStore, LogStoreRef};
 use deltalake::operations::create::CreateBuilder;
 use deltalake::{DataType as DeltaDataType, DeltaTable, StructField, TableProperty};
 use futures::TryStreamExt;
 use object_store::ObjectMeta;
 use object_store::path::Path;
+use rdf_fusion_common::config::DeltaStorageOptions;
 use rdf_fusion_common::quads::{COL_GRAPH, COL_OBJECT, COL_PREDICATE, COL_SUBJECT};
 use rdf_fusion_encoding::QuadStorageEncoding;
 use rdf_fusion_storage::quad_tables::QuadTableName;
@@ -57,6 +60,10 @@ impl QuadTableState {
     }
 }
 
+/// Delta table property storing the write-time deleted-row ratio threshold.
+pub const PROP_DELETION_VECTOR_WRITE_REWRITE_THRESHOLD: &str =
+    "rdf_fusion.deletionVectors.writeRewriteThreshold";
+
 /// Represents a mutable quad_table for the Delta storage.
 ///
 /// An quad_table is a Delta table that stores a full snapshot of the quads at a specific log version.
@@ -78,7 +85,17 @@ impl DeltaQuadsQuadTable {
         storage_encoding: QuadStorageEncoding,
         log_store: LogStoreRef,
         components: QuadTableName,
+        delta_options: &DeltaStorageOptions,
     ) -> Result<Self, DeltaQuadsStorageError> {
+        validate_ratio(
+            PROP_DELETION_VECTOR_WRITE_REWRITE_THRESHOLD,
+            delta_options.deletion_vector_write_rewrite_threshold,
+        )?;
+        validate_ratio(
+            PROP_COMPACTION_MAX_DELETED_ROWS_RATIO,
+            delta_options.compaction_max_deleted_rows_ratio,
+        )?;
+
         let data_type = storage_encoding.term_type().clone();
         let delta_data_type = DeltaDataType::try_from_arrow(&data_type)
             .map_err(|_| DeltaQuadsStorageError::UnsupportedArrowType(data_type))?;
@@ -98,16 +115,39 @@ impl DeltaQuadsQuadTable {
         let commit_props =
             CommitProperties::default().with_application_transaction(sync_txn);
 
-        let table = CreateBuilder::new()
+        let mut builder = CreateBuilder::new()
             .with_log_store(log_store)
             .with_columns(delta_columns)
             .with_commit_properties(commit_props)
+            .with_raise_if_key_not_exists(false)
             .with_configuration_property(
                 TableProperty::TargetFileSize,
                 Some("1073741824"), // 1 GiB
             )
-            .with_table_name(format!("QuadTable_{components}"))
-            .await?;
+            .with_configuration([
+                (
+                    PROP_DELETION_VECTOR_WRITE_REWRITE_THRESHOLD,
+                    Some(
+                        delta_options
+                            .deletion_vector_write_rewrite_threshold
+                            .to_string(),
+                    ),
+                ),
+                (
+                    PROP_COMPACTION_MAX_DELETED_ROWS_RATIO,
+                    Some(delta_options.compaction_max_deleted_rows_ratio.to_string()),
+                ),
+            ])
+            .with_table_name(format!("QuadTable_{components}"));
+
+        if delta_options.enable_deletion_vectors {
+            builder = builder.with_configuration_property(
+                TableProperty::EnableDeletionVectors,
+                Some("true"),
+            );
+        }
+
+        let table = builder.await?;
 
         let quad_table = Self {
             storage_encoding,
@@ -150,7 +190,7 @@ impl DeltaQuadsQuadTable {
             active_files.len(),
             components.to_string()
         );
-        load_parquet_metadata_for_files(state, log_store.as_ref(), &active_files).await?;
+        warm_table_metadata_caches(state, log_store.as_ref(), &active_files).await?;
         info!(
             "Parquet footers loaded for quad_table {}.",
             components.to_string()
@@ -165,6 +205,22 @@ impl DeltaQuadsQuadTable {
             ))),
             components,
         })
+    }
+
+    /// Returns whether Delta Lake Deletion Vectors are enabled on this quad table's Delta
+    /// metadata (`delta.enableDeletionVectors`).
+    pub async fn deletion_vectors_enabled(&self) -> Result<bool, DeltaQuadsStorageError> {
+        let guard = self.table.read().await;
+        table_deletion_vectors_enabled(&guard.table)
+    }
+
+    /// Returns the write-time deleted-row ratio rewrite threshold stored in this quad table's
+    /// Delta metadata (falling back to the default if absent).
+    pub async fn deletion_vector_write_rewrite_threshold(
+        &self,
+    ) -> Result<f64, DeltaQuadsStorageError> {
+        let guard = self.table.read().await;
+        table_deletion_vector_write_rewrite_threshold(&guard.table)
     }
 
     /// Returns a reference to the used [`QuadTableName`].
@@ -292,13 +348,9 @@ impl DeltaQuadsQuadTable {
             .try_collect::<Vec<_>>()
             .await?;
 
-        // Unchanged files are already in the cache and are not loaded again.
-        load_parquet_metadata_for_files(
-            state,
-            new_table.log_store().as_ref(),
-            &active_files,
-        )
-        .await?;
+        // Unchanged files and deletion vectors are already in the cache and are not loaded again.
+        warm_table_metadata_caches(state, new_table.log_store().as_ref(), &active_files)
+            .await?;
 
         *table_lock = QuadTableState::new(
             new_table,
@@ -307,6 +359,50 @@ impl DeltaQuadsQuadTable {
         );
         Ok(())
     }
+}
+
+/// Returns whether `delta.enableDeletionVectors` is enabled in `table`'s metadata.
+pub(crate) fn table_deletion_vectors_enabled(
+    table: &DeltaTable,
+) -> Result<bool, DeltaQuadsStorageError> {
+    Ok(table
+        .snapshot()?
+        .snapshot()
+        .table_properties()
+        .enable_deletion_vectors
+        .unwrap_or(false))
+}
+
+/// Reads the write-time deleted-row ratio rewrite threshold from `table`'s metadata, falling back
+/// to [`DeltaStorageOptions::DEFAULT_DELETION_VECTOR_WRITE_REWRITE_THRESHOLD`].
+pub(crate) fn table_deletion_vector_write_rewrite_threshold(
+    table: &DeltaTable,
+) -> Result<f64, DeltaQuadsStorageError> {
+    let snapshot = table.snapshot()?;
+    let Some(raw) = snapshot
+        .snapshot()
+        .table_properties()
+        .unknown_properties
+        .get(PROP_DELETION_VECTOR_WRITE_REWRITE_THRESHOLD)
+    else {
+        return Ok(DeltaStorageOptions::DEFAULT_DELETION_VECTOR_WRITE_REWRITE_THRESHOLD);
+    };
+    let ratio: f64 = raw.parse().map_err(|e| {
+        DeltaQuadsStorageError::Corruption(format!(
+            "Invalid {PROP_DELETION_VECTOR_WRITE_REWRITE_THRESHOLD} property '{raw}': {e}"
+        ))
+    })?;
+    validate_ratio(PROP_DELETION_VECTOR_WRITE_REWRITE_THRESHOLD, ratio)?;
+    Ok(ratio)
+}
+
+fn validate_ratio(name: &str, ratio: f64) -> Result<(), DeltaQuadsStorageError> {
+    if !ratio.is_finite() || !(0.0..=1.0).contains(&ratio) {
+        return Err(DeltaQuadsStorageError::InvalidArguments(format!(
+            "{name} must be in [0.0, 1.0], got {ratio}"
+        )));
+    }
+    Ok(())
 }
 
 /// Returns the [`ObjectMeta`] of a file in a quad_table, as derived from the Delta log.
@@ -336,14 +432,31 @@ pub fn add_to_object_meta(
     })
 }
 
-/// Loads the Parquet footers of the given files into the file metadata cache of the `state`'s
-/// runtime environment. Multiple requests are issued concurrently.
+/// Fetches the Parquet footer of `add` through `state`'s `FileMetadataCache`.
 ///
-/// The page index is not loaded, as it is only required for files that survive the row group
-/// pruning during planning. It is loaded on demand by the planner.
-async fn load_parquet_metadata_for_files(
+/// Uses the same [`ObjectMeta`] key as [`warm_table_metadata_caches`] and the query planner so
+/// cached footers are shared across scans, updates, and compaction.
+pub(crate) async fn fetch_parquet_footer(
     state: &SessionState,
-    log_store: &dyn deltalake::logstore::LogStore,
+    log_store: &dyn LogStore,
+    add: &Add,
+) -> Result<Arc<ParquetMetaData>, DeltaQuadsStorageError> {
+    let table_path = Path::from(log_store.config().location().path());
+    let meta = add_to_object_meta(&table_path, add)?;
+    let footer = ParquetMetadataFetcher::new(state, log_store.root_object_store(None))
+        .fetch(&meta, PageIndexPolicy::Skip)
+        .await?;
+    Ok(footer)
+}
+
+/// Warms `state`'s `FileMetadataCache` concurrently with Parquet footers and deletion vectors for
+/// `active_files`.
+///
+/// The page index is not loaded, as it is only required for files that survive row-group pruning
+/// during planning. Already-cached footers and deletion vectors are served without I/O.
+async fn warm_table_metadata_caches(
+    state: &SessionState,
+    log_store: &dyn LogStore,
     active_files: &[Add],
 ) -> Result<(), DeltaQuadsStorageError> {
     let table_path = Path::from(log_store.config().location().path());
@@ -351,10 +464,16 @@ async fn load_parquet_metadata_for_files(
         .iter()
         .map(|add| add_to_object_meta(&table_path, add))
         .collect::<Result<Vec<_>, _>>()?;
+    let concurrency = max_concurrent_files(state);
+
     ParquetMetadataFetcher::new(state, log_store.root_object_store(None))
-        .fetch_footers(&object_metas, max_concurrent_files(state))
+        .fetch_footers(&object_metas, concurrency)
         .await
         .map_err(|e| DeltaQuadsStorageError::Other(e.to_string()))?;
+
+    DeletionVectorFetcher::new(state, log_store)
+        .warm(active_files, concurrency)
+        .await?;
 
     Ok(())
 }
