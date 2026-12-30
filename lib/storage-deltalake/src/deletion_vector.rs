@@ -16,10 +16,8 @@ use deltalake::kernel::{Add, DeletionVectorDescriptor, StorageType};
 use deltalake::logstore::LogStore;
 use futures::{StreamExt, TryStreamExt};
 use md5::{Digest, Md5};
-#[cfg(test)]
-use object_store::PutPayload;
 use object_store::path::Path as ObjectPath;
-use object_store::{ObjectMeta, ObjectStore, ObjectStoreExt};
+use object_store::{ObjectMeta, ObjectStore, ObjectStoreExt, PutPayload};
 use rdf_fusion_storage_parquet::DeletionVector;
 use roaring::RoaringTreemap;
 use std::any::Any;
@@ -31,7 +29,6 @@ use uuid::Uuid;
 const ROARING_BITMAP_ARRAY_MAGIC: u32 = 1_681_511_377;
 
 /// Delta Lake deletion vector `.bin` file format version.
-#[cfg(test)]
 const DV_FILE_VERSION: u8 = 1;
 
 /// Wrapper allowing [`DeletionVector`]s to live in DataFusion's bounded [`FileMetadataCache`]
@@ -211,7 +208,6 @@ pub(crate) async fn read_deletion_vector(
 /// `table_store` and returns its [`DeletionVectorDescriptor`].
 ///
 /// Returns `Ok(None)` if `treemap` is empty.
-#[cfg(test)]
 pub(crate) async fn write_deletion_vector(
     table_store: &dyn ObjectStore,
     treemap: &RoaringTreemap,
@@ -330,7 +326,6 @@ async fn read_dv_file_slice(
     Ok(data.to_vec())
 }
 
-#[cfg(test)]
 fn serialize_roaring_bitmap_array(
     treemap: &RoaringTreemap,
 ) -> Result<Vec<u8>, DeltaQuadsStorageError> {

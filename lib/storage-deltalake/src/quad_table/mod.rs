@@ -16,7 +16,7 @@ use datafusion::execution::SessionState;
 use datafusion::parquet::file::metadata::{PageIndexPolicy, ParquetMetaData};
 use deltalake::kernel::engine::arrow_conversion::TryFromArrow;
 use deltalake::kernel::transaction::CommitProperties;
-use deltalake::kernel::{Add, Transaction};
+use deltalake::kernel::{Add, Remove, Transaction};
 use deltalake::logstore::{LogStore, LogStoreRef};
 use deltalake::operations::create::CreateBuilder;
 use deltalake::{DataType as DeltaDataType, DeltaTable, StructField, TableProperty};
@@ -403,6 +403,26 @@ fn validate_ratio(name: &str, ratio: f64) -> Result<(), DeltaQuadsStorageError> 
         )));
     }
     Ok(())
+}
+
+/// Builds a Delta [`Remove`] action corresponding to an existing [`Add`] action.
+pub(crate) fn build_remove_action(
+    add: &Add,
+    deletion_timestamp: i64,
+    data_change: bool,
+) -> Remove {
+    Remove {
+        path: add.path.clone(),
+        deletion_timestamp: Some(deletion_timestamp),
+        data_change,
+        extended_file_metadata: Some(true),
+        partition_values: Some(add.partition_values.clone()),
+        size: Some(add.size),
+        tags: add.tags.clone(),
+        deletion_vector: add.deletion_vector.clone(),
+        base_row_id: add.base_row_id,
+        default_row_commit_version: add.default_row_commit_version,
+    }
 }
 
 /// Returns the [`ObjectMeta`] of a file in a quad_table, as derived from the Delta log.

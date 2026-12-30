@@ -5,7 +5,7 @@ use crate::compaction::planner::{
 use crate::compaction::snapshot::{CompactionFile, extract_compaction_files};
 use crate::deletion_vector::DeletionVectorFetcher;
 use crate::error::DeltaQuadsStorageError;
-use crate::quad_table::fetch_parquet_footer;
+use crate::quad_table::{build_remove_action, fetch_parquet_footer};
 use crate::writer::create_delta_writer;
 use datafusion::arrow::datatypes::SchemaRef;
 use datafusion::arrow::record_batch::RecordBatch;
@@ -26,7 +26,7 @@ use datafusion::physical_plan::sorts::sort_preserving_merge::SortPreservingMerge
 use deltalake::DeltaTable;
 use deltalake::delta_datafusion::engine::AsObjectStoreUrl;
 use deltalake::kernel::transaction::CommitBuilder;
-use deltalake::kernel::{Action, Add, Remove};
+use deltalake::kernel::{Action, Add};
 use deltalake::protocol::DeltaOperation;
 use futures::StreamExt;
 use std::collections::HashMap;
@@ -157,9 +157,10 @@ impl SortedTableCompactor {
                     ))
                 })?;
                 files_removed += 1;
-                actions.push(Action::Remove(build_compaction_remove(
+                actions.push(Action::Remove(build_remove_action(
                     old_add,
                     deletion_timestamp,
+                    false,
                 )));
             }
         }
@@ -346,21 +347,6 @@ impl SortedTableCompactor {
                 "SortedCompactionConfig requires at least one sort column".to_string(),
             )
         })
-    }
-}
-
-fn build_compaction_remove(add: &Add, deletion_timestamp: i64) -> Remove {
-    Remove {
-        path: add.path.clone(),
-        deletion_timestamp: Some(deletion_timestamp),
-        data_change: false,
-        extended_file_metadata: Some(true),
-        partition_values: Some(add.partition_values.clone()),
-        size: Some(add.size),
-        tags: add.tags.clone(),
-        deletion_vector: add.deletion_vector.clone(),
-        base_row_id: add.base_row_id,
-        default_row_commit_version: add.default_row_commit_version,
     }
 }
 
