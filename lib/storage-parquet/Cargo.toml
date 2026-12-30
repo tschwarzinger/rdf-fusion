@@ -23,6 +23,7 @@ datafusion-datasource.workspace = true
 rdf-fusion-encoding.workspace = true
 rdf-fusion-logical.workspace = true
 rdf-fusion-storage.workspace = true
+roaring.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true

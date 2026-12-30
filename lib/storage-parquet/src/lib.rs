@@ -11,6 +11,7 @@
 mod bytes_estimator;
 mod counting_store;
 pub mod dataset;
+mod deletion_vector;
 mod loader;
 mod page_selection;
 mod parquet_sink;
@@ -26,6 +27,7 @@ pub mod switch;
 mod writer_properties;
 
 pub use dataset::*;
+pub use deletion_vector::DeletionVector;
 pub use loader::*;
 pub use parquet_sink::*;
 pub use reader::*;

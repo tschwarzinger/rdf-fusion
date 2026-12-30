@@ -5323,6 +5323,7 @@ dependencies = [
  "rdf-fusion-extensions",
  "rdf-fusion-logical",
  "rdf-fusion-storage",
+ "roaring",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",

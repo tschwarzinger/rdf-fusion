@@ -1,4 +1,5 @@
 use crate::counting_store::ByteCountingObjectStore;
+use crate::deletion_vector::DeletionVector;
 use crate::plain_term_predicate::rewrite_plain_term_predicates;
 use crate::pruned_predicate::PrunedPredicateExpr;
 use crate::pruning::{
@@ -16,7 +17,9 @@ use datafusion::common::stats::Precision;
 use datafusion::common::{DFSchema, DFSchemaRef, Statistics};
 use datafusion::datasource::listing::PartitionedFile;
 use datafusion::datasource::object_store::ObjectStoreUrl;
-use datafusion::datasource::physical_plan::parquet::can_expr_be_pushed_down_with_schemas;
+use datafusion::datasource::physical_plan::parquet::{
+    ParquetAccessPlan, can_expr_be_pushed_down_with_schemas,
+};
 use datafusion::datasource::physical_plan::{
     FileGroup, FileScanConfigBuilder, FileSource, ParquetFileReaderFactory, ParquetSource,
 };
@@ -27,7 +30,7 @@ use datafusion::execution::SessionState;
 use datafusion::logical_expr::Expr;
 use datafusion::logical_expr::physical_planning_context::PhysicalPlanningContext;
 use datafusion::logical_expr::utils::{conjunction, split_conjunction_owned};
-use datafusion::parquet::file::metadata::ParquetMetaData;
+use datafusion::parquet::file::metadata::{PageIndexPolicy, ParquetMetaData};
 use datafusion::physical_expr::PhysicalExpr;
 use datafusion::physical_expr::create_physical_expr;
 use datafusion::physical_expr_common::metrics::ExecutionPlanMetricsSet;
@@ -464,7 +467,15 @@ impl<'a> ParquetQuadScanBuilder<'a> {
         bytes_scanned: &Count,
     ) -> DFResult<(Vec<FileGroup>, Option<Statistics>, HashSet<String>)> {
         if !self.eager_pruning {
-            return Ok((self.file_groups.clone(), None, HashSet::new()));
+            let has_deletion_vectors = self
+                .file_groups
+                .iter()
+                .flat_map(FileGroup::iter)
+                .any(|f| f.extension::<DeletionVector>().is_some());
+            if !has_deletion_vectors {
+                return Ok((self.file_groups.clone(), None, HashSet::new()));
+            }
+            return self.apply_deletion_vectors_only(bytes_scanned).await;
         }
 
         let store: Arc<dyn ObjectStore> = Arc::new(ByteCountingObjectStore::new(
@@ -566,6 +577,99 @@ impl<'a> ParquetQuadScanBuilder<'a> {
         Ok((without_file_statistics(file_groups), Some(stats), proven))
     }
 
+    /// Converts attached [`DeletionVector`] extensions into per-file [`ParquetAccessPlan`]s when
+    /// full eager pruning is disabled.
+    ///
+    /// When `eager_pruning` is `true`, [`SortedTablePruner::prune_file`] applies both filter
+    /// pruning and any attached [`DeletionVector`]. When `eager_pruning` is `false`, that pruner
+    /// is skipped, and DataFusion's `ParquetSource` does not know about [`DeletionVector`]
+    /// extensions — only [`ParquetAccessPlan`]s. Without this fallback, logically deleted rows
+    /// would be returned. Footers are fetched through [`ParquetMetadataFetcher`], which reuses
+    /// the session's `FileMetadataCache`.
+    async fn apply_deletion_vectors_only(
+        &self,
+        bytes_scanned: &Count,
+    ) -> DFResult<(Vec<FileGroup>, Option<Statistics>, HashSet<String>)> {
+        let store: Arc<dyn ObjectStore> = Arc::new(ByteCountingObjectStore::new(
+            self.object_store()?,
+            bytes_scanned.clone(),
+        ));
+        let fetcher = ParquetMetadataFetcher::new(self.session_state, store);
+
+        let files = self
+            .file_groups
+            .iter()
+            .enumerate()
+            .flat_map(|(group, fg)| fg.iter().map(move |file| (group, file.clone())))
+            .collect::<Vec<_>>();
+
+        let updated: Vec<(usize, Option<PartitionedFile>)> = futures::stream::iter(files)
+            .map(|(group, file)| {
+                let fetcher = &fetcher;
+                async move {
+                    let Some(dv) = file.extension::<DeletionVector>() else {
+                        return Ok::<_, DataFusionError>((group, Some(file)));
+                    };
+                    if dv.is_empty() {
+                        return Ok((group, Some(file)));
+                    }
+
+                    let footer = fetcher
+                        .fetch(&file.object_meta, PageIndexPolicy::Skip)
+                        .await?;
+                    let mut access_plan =
+                        ParquetAccessPlan::new_all(footer.num_row_groups());
+                    dv.apply_to_access_plan(&footer, &mut access_plan);
+                    if access_plan.row_group_indexes().is_empty() {
+                        return Ok((group, None));
+                    }
+
+                    let row_group_rows = crate::scan::RowGroupRows(
+                        footer
+                            .row_groups()
+                            .iter()
+                            .map(|rg| usize::try_from(rg.num_rows()).unwrap_or(0))
+                            .collect(),
+                    );
+                    Ok((
+                        group,
+                        Some(
+                            file.with_extension(access_plan)
+                                .with_extension(row_group_rows),
+                        ),
+                    ))
+                }
+            })
+            .buffered(max_concurrent_files(self.session_state))
+            .try_collect()
+            .await?;
+
+        let mut groups = vec![Vec::new(); self.file_groups.len()];
+        for (group, file) in updated {
+            if let Some(file) = file {
+                groups[group].push(file);
+            }
+        }
+        let all_file_groups: Vec<FileGroup> = groups
+            .into_iter()
+            .filter(|files| !files.is_empty())
+            .map(FileGroup::new)
+            .collect();
+
+        if all_file_groups.is_empty() {
+            let stats = Statistics {
+                num_rows: Precision::Exact(0),
+                total_byte_size: Precision::Exact(0),
+                column_statistics: Statistics::unknown_column(
+                    self.encoding.quad_schema().inner(),
+                ),
+            };
+            return Ok((vec![FileGroup::new(vec![])], Some(stats), HashSet::new()));
+        }
+
+        Ok((all_file_groups, None, HashSet::new()))
+    }
+
     /// Computes the physical expressions and names for renaming quad components to variables,
     /// optionally selecting a subset of columns according to projection_indices.
     pub fn compute_projection_exprs(
@@ -642,7 +746,7 @@ impl<'a> ParquetQuadScanBuilder<'a> {
 /// The `sorting_columns` of a row group only hold within the row group. A quad table file in its
 /// native sort order (recorded in the footer, see [`file_sort_order`]) is written in this order as
 /// a whole. Hence, its sorting columns hold across row groups and pages.
-fn quad_table_sort_columns(meta: &ParquetMetaData) -> Option<Vec<usize>> {
+pub fn quad_table_sort_columns(meta: &ParquetMetaData) -> Option<Vec<usize>> {
     if !matches!(file_sort_order(meta), Some(RdfSortOrder::NativeOrder(_))) {
         return None;
     }
@@ -933,5 +1037,154 @@ mod tests {
             quad_table_sort_columns(&footer_with_sort_order(Some("Native(GS)"))),
             Some(vec![0, 1])
         );
+    }
+
+    async fn write_string_quads_parquet(
+        rows: &[(Option<&str>, &str, &str, &str)],
+        max_row_group_size: usize,
+    ) -> (
+        datafusion::prelude::SessionContext,
+        ObjectStoreUrl,
+        PartitionedFile,
+    ) {
+        use datafusion::arrow::array::{ArrayRef, RecordBatch, StringArray};
+        use datafusion::parquet::arrow::ArrowWriter;
+        use datafusion::parquet::file::properties::WriterProperties;
+        use datafusion::prelude::{SessionConfig, SessionContext};
+        use object_store::memory::InMemory;
+        use object_store::path::Path as ObjectPath;
+        use object_store::{ObjectStoreExt, PutPayload};
+        use url::Url;
+
+        let schema = Arc::clone(QuadStorageEncoding::String.quad_schema().inner());
+        let batch = RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![
+                Arc::new(StringArray::from(
+                    rows.iter().map(|r| r.0).collect::<Vec<_>>(),
+                )) as ArrayRef,
+                Arc::new(StringArray::from(
+                    rows.iter().map(|r| r.1).collect::<Vec<_>>(),
+                )) as ArrayRef,
+                Arc::new(StringArray::from(
+                    rows.iter().map(|r| r.2).collect::<Vec<_>>(),
+                )) as ArrayRef,
+                Arc::new(StringArray::from(
+                    rows.iter().map(|r| r.3).collect::<Vec<_>>(),
+                )) as ArrayRef,
+            ],
+        )
+        .unwrap();
+
+        let mut buf = Vec::new();
+        let props = WriterProperties::builder()
+            .set_max_row_group_row_count(Some(max_row_group_size))
+            .build();
+        let mut writer = ArrowWriter::try_new(&mut buf, schema, Some(props)).unwrap();
+        writer.write(&batch).unwrap();
+        writer.close().unwrap();
+
+        let size = buf.len() as u64;
+        let store = Arc::new(InMemory::new());
+        store
+            .put(&ObjectPath::from("quads.parquet"), PutPayload::from(buf))
+            .await
+            .unwrap();
+
+        let mut cfg = SessionConfig::new().with_target_partitions(2);
+        cfg.options_mut().execution.parquet.pushdown_filters = true;
+        let ctx = SessionContext::new_with_config(cfg);
+        let url = Url::parse("memory:///").unwrap();
+        ctx.runtime_env().register_object_store(&url, store);
+
+        let object_store_url = ObjectStoreUrl::parse("memory:///").unwrap();
+        let file = PartitionedFile::new("quads.parquet", size);
+        (ctx, object_store_url, file)
+    }
+
+    async fn collect_pretty(
+        ctx: &datafusion::prelude::SessionContext,
+        plan: Arc<dyn ExecutionPlan>,
+    ) -> String {
+        use datafusion::arrow::util::pretty::pretty_format_batches;
+        use datafusion::physical_plan::collect;
+
+        let batches = collect(plan, ctx.task_ctx()).await.unwrap();
+        pretty_format_batches(&batches).unwrap().to_string()
+    }
+
+    #[tokio::test]
+    async fn deletion_vector_excludes_rows_with_and_without_eager_pruning() {
+        let rows = [
+            (None, "s1", "p", "o1"),
+            (None, "s2", "p", "o2"),
+            (None, "s3", "p", "o3"),
+            (Some("g1"), "s4", "p", "o4"),
+            (Some("g1"), "s5", "p", "o5"),
+            (Some("g2"), "s6", "p", "o6"),
+        ];
+        // 2 rows per row group -> RG 0: [0,1], RG 1: [2,3], RG 2: [4,5].
+        let (ctx, url, base_file) = write_string_quads_parquet(&rows, 2).await;
+
+        // Delete entire RG 0 (rows 0, 1) and row 4 (first row of RG 2).
+        let file_with_dv = base_file.with_extension(DeletionVector::new(vec![0, 1, 4]));
+
+        for eager_pruning in [true, false] {
+            let plan = ParquetQuadScanBuilder::new(
+                &ctx.state(),
+                QuadStorageEncoding::String,
+                url.clone(),
+                vec![FileGroup::new(vec![file_with_dv.clone()])],
+            )
+            .with_quad_pattern(QuadPattern::all_quads())
+            .with_pushdown_projection(PushdownProjection::No)
+            .with_eager_pruning(eager_pruning)
+            .build()
+            .await
+            .unwrap();
+
+            let output = collect_pretty(&ctx, plan).await;
+            insta::allow_duplicates! {
+                insta::assert_snapshot!(output, @r"
+                +-------+---------+-----------+--------+
+                | graph | subject | predicate | object |
+                +-------+---------+-----------+--------+
+                |       | s3      | p         | o3     |
+                | g1    | s4      | p         | o4     |
+                | g2    | s6      | p         | o6     |
+                +-------+---------+-----------+--------+
+                ");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn deletion_vector_prunes_completely_deleted_file() {
+        use datafusion::arrow::array::RecordBatch;
+
+        let rows = [(None, "s1", "p", "o1"), (None, "s2", "p", "o2")];
+        let (ctx, url, base_file) = write_string_quads_parquet(&rows, 2).await;
+        let file_with_dv = base_file.with_extension(DeletionVector::new(vec![0, 1]));
+
+        for eager_pruning in [true, false] {
+            let plan = ParquetQuadScanBuilder::new(
+                &ctx.state(),
+                QuadStorageEncoding::String,
+                url.clone(),
+                vec![FileGroup::new(vec![file_with_dv.clone()])],
+            )
+            .with_quad_pattern(QuadPattern::all_quads())
+            .with_pushdown_projection(PushdownProjection::No)
+            .with_eager_pruning(eager_pruning)
+            .build()
+            .await
+            .unwrap();
+
+            let batches = datafusion::physical_plan::collect(plan, ctx.task_ctx())
+                .await
+                .unwrap();
+            let total_rows: usize = batches.iter().map(RecordBatch::num_rows).sum();
+            assert_eq!(total_rows, 0);
+        }
     }
 }

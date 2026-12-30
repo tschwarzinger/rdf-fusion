@@ -1,6 +1,7 @@
 //! Pruning of the Parquet files of a sorted table (see [`SortedTablePruner`]).
 
 use crate::bytes_estimator::estimate_scan_statistics;
+use crate::deletion_vector::DeletionVector;
 use crate::pruning::cache::{EdgePageCache, EdgePageCacheKey};
 use crate::pruning::config::SortedPruningConfig;
 use crate::pruning::selection::{RowGroupEdges, SimpleFilter, SortedRowSelection};
@@ -152,12 +153,12 @@ impl<'a> SortedTablePruner<'a> {
             .refine_edge_pages_phase(&mut state, &file, &parquet_meta, &metrics_set)
             .await?;
 
-        Ok(self.finalize_pruned_file(
-            file,
-            &parquet_meta,
-            state.into_access_plan(),
-            proven,
-        ))
+        let mut access_plan = state.into_access_plan();
+        if let Some(deletion_vector) = file.extension::<DeletionVector>() {
+            deletion_vector.apply_to_access_plan(&parquet_meta, &mut access_plan);
+        }
+
+        Ok(self.finalize_pruned_file(file, &parquet_meta, access_plan, proven))
     }
 
     /// Prunes row groups using footer statistics (sorted prefix search + DataFusion fallback).
