@@ -635,7 +635,7 @@ async fn test_parquet_storage_detects_encoding_and_errors_on_mismatch() {
                 .await
                 .unwrap(),
         );
-        assert_eq!(storage.encoding().name(), encoding);
+        assert_eq!(storage.properties().encoding().name(), encoding);
         let rdf_context = env.rdf_fusion_context(storage);
         let (count, _) = run_query(&rdf_context, "SELECT * WHERE { ?s ?p ?o }").await;
         assert_eq!(count, NUM_TRIPLES);
@@ -646,7 +646,7 @@ async fn test_parquet_storage_detects_encoding_and_errors_on_mismatch() {
             .build(&state)
             .await
             .unwrap();
-        assert_eq!(storage.encoding().name(), encoding);
+        assert_eq!(storage.properties().encoding().name(), encoding);
 
         // Opening with a mismatched encoding fails.
         let err = ParquetQuadStorage::builder(output_url)

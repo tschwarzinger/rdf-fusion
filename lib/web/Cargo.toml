@@ -38,6 +38,7 @@ axum-test.workspace = true
 criterion.workspace = true
 insta.workspace = true
 serde_json.workspace = true
+url.workspace = true
 
 [lints]
 workspace = true

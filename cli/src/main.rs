@@ -63,10 +63,13 @@ pub async fn main() -> anyhow::Result<()> {
         Command::Serve {
             bind,
             cors,
+            read_only,
             union_default_graph,
         } => {
             let store = create_store(&args).await?;
-            commands::serve::serve(store, bind, false, *cors, *union_default_graph).await
+            let read_only = *read_only || store.is_read_only();
+            commands::serve::serve(store, bind, read_only, *cors, *union_default_graph)
+                .await
         }
         Command::Load { inputs } => {
             let location_str = resolve_location(&args.storage.location)?;

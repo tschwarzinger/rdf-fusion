@@ -20,9 +20,9 @@ use async_trait::async_trait;
 use datafusion::execution::SessionState;
 use rdf_fusion_common::{Dataset, GraphNameRef, NamedOrBlankNode, StorageError};
 use rdf_fusion_encoding::QuadStorageEncoding;
-use rdf_fusion_encoding::object_id::ObjectIdDictionary;
 use rdf_fusion_extensions::storage::{
     OptimizeMode, QuadStorage, QuadStorageSnapshot, QuadStorageTransaction,
+    RdfStorageProperties,
 };
 use std::collections::HashSet;
 use std::sync::{Arc, RwLock};
@@ -94,12 +94,8 @@ impl From<Dataset> for MemoryQuadStorage {
 
 #[async_trait]
 impl QuadStorage for MemoryQuadStorage {
-    fn encoding(&self) -> QuadStorageEncoding {
-        QuadStorageEncoding::PlainTerm
-    }
-
-    fn object_id_mapping(&self) -> Option<Arc<dyn ObjectIdDictionary>> {
-        None
+    fn properties(&self) -> RdfStorageProperties {
+        RdfStorageProperties::new(QuadStorageEncoding::PlainTerm)
     }
 
     async fn snapshot(&self) -> Result<Arc<dyn QuadStorageSnapshot>, StorageError> {

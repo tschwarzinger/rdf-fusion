@@ -257,7 +257,7 @@ pub async fn clear_all(storage: Arc<dyn QuadStorage>) -> Result<()> {
     let named_graphs_df = snapshot.named_graphs(&ctx.state()).await?;
     let schema = Arc::clone(&named_graphs_df.schema());
     let mut batches = collect(named_graphs_df, ctx.task_ctx()).await?;
-    let null_value = storage.encoding().create_null_scalar()?;
+    let null_value = storage.properties().encoding().create_null_scalar()?;
     batches.push(
         datafusion::arrow::record_batch::RecordBatch::try_new(
             schema,

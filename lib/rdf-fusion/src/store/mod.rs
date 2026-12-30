@@ -148,6 +148,11 @@ impl Store {
         &self.context
     }
 
+    /// Returns whether the underlying storage of this store is read-only.
+    pub fn is_read_only(&self) -> bool {
+        self.context.storage().properties().is_read_only()
+    }
+
     /// Executes a [SPARQL](https://www.w3.org/TR/sparql11-query/) query.
     ///
     /// Usage example:
@@ -709,7 +714,7 @@ impl Store {
     /// ```
     pub async fn named_graphs(&self) -> Result<Vec<NamedOrBlankNode>, StorageError> {
         let state = self.context.session_context().state();
-        let storage_encoding = self.context.storage().encoding();
+        let storage_properties = self.context.storage().properties();
         let named_graphs = self
             .context
             .storage()
@@ -726,7 +731,7 @@ impl Store {
             let record_batch =
                 record_batch.map_err(|e| StorageError::Other(Box::new(e)))?;
             let column = &record_batch.columns()[0];
-            let plain_term_array = match &storage_encoding {
+            let plain_term_array = match storage_properties.encoding() {
                 QuadStorageEncoding::PlainTerm => PLAIN_TERM_ENCODING
                     .try_new_array(Arc::clone(column))
                     .map_err(|e| StorageError::Other(Box::new(e)))?,
@@ -788,7 +793,8 @@ impl Store {
     ) -> Result<bool, StorageError> {
         let state = self.context.session_context().state();
         let graph_name = graph_name.into();
-        let storage_encoding = self.context.storage().encoding();
+        let storage_properties = self.context.storage().properties();
+        let storage_encoding = storage_properties.encoding();
         let scalar = storage_encoding.try_encode_term(graph_name.into()).await?;
 
         let scalar = match scalar {
@@ -902,7 +908,7 @@ impl Store {
         graph: &QuadStorageGraphTarget,
     ) -> Result<(), StorageError> {
         let storage = self.context.storage();
-        let storage_encoding = storage.encoding();
+        let storage_properties = storage.properties();
 
         let transaction = storage
             .begin_transaction(&self.context.session_context().state())
@@ -911,7 +917,7 @@ impl Store {
 
         let df = graph_target_to_plain_term_dataframe(
             self.context.session_context(),
-            &storage_encoding,
+            storage_properties.encoding(),
             snapshot.as_ref(),
             graph,
         )
@@ -950,7 +956,7 @@ impl Store {
         graph: &QuadStorageGraphTarget,
     ) -> Result<bool, StorageError> {
         let storage = self.context.storage();
-        let storage_encoding = storage.encoding();
+        let storage_properties = storage.properties();
 
         let transaction = storage
             .begin_transaction(&self.context.session_context().state())
@@ -959,7 +965,7 @@ impl Store {
 
         let df = graph_target_to_plain_term_dataframe(
             self.context.session_context(),
-            &storage_encoding,
+            storage_properties.encoding(),
             snapshot.as_ref(),
             graph,
         )

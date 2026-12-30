@@ -58,7 +58,9 @@ impl RdfFusionContext {
         storage: Arc<dyn QuadStorage>,
         typed_family_encoding: TypedFamilyEncodingRef,
     ) -> Self {
-        let object_id_encoding = storage.encoding().object_id_encoding().cloned();
+        let storage_properties = storage.properties();
+        let object_id_encoding =
+            storage_properties.encoding().object_id_encoding().cloned();
         let encodings = RdfFusionEncodings::new(
             Arc::clone(&PLAIN_TERM_ENCODING),
             typed_family_encoding,
@@ -72,7 +74,7 @@ impl RdfFusionContext {
         let context_view = RdfFusionContextView::new(
             Arc::clone(&registry),
             encodings.clone(),
-            storage.encoding(),
+            storage_properties.encoding().clone(),
         );
 
         let optimization_level = config
@@ -113,7 +115,7 @@ impl RdfFusionContext {
         RdfFusionContextView::new(
             Arc::clone(&self.functions),
             self.encodings.clone(),
-            self.storage.encoding(),
+            self.storage.properties().encoding().clone(),
         )
     }
 

@@ -5,11 +5,10 @@ use axum::http::StatusCode;
 use axum_test::TestServer;
 use datafusion::execution::SessionState;
 use rdf_fusion::common::StorageError;
-use rdf_fusion::encoding::QuadStorageEncoding;
-use rdf_fusion::encoding::object_id::ObjectIdDictionary;
 use rdf_fusion::execution::RdfFusionContextBuilder;
 use rdf_fusion::extensions::storage::{
     OptimizeMode, QuadStorage, QuadStorageSnapshot, QuadStorageTransaction,
+    RdfStorageProperties,
 };
 use rdf_fusion::storage::memory::MemoryQuadStorage;
 use rdf_fusion::store::Store;
@@ -43,12 +42,8 @@ impl RecordingQuadStorage {
 
 #[async_trait]
 impl QuadStorage for RecordingQuadStorage {
-    fn encoding(&self) -> QuadStorageEncoding {
-        self.inner.encoding()
-    }
-
-    fn object_id_mapping(&self) -> Option<Arc<dyn ObjectIdDictionary>> {
-        self.inner.object_id_mapping()
+    fn properties(&self) -> RdfStorageProperties {
+        self.inner.properties()
     }
 
     async fn snapshot(&self) -> Result<Arc<dyn QuadStorageSnapshot>, StorageError> {

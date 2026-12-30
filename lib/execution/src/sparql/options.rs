@@ -53,6 +53,8 @@ pub struct QueryOptions {
 /// Options for SPARQL update evaluation.
 #[derive(Clone, Default)]
 pub struct UpdateOptions {
+    /// The base IRI used to resolve relative IRIs in the update.
+    pub base_iri: Option<Iri<String>>,
     /// Overrides applied to the datasets of the update operations.
     pub dataset: DatasetOptions,
     /// The time used to evaluate `NOW()`. When `None`, the system clock is queried.

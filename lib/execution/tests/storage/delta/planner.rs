@@ -327,7 +327,7 @@ impl PlannerTestContext {
             );
 
         let node = QuadPatternNode::new(
-            context.storage().encoding(),
+            context.storage().properties().encoding().clone(),
             ActiveGraph::DefaultGraph,
             None,
             TriplePattern {

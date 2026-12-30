@@ -9,13 +9,13 @@ use datafusion::logical_expr::LogicalPlanBuilder;
 use datafusion::physical_plan::ExecutionPlan;
 use rdf_fusion::common::quads::{COL_GRAPH, COL_OBJECT, COL_PREDICATE, COL_SUBJECT};
 use rdf_fusion::common::{GraphName, NamedNode, Quad, QuadPattern, StorageError};
-use rdf_fusion::encoding::object_id::ObjectIdDictionary;
 use rdf_fusion::encoding::plain_term::{PlainTermArrayElementBuilder, PlainTermEncoding};
 use rdf_fusion::encoding::{EncodingArray, QuadStorageEncoding};
 use rdf_fusion::execution::RdfFusionContextBuilder;
 use rdf_fusion::execution::results::QueryResultsFormat;
 use rdf_fusion::extensions::storage::{
     OptimizeMode, QuadStorage, QuadStorageSnapshot, QuadStorageTransaction,
+    RdfStorageProperties,
 };
 use rdf_fusion::logical::quad_pattern::compute_quad_pattern_filters;
 use rdf_fusion::store::Store;
@@ -78,14 +78,9 @@ struct VecQuadStorage(Arc<HashSet<Quad>>);
 
 #[async_trait]
 impl QuadStorage for VecQuadStorage {
-    fn encoding(&self) -> QuadStorageEncoding {
-        // We use the plain term encoding for the quads.
-        QuadStorageEncoding::PlainTerm
-    }
-
-    fn object_id_mapping(&self) -> Option<Arc<dyn ObjectIdDictionary>> {
-        // We do not have an object ID mapping.
-        None
+    fn properties(&self) -> RdfStorageProperties {
+        // We use the plain term encoding for the quads and do not support writes.
+        RdfStorageProperties::new(QuadStorageEncoding::PlainTerm).with_read_only(true)
     }
 
     async fn snapshot(&self) -> Result<Arc<dyn QuadStorageSnapshot>, StorageError> {

@@ -81,7 +81,7 @@ pub async fn handle_optimize_post(
     State(state): State<AppState>,
     params: OptimizeParams,
 ) -> Result<Response, RdfFusionServerError> {
-    if state.read_only {
+    if state.is_read_only() {
         return Err(RdfFusionServerError::ReadOnly);
     }
 

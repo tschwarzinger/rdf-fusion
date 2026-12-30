@@ -5412,6 +5412,7 @@ dependencies = [
  "tokio-util",
  "tower-http 0.7.1",
  "tracing",
+ "url",
  "utoipa",
  "utoipa-axum",
  "utoipa-swagger-ui",

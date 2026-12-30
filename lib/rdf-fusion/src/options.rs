@@ -10,8 +10,9 @@ pub fn query_options_to_parser(query_options: &QueryOptions) -> ParserOptionsBui
         .with_now(query_options.now.unwrap_or_else(DateTime::now))
 }
 
-pub fn update_options_to_parser(query_options: &UpdateOptions) -> ParserOptionsBuilder {
+pub fn update_options_to_parser(update_options: &UpdateOptions) -> ParserOptionsBuilder {
     ParserOptionsBuilder::default()
-        .with_default_dataset(Some(query_options.dataset.as_query_dataset()))
-        .with_now(query_options.now.unwrap_or_else(DateTime::now))
+        .with_base_iri(update_options.base_iri.clone())
+        .with_default_dataset(Some(update_options.dataset.as_query_dataset()))
+        .with_now(update_options.now.unwrap_or_else(DateTime::now))
 }

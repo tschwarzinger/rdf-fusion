@@ -113,6 +113,7 @@ class Server:
         self.port = free_port()
         self.base_url = f"http://127.0.0.1:{self.port}"
         self.query_url = f"{self.base_url}/repositories/default/query"
+        self.update_url = f"{self.base_url}/repositories/default/update"
         self.data_url = f"{self.base_url}/repositories/default/data"
         self.optimize_url = f"{self.base_url}/repositories/default/optimize"
         self.log_file = tempfile.NamedTemporaryFile(prefix="rdf-fusion-serve-", suffix=".log")
@@ -179,6 +180,10 @@ class Server:
     def post_query(self, body: bytes, content_type: str, accept: str) -> tuple[int, str]:
         headers = {"Content-Type": content_type, "Accept": accept}
         return self.request(self.query_url, data=body, headers=headers)
+
+    def post_update(self, body: bytes, content_type: str) -> tuple[int, str]:
+        headers = {"Content-Type": content_type}
+        return self.request(self.update_url, data=body, headers=headers)
 
     def post_optimize(self, mode: str | None = None) -> tuple[int, str]:
         url = self.optimize_url
@@ -413,6 +418,49 @@ class ServeTests(TempDirTestCase):
     def test_serve_parquet(self):
         with Server(Storage.parquet(demo_data("spiderman.parquet"))) as server:
             self.smoke_test_endpoint(server)
+
+            # Parquet storage is read-only, so SPARQL updates must be forbidden.
+            status, body = server.post_update(
+                b"CLEAR ALL", "application/sparql-update"
+            )
+            self.assertEqual(status, 403, f"{body}\n{server.log()}")
+
+    def test_serve_update_delta(self):
+        with Server(Storage("delta-quads", "memory:///")) as server:
+            # Direct POST update
+            status, body = server.post_update(
+                b'INSERT DATA { <http://example.org/s> <http://example.org/p> "direct" }',
+                "application/sparql-update",
+            )
+            self.assertEqual(status, 204, f"{body}\n{server.log()}")
+
+            # URL-encoded form POST update
+            status, body = server.post_update(
+                urllib.parse.urlencode(
+                    {
+                        "update": 'INSERT DATA { <http://example.org/s> <http://example.org/p> "form" }'
+                    }
+                ).encode(),
+                "application/x-www-form-urlencoded",
+            )
+            self.assertEqual(status, 204, f"{body}\n{server.log()}")
+
+            # Verify updates are visible via /query
+            status, body = server.get_query(
+                "SELECT ?o WHERE { <http://example.org/s> <http://example.org/p> ?o } ORDER BY ?o",
+                "text/csv",
+            )
+            self.assertEqual(status, 200, f"{body}\n{server.log()}")
+            self.assertEqual(body.splitlines()[1:], ["direct", "form"])
+
+    def test_serve_read_only_forbids_update(self):
+        with Server(self.loaded_delta(), "--read-only") as server:
+            self.smoke_test_endpoint(server)
+
+            status, body = server.post_update(
+                b"CLEAR ALL", "application/sparql-update"
+            )
+            self.assertEqual(status, 403, f"{body}\n{server.log()}")
 
     @unittest.skipUnless(hasattr(signal, "SIGTERM") and os.name == "posix", "requires POSIX signals")
     def test_serve_stops_on_sigterm(self):

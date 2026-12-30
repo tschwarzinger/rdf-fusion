@@ -1,11 +1,13 @@
 use crate::AppState;
 use crate::error::RdfFusionServerError;
 use crate::openapi::QUERY_EXAMPLE;
+use crate::repositories::protocol::request_base_iri;
 use axum::RequestPartsExt;
-use axum::extract::FromRequestParts;
+use axum::extract::{FromRequestParts, OriginalUri};
 use axum::http::request::Parts;
 // In contrast to the extractor of `axum`, this one supports repeated parameters.
 use axum_extra::extract::Query;
+use rdf_fusion::common::Iri;
 use serde::Deserialize;
 use utoipa::IntoParams;
 
@@ -39,6 +41,7 @@ impl SparqlQueryParamsRaw {
     pub fn into_params(
         self,
         state: &AppState,
+        base_iri: Iri<String>,
     ) -> Result<SparqlQueryParams, RdfFusionServerError> {
         let has_dataset_params =
             !self.default_graph_uris.is_empty() || !self.named_graph_uris.is_empty();
@@ -55,7 +58,7 @@ impl SparqlQueryParamsRaw {
 
         Ok(SparqlQueryParams {
             query: self.query,
-            base_uri: "http://localhost:7878".to_owned(), // TODO
+            base_iri,
             default_graph_uris: self.default_graph_uris,
             named_graph_uris: self.named_graph_uris,
             default_graph_as_union,
@@ -66,7 +69,7 @@ impl SparqlQueryParamsRaw {
 #[derive(Debug, Clone)]
 pub struct SparqlQueryParams {
     pub query: Option<String>,
-    pub base_uri: String,
+    pub base_iri: Iri<String>,
     pub default_graph_uris: Vec<String>,
     pub named_graph_uris: Vec<String>,
     pub default_graph_as_union: bool,
@@ -83,6 +86,11 @@ impl FromRequestParts<AppState> for SparqlQueryParams {
             .extract::<Query<SparqlQueryParamsRaw>>()
             .await
             .map_err(|e| RdfFusionServerError::BadRequest(e.to_string()))?;
-        raw_params.into_params(state)
+        let OriginalUri(uri) = parts
+            .extract::<OriginalUri>()
+            .await
+            .expect("OriginalUri extraction is infallible");
+        let base_iri = request_base_iri(&parts.headers, &uri);
+        raw_params.into_params(state, base_iri)
     }
 }

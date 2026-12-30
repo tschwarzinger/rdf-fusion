@@ -71,7 +71,7 @@ pub enum OptimizeModeArg {
 
 #[derive(Subcommand, Debug, Clone)]
 pub enum Command {
-    /// Start RDF Fusion HTTP server in read-write mode
+    /// Start RDF Fusion HTTP server
     Serve {
         /// Host and port to listen to
         #[arg(short, long, default_value = "0.0.0.0:7878", value_hint = ValueHint::Hostname)]
@@ -79,6 +79,9 @@ pub enum Command {
         /// Allows cross-origin requests
         #[arg(long)]
         cors: bool,
+        /// Serve the store in read-only mode, disabling update and data upload endpoints
+        #[arg(long)]
+        read_only: bool,
         /// If the SPARQL queries should look for triples in all the dataset graphs by default
         /// (i.e., without `GRAPH` operations).
         ///

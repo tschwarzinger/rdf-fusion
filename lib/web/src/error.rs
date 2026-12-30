@@ -7,8 +7,12 @@ use axum::{
 pub enum RdfFusionServerError {
     #[error("Bad request: {0}")]
     BadRequest(String),
+    #[error("Method not allowed: {0}")]
+    MethodNotAllowed(String),
     #[error("Content Negotiation Failed: {0}")]
     ContentNegotiation(String),
+    #[error("Unsupported media type: {0}")]
+    UnsupportedMediaType(String),
     #[error("Server is read-only")]
     ReadOnly,
     #[error("Internal server error: {0}")]
@@ -19,8 +23,14 @@ impl IntoResponse for RdfFusionServerError {
     fn into_response(self) -> Response {
         let (status, message) = match self {
             RdfFusionServerError::BadRequest(msg) => (StatusCode::BAD_REQUEST, msg),
+            RdfFusionServerError::MethodNotAllowed(msg) => {
+                (StatusCode::METHOD_NOT_ALLOWED, msg)
+            }
             RdfFusionServerError::ContentNegotiation(msg) => {
                 (StatusCode::NOT_ACCEPTABLE, msg)
+            }
+            RdfFusionServerError::UnsupportedMediaType(msg) => {
+                (StatusCode::UNSUPPORTED_MEDIA_TYPE, msg)
             }
             RdfFusionServerError::ReadOnly => (
                 StatusCode::FORBIDDEN,

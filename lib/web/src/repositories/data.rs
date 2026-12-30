@@ -106,7 +106,7 @@ pub async fn handle_data_post(
     State(state): State<AppState>,
     body: Body,
 ) -> Result<Response, RdfFusionServerError> {
-    if state.read_only {
+    if state.is_read_only() {
         return Err(RdfFusionServerError::ReadOnly);
     }
 

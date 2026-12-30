@@ -28,9 +28,7 @@ use rdf_fusion_common::quads::{COL_GRAPH, COL_OBJECT, COL_PREDICATE, COL_SUBJECT
 use rdf_fusion_encoding::plain_term::PLAIN_TERM_ENCODING;
 use rdf_fusion_encoding::string::STRING_ENCODING;
 use rdf_fusion_encoding::{QuadStorageEncoding, TermEncoding};
-use rdf_fusion_extensions::storage::{
-    QuadStorage, QuadStorageSnapshot, QuadStorageTransaction,
-};
+use rdf_fusion_extensions::storage::{QuadStorageSnapshot, QuadStorageTransaction};
 use rdf_fusion_logical::encoding::object_id::EncodeAsObjectIdNode;
 use std::fmt::{Debug, Formatter};
 use std::sync::Arc;
@@ -349,9 +347,9 @@ impl DeltaQuadsStorageTransaction {
 
     fn encode_dataframe(&self, df: DataFrame) -> Result<DataFrame, StorageError> {
         let df_schema = df.schema();
-        let target_encoding = self.storage.encoding();
+        let target_encoding = self.storage.storage_encoding();
 
-        let is_encoded = df_schema.fields().iter().all(|f| match &target_encoding {
+        let is_encoded = df_schema.fields().iter().all(|f| match target_encoding {
             QuadStorageEncoding::ObjectId(encoding) => {
                 *f.data_type() == encoding.object_id_data_type().into()
             }

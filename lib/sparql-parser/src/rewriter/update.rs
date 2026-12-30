@@ -29,7 +29,8 @@ impl UpdateRewriter {
         let mut operations = Vec::new();
         let mut seen_blank_nodes = std::collections::HashMap::new();
 
-        let mut current_context_builder = RewriterContextBuilder::new();
+        let mut current_context_builder =
+            RewriterContextBuilder::new().with_now(config.now());
         if let Some(base) = &config.default_base_iri() {
             current_context_builder =
                 current_context_builder.with_base_iri((*base).clone());
@@ -399,6 +400,26 @@ impl UpdateOperationRewriter {
         with: Option<ast::Iri>,
         using: &[ast::GraphClause],
     ) -> Result<(RewriterContext, Option<GraphName>), SparqlParseError> {
+        let has_using = !using.is_empty();
+        // Per SPARQL 1.1 Protocol §2.2.3, protocol-specified dataset parameters
+        // (`using-graph-uri` / `using-named-graph-uri`) MUST NOT be combined with
+        // `WITH`, `USING`, or `USING NAMED` clauses in the update request.
+        let has_external_dataset = self
+            .rewriter_context
+            .dataset()
+            .available_named_graphs()
+            .is_some()
+            || self
+                .rewriter_context
+                .dataset()
+                .default_graph_graphs()
+                .is_some_and(|graphs| graphs != [GraphName::DefaultGraph]);
+        if has_external_dataset && (with.is_some() || has_using) {
+            return Err(SparqlParseError::new_without_span(
+                "WITH, USING, and USING NAMED clauses cannot be used when the dataset is specified externally",
+            ));
+        }
+
         let mut default = Vec::new();
         let mut named = Vec::new();
 
@@ -422,8 +443,6 @@ impl UpdateOperationRewriter {
                 }
             }
         }
-
-        let has_using = !using.is_empty();
 
         let active_graph = match with {
             Some(iri) => {

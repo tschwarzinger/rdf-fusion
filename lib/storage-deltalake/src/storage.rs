@@ -25,6 +25,7 @@ use rdf_fusion_encoding::string::STRING_ENCODING;
 use rdf_fusion_encoding::{QuadStorageEncoding, QuadStorageEncodingName, TermEncoding};
 use rdf_fusion_extensions::storage::{
     OptimizeMode, QuadStorage, QuadStorageSnapshot, QuadStorageTransaction,
+    RdfStorageProperties,
 };
 use rdf_fusion_storage::block_cache::BlockCache;
 use rdf_fusion_storage::quad_tables::QuadTableName;
@@ -384,14 +385,8 @@ impl DeltaQuadsStorage {
 
 #[async_trait]
 impl QuadStorage for DeltaQuadsStorage {
-    fn encoding(&self) -> QuadStorageEncoding {
-        self.storage_encoding.clone()
-    }
-
-    fn object_id_mapping(&self) -> Option<Arc<dyn ObjectIdDictionary>> {
-        self.storage_encoding
-            .object_id_encoding()
-            .map(|enc| Arc::clone(enc.mapping()))
+    fn properties(&self) -> RdfStorageProperties {
+        RdfStorageProperties::new(self.storage_encoding.clone())
     }
 
     async fn snapshot(&self) -> Result<Arc<dyn QuadStorageSnapshot>, StorageError> {

@@ -297,7 +297,7 @@ async fn create_graph_target_dataframe(
 
     graph_target_to_plain_term_dataframe(
         ctx.session_context(),
-        &ctx.storage().encoding(),
+        ctx.storage().properties().encoding(),
         snapshot.as_ref(),
         &graph.clone().into(),
     )

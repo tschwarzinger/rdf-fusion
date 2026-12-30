@@ -19,11 +19,11 @@ use object_store::{ObjectMeta, ObjectStoreExt};
 use rdf_fusion_common::config::ParquetStorageOptions;
 use rdf_fusion_common::quads::COL_SUBJECT;
 use rdf_fusion_common::{RdfSortOrder, StorageError, url_to_object_store_url};
-use rdf_fusion_encoding::object_id::ObjectIdDictionary;
 use rdf_fusion_encoding::plain_term::PLAIN_TERM_ENCODING;
 use rdf_fusion_encoding::{QuadStorageEncoding, QuadStorageEncodingName, TermEncoding};
 use rdf_fusion_extensions::storage::{
     OptimizeMode, QuadStorage, QuadStorageSnapshot, QuadStorageTransaction,
+    RdfStorageProperties,
 };
 use rdf_fusion_storage::block_cache::BlockCache;
 use std::fmt::{Debug, Formatter};
@@ -479,12 +479,8 @@ impl Debug for ParquetQuadStorage {
 
 #[async_trait]
 impl QuadStorage for ParquetQuadStorage {
-    fn encoding(&self) -> QuadStorageEncoding {
-        self.encoding.clone()
-    }
-
-    fn object_id_mapping(&self) -> Option<Arc<dyn ObjectIdDictionary>> {
-        None
+    fn properties(&self) -> RdfStorageProperties {
+        RdfStorageProperties::new(self.encoding.clone()).with_read_only(true)
     }
 
     async fn snapshot(&self) -> Result<Arc<dyn QuadStorageSnapshot>, StorageError> {

@@ -41,4 +41,7 @@ async fn test_openapi_spec_is_served() {
             .starts_with("application/json")
     );
     response.assert_text_contains("\"openapi\"");
+    response.assert_text_contains("\"/repositories/default/query\"");
+    response.assert_text_contains("\"/repositories/default/update\"");
+    response.assert_text_contains("\"/repositories/default/data\"");
 }

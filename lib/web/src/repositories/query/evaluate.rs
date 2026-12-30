@@ -1,10 +1,10 @@
 use crate::error::RdfFusionServerError;
+use crate::repositories::protocol::parse_graphs;
 use crate::repositories::query::HandleQueryResponse;
 use crate::repositories::query::results::serialize_query_result;
 use crate::repositories::sparql_query_params::SparqlQueryParams;
 use anyhow::anyhow;
 use oxrdfio::RdfFormat;
-use rdf_fusion::common::{IriParseError, NamedNode};
 use rdf_fusion::execution::results::QueryResultsFormat;
 use rdf_fusion::execution::sparql::{QueryEvaluationError, QueryOptions};
 use rdf_fusion::store::Store;
@@ -18,12 +18,7 @@ pub async fn evaluate_sparql_query(
     query_format: Result<QueryResultsFormat, RdfFusionServerError>,
 ) -> Result<HandleQueryResponse, RdfFusionServerError> {
     let mut options = QueryOptions {
-        base_iri: Some(
-            params
-                .base_uri
-                .parse::<rdf_fusion::common::Iri<String>>()
-                .map_err(|e| RdfFusionServerError::BadRequest(e.to_string()))?,
-        ),
+        base_iri: Some(params.base_iri.clone()),
         ..Default::default()
     };
 
@@ -50,14 +45,4 @@ pub async fn evaluate_sparql_query(
             e.downcast::<RdfFusionServerError>()
                 .unwrap_or_else(RdfFusionServerError::Internal)
         })
-}
-
-fn parse_graphs(uris: &[String]) -> Result<Vec<NamedNode>, RdfFusionServerError> {
-    uris.iter()
-        .map(|uri| {
-            NamedNode::new(uri).map_err(|e: IriParseError| {
-                RdfFusionServerError::BadRequest(e.to_string())
-            })
-        })
-        .collect()
 }

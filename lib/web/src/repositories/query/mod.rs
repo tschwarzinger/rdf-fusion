@@ -91,7 +91,7 @@ pub async fn handle_query_post(
             ));
         }
 
-        let params = form_params.into_params(&state)?;
+        let params = form_params.into_params(&state, query_params.base_iri)?;
         handle_query(&state, &params, rdf_format, query_format).await
     } else if content_type.starts_with("application/sparql-query") {
         // Spec: default-graph-uri and named-graph-uri come from the URL.

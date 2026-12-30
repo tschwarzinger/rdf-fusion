@@ -14,6 +14,7 @@ use std::sync::Arc;
 use tokio_util::bytes::Bytes;
 
 const QUERY_ENDPOINT: &str = "/repositories/default/query";
+const UPDATE_ENDPOINT: &str = "/repositories/default/update";
 
 pub struct W3CSparqlProtocolTest {
     pub id: String,
@@ -80,21 +81,30 @@ impl W3CSparqlProtocolTest {
         );
 
         for req in &self.test_data.protocol_requests {
-            execute_request(&server, req).await?;
+            execute_request(&server, &self.id, req).await?;
         }
 
         Ok(())
     }
 }
 
-async fn execute_request(server: &TestServer, req: &ProtocolRequest) -> Result<()> {
+async fn execute_request(
+    server: &TestServer,
+    test_id: &str,
+    req: &ProtocolRequest,
+) -> Result<()> {
     let suffix = req
         .absolute_path
         .strip_prefix("/sparql/")
         .with_context(|| {
             format!("Unexpected protocol test path: {}", req.absolute_path)
         })?;
-    let path = format!("{QUERY_ENDPOINT}{suffix}");
+    let endpoint = if is_update_request(test_id, req) {
+        UPDATE_ENDPOINT
+    } else {
+        QUERY_ENDPOINT
+    };
+    let path = format!("{endpoint}{suffix}");
 
     let method = Method::from_bytes(req.method.as_bytes())
         .with_context(|| format!("Invalid HTTP method: {}", req.method))?;
@@ -208,6 +218,49 @@ async fn execute_request(server: &TestServer, req: &ProtocolRequest) -> Result<(
     }
 
     Ok(())
+}
+
+fn is_update_request(test_id: &str, req: &ProtocolRequest) -> bool {
+    let content_type = req
+        .headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        .map(|(_, value)| value.to_ascii_lowercase());
+
+    if let Some(ct) = &content_type {
+        if ct.starts_with("application/sparql-query") {
+            return false;
+        }
+        if ct.starts_with("application/sparql-update") {
+            return true;
+        }
+    }
+
+    if let Some((_, query)) = req.absolute_path.split_once('?') {
+        if query.split('&').any(|pair| {
+            let key = pair.split('=').next().unwrap_or("");
+            matches!(key, "update" | "using-graph-uri" | "using-named-graph-uri")
+        }) {
+            return true;
+        }
+        if query.split('&').any(|pair| {
+            let key = pair.split('=').next().unwrap_or("");
+            matches!(key, "query" | "default-graph-uri" | "named-graph-uri")
+        }) {
+            return false;
+        }
+    }
+
+    if let Some(body) = &req.body {
+        if body.chars.starts_with("update=") {
+            return true;
+        }
+        if body.chars.starts_with("query=") {
+            return false;
+        }
+    }
+
+    test_id.contains("update")
 }
 
 fn encode_body(body: &ProtocolRequestBody) -> Result<Bytes> {
