@@ -86,6 +86,27 @@ pub async fn evaluate_query_with_snapshot(
     }
 }
 
+/// Plans a SPARQL query over a specific snapshot without executing it and returns its
+/// [`QueryExplanation`].
+pub async fn plan_query_with_snapshot(
+    ctx: &RdfFusionContext,
+    query: &RdfFusionQuery,
+    _options: QueryOptions,
+    snapshot: Arc<dyn QuadStorageSnapshot>,
+) -> Result<QueryExplanation, QueryEvaluationError> {
+    let session_state = QueryPlanningState {
+        state: ctx.session_context().state(),
+        planner: RdfFusionPlanner::new_with_snapshot(ctx.create_view(), snapshot),
+        object_id_encoding: ctx.encodings().object_id().cloned(),
+    };
+
+    Box::pin(plan_logical_plan(
+        session_state,
+        query.logical_plan().clone(),
+    ))
+    .await
+}
+
 /// The state that is required for planning and executing a single query.
 struct QueryPlanningState {
     /// The session state of the query. Like DataFusion's [`SessionContext`], each query uses a
@@ -99,17 +120,17 @@ struct QueryPlanningState {
     object_id_encoding: Option<ObjectIdEncodingRef>,
 }
 
-/// Plans and executes a LogicalPlan into a raw DataFusion [`SendableRecordBatchStream`].
-async fn logical_plan_to_record_batch_stream(
+/// Plans a [`LogicalPlan`] into an [`ExecutionPlan`](datafusion::physical_plan::ExecutionPlan)
+/// and returns its [`QueryExplanation`].
+async fn plan_logical_plan(
     planning_state: QueryPlanningState,
     logical_plan: LogicalPlan,
-) -> Result<(SendableRecordBatchStream, QueryExplanation), QueryEvaluationError> {
+) -> Result<QueryExplanation, QueryEvaluationError> {
     let QueryPlanningState {
         state,
         planner,
         object_id_encoding,
     } = planning_state;
-    let task = state.task_ctx();
 
     let planning_compute = Time::new();
     let handle = planning_compute.timer();
@@ -144,15 +165,24 @@ async fn logical_plan_to_record_batch_stream(
 
     let planning_compute_nanos =
         u64::try_from(planning_compute.value()).unwrap_or(u64::MAX);
-    let explanation = QueryExplanation {
+    Ok(QueryExplanation {
         planning_latency: planning_time_start.elapsed(),
         planning_compute: Duration::from_nanos(planning_compute_nanos),
         initial_logical_plan: logical_plan,
         optimized_logical_plan: optimized_plan,
-        execution_plan: Arc::clone(&physical_plan),
-    };
+        execution_plan: physical_plan,
+    })
+}
 
-    let batch_record_stream = execute_stream(physical_plan, task)?;
+/// Plans and executes a LogicalPlan into a raw DataFusion [`SendableRecordBatchStream`].
+async fn logical_plan_to_record_batch_stream(
+    planning_state: QueryPlanningState,
+    logical_plan: LogicalPlan,
+) -> Result<(SendableRecordBatchStream, QueryExplanation), QueryEvaluationError> {
+    let task = planning_state.state.task_ctx();
+    let explanation = plan_logical_plan(planning_state, logical_plan).await?;
+    let batch_record_stream =
+        execute_stream(Arc::clone(&explanation.execution_plan), task)?;
     Ok((batch_record_stream, explanation))
 }
 

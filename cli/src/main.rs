@@ -127,6 +127,14 @@ pub async fn main() -> anyhow::Result<()> {
             let store = create_store(&args).await?;
             commands::query::query(store, query.clone(), *explain, *analyze).await
         }
+        Command::Update {
+            update,
+            explain,
+            analyze,
+        } => {
+            let store = create_store(&args).await?;
+            commands::update::update(store, update.clone(), *explain, *analyze).await
+        }
         Command::Dump {
             output,
             format,

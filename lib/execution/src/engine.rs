@@ -2,9 +2,9 @@ use crate::planner::RdfFusionPlanner;
 use crate::results::QueryResults;
 use crate::sparql::QueryEvaluationError;
 use crate::sparql::{
-    QueryExplanation, QueryOptions, RdfFusionQuery, RdfFusionUpdate, UpdateOptions,
-    create_optimizer_rules, create_physical_optimizer_rules, evaluate_query,
-    evaluate_update,
+    QueryExplanation, QueryOptions, RdfFusionQuery, RdfFusionUpdate, UpdateExplanation,
+    UpdateOptions, create_optimizer_rules, create_physical_optimizer_rules,
+    evaluate_query, evaluate_update, explain_update,
 };
 use datafusion::dataframe::DataFrame;
 use datafusion::error::DataFusionError;
@@ -237,8 +237,17 @@ impl RdfFusionContext {
         &self,
         update: &RdfFusionUpdate,
         options: UpdateOptions,
-    ) -> Result<(), QueryEvaluationError> {
+    ) -> Result<UpdateExplanation, QueryEvaluationError> {
         Box::pin(evaluate_update(self, update, options)).await
+    }
+
+    /// Explains a SPARQL [`RdfFusionUpdate`] over the instance without executing it.
+    pub async fn explain_update(
+        &self,
+        update: &RdfFusionUpdate,
+        options: UpdateOptions,
+    ) -> Result<UpdateExplanation, QueryEvaluationError> {
+        Box::pin(explain_update(self, update, options)).await
     }
 }
 

@@ -387,6 +387,63 @@ class CommandTests(TempDirTestCase):
         )
         self.assertNotEqual(wrong_open.returncode, 0)
 
+    def test_update_delta(self):
+        storage = self.loaded_delta()
+
+        storage.run(
+            "update",
+            f'INSERT DATA {{ <{SPIDERMAN}> <http://xmlns.com/foaf/0.1/name> "Peter Parker" }}',
+        )
+        self.assertEqual(
+            storage.query_count(COUNT_ALL), SPIDERMAN_QUADS + PARIS_QUADS + 1
+        )
+        self.assertIn('"Peter Parker"', storage.run("query", SELECT_NAMES).stdout)
+
+        storage.run(
+            "update",
+            f'DELETE DATA {{ <{SPIDERMAN}> <http://xmlns.com/foaf/0.1/name> "Peter Parker" }}',
+        )
+        self.assertEqual(
+            storage.query_count(COUNT_ALL), SPIDERMAN_QUADS + PARIS_QUADS
+        )
+
+    def test_update_explain_analyze(self):
+        storage = self.loaded_delta()
+        update = (
+            f'DELETE {{ <{SPIDERMAN}> <http://xmlns.com/foaf/0.1/name> "Spiderman" }} '
+            f'INSERT {{ <{SPIDERMAN}> <http://xmlns.com/foaf/0.1/name> "Spider-Man" }} '
+            f'WHERE {{ <{SPIDERMAN}> <http://xmlns.com/foaf/0.1/name> "Spiderman" }}'
+        )
+
+        explain_stdout = storage.run("update", "--explain", update).stdout
+        self.assertIn("Execution Plan:", explain_stdout)
+        self.assertIn('"Spiderman"', storage.run("query", SELECT_NAMES).stdout)
+
+        analyze_stdout = storage.run("update", "--explain", "--analyze", update).stdout
+        self.assertIn("Execution Plan:", analyze_stdout)
+        self.assertIn("Execution Latency:", analyze_stdout)
+        self.assertIn('"Spider-Man"', storage.run("query", SELECT_NAMES).stdout)
+
+    def test_update_parquet_not_supported(self):
+        storage = Storage.parquet(demo_data("spiderman.parquet"))
+
+        result = storage.run(
+            "update",
+            "INSERT DATA { <http://example.org/s> <http://example.org/p> <http://example.org/o> }",
+            check=False,
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not supported", result.stderr)
+        self.assertIn("read-only", result.stderr)
+
+    def test_invalid_update_fails(self):
+        storage = self.loaded_delta()
+
+        result = storage.run("update", "INSERT DATA {", check=False)
+
+        self.assertNotEqual(result.returncode, 0)
+
 
 class ServeTests(TempDirTestCase):
     """Smoke tests the SPARQL endpoint of `rdf-fusion serve` over HTTP."""

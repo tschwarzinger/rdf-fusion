@@ -72,6 +72,9 @@ pub enum StorageError {
     /// Error related to data corruption.
     #[error(transparent)]
     Corruption(#[from] CorruptionError),
+    /// The storage does not support the requested operation (e.g., writing to a read-only storage).
+    #[error("{0}")]
+    UnsupportedOperation(String),
     #[error("{0}")]
     Other(#[source] Box<dyn Error + Send + Sync + 'static>),
 }
@@ -82,6 +85,9 @@ impl From<StorageError> for io::Error {
         match error {
             StorageError::Io(error) => error,
             StorageError::Corruption(error) => error.into(),
+            StorageError::UnsupportedOperation(msg) => {
+                Self::new(io::ErrorKind::Unsupported, msg)
+            }
             StorageError::Other(error) => Self::other(error),
         }
     }

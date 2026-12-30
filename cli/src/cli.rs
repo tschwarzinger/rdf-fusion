@@ -101,6 +101,18 @@ pub enum Command {
         #[arg(long, requires = "explain")]
         analyze: bool,
     },
+    /// Execute a SPARQL update against the database
+    Update {
+        /// The SPARQL update string to execute
+        update: String,
+        /// Print the update execution plan.
+        #[arg(long)]
+        explain: bool,
+        /// If provided, the update is executed and the plan includes execution metrics.
+        /// Only works in combination with --explain.
+        #[arg(long, requires = "explain")]
+        analyze: bool,
+    },
     /// Load RDF files into a Parquet or Delta Lake storage.
     Load {
         /// The input RDF file to load.

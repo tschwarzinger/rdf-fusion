@@ -64,7 +64,9 @@ use rdf_fusion_encoding::{
 };
 use rdf_fusion_execution::results::{QuadStream, QueryResults, QuerySolutionStream};
 use rdf_fusion_execution::sparql::QueryEvaluationError;
-use rdf_fusion_execution::sparql::{QueryExplanation, QueryOptions, UpdateOptions};
+use rdf_fusion_execution::sparql::{
+    QueryExplanation, QueryOptions, UpdateExplanation, UpdateOptions,
+};
 use rdf_fusion_execution::{RdfFusionContext, RdfFusionContextBuilder};
 use rdf_fusion_extensions::storage::{
     QuadStorageGraphTarget, graph_target_to_plain_term_dataframe,
@@ -451,10 +453,31 @@ impl Store {
         update: &str,
         options: UpdateOptions,
     ) -> Result<(), QueryEvaluationError> {
+        self.explain_update_opt(update, options, true)
+            .await
+            .map(|_| ())
+    }
+
+    /// Plans (and optionally executes) a [SPARQL 1.1 update](https://www.w3.org/TR/sparql11-update/)
+    /// with the given options and returns an [`UpdateExplanation`].
+    ///
+    /// When `analyze` is `false`, the update is planned without modifying the store.
+    /// When `analyze` is `true`, the update is executed and committed, and the returned
+    /// explanation includes execution metrics and latencies.
+    pub async fn explain_update_opt(
+        &self,
+        update: &str,
+        options: UpdateOptions,
+        analyze: bool,
+    ) -> Result<UpdateExplanation, QueryEvaluationError> {
         let parser_config = update_options_to_parser(&options).build();
         let update = parse_update(&self.context.create_view(), update, &parser_config)
             .map_err(|err| QueryEvaluationError::Parsing(Box::new(err)))?;
-        self.context.execute_update(&update, options).await
+        if analyze {
+            self.context.execute_update(&update, options).await
+        } else {
+            self.context.explain_update(&update, options).await
+        }
     }
 
     /// Loads a RDF file under into the store.

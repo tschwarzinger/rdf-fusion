@@ -497,7 +497,9 @@ impl QuadStorage for ParquetQuadStorage {
         &self,
         _state: &SessionState,
     ) -> Result<Box<dyn QuadStorageTransaction>, StorageError> {
-        Err(StorageError::Other("Parquet storage is read-only".into()))
+        Err(StorageError::UnsupportedOperation(
+            "Parquet storage is read-only and does not support updates".to_owned(),
+        ))
     }
 
     async fn optimize(

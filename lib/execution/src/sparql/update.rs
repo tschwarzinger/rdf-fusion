@@ -1,10 +1,14 @@
 use crate::RdfFusionContext;
 use crate::results::QueryResults;
 use crate::sparql::QueryEvaluationError;
-use crate::sparql::{QueryOptions, UpdateOptions, evaluate_query_with_snapshot};
+use crate::sparql::{
+    QueryOptions, UpdateExplanation, UpdateOperationExplanation, UpdateOptions,
+    evaluate_query_with_snapshot, plan_query_with_snapshot,
+};
 use datafusion::arrow::array::{
     Array, ArrayRef, RecordBatch, StringBuilder, StructArray,
 };
+use datafusion::common::instant::Instant;
 use datafusion::dataframe::DataFrame;
 use futures::{StreamExt, TryStreamExt};
 use oxrdfio::RdfParser;
@@ -30,16 +34,69 @@ use std::io;
 use std::sync::Arc;
 use tokio_util::io::StreamReader;
 
-/// Implements the SPARQL `UPDATE` query.
+/// Plans a SPARQL `UPDATE` without executing or committing any changes.
+pub async fn explain_update(
+    ctx: &RdfFusionContext,
+    update: &RdfFusionUpdate,
+    _options: UpdateOptions,
+) -> Result<UpdateExplanation, QueryEvaluationError> {
+    let state = ctx.session_context().state();
+    // Begin a transaction without committing it so read-only storages fail consistently.
+    let transaction = ctx.storage().begin_transaction(&state).await?;
+
+    let mut operations = Vec::with_capacity(update.operations().len());
+    for operation in update.operations() {
+        let query_explanation = match operation {
+            UpdateOperation::DeleteInsert { pattern, .. } => {
+                let query =
+                    RdfFusionQuery::new(pattern.clone(), QueryOutputType::Solutions);
+                let snapshot = transaction.snapshot().await?;
+                let explanation = plan_query_with_snapshot(
+                    ctx,
+                    &query,
+                    QueryOptions::default(),
+                    snapshot,
+                )
+                .await?;
+                Some(explanation)
+            }
+            UpdateOperation::InsertData { .. }
+            | UpdateOperation::DeleteData { .. }
+            | UpdateOperation::Load { .. }
+            | UpdateOperation::Clear { .. }
+            | UpdateOperation::Drop { .. }
+            | UpdateOperation::Create { .. } => None,
+        };
+
+        operations.push(UpdateOperationExplanation {
+            operation: operation.clone(),
+            query_explanation,
+            execution_latency: None,
+        });
+    }
+
+    Ok(UpdateExplanation {
+        operations,
+        commit_latency: None,
+        execution_latency: None,
+    })
+}
+
+/// Implements the SPARQL `UPDATE` query and returns its [`UpdateExplanation`].
 pub async fn evaluate_update(
     ctx: &RdfFusionContext,
     update: &RdfFusionUpdate,
     _options: UpdateOptions,
-) -> Result<(), QueryEvaluationError> {
+) -> Result<UpdateExplanation, QueryEvaluationError> {
+    let update_start = Instant::now();
     let state = ctx.session_context().state();
     let transaction = ctx.storage().begin_transaction(&state).await?;
+    let mut operations = Vec::with_capacity(update.operations().len());
 
     for operation in update.operations() {
+        let op_start = Instant::now();
+        let mut query_explanation = None;
+
         match operation {
             UpdateOperation::InsertData { quads } => {
                 // Each execution of `INSERT DATA` must produce fresh blank nodes so that repeated
@@ -61,13 +118,14 @@ pub async fn evaluate_update(
                 let query =
                     RdfFusionQuery::new(pattern.clone(), QueryOutputType::Solutions);
                 let snapshot = transaction.snapshot().await?;
-                let (results, _) = evaluate_query_with_snapshot(
+                let (results, explanation) = evaluate_query_with_snapshot(
                     ctx,
                     &query,
                     QueryOptions::default(),
                     snapshot,
                 )
                 .await?;
+                query_explanation = Some(explanation);
 
                 if let QueryResults::Solutions(mut solutions) = results {
                     let mut delete_substituter = QuadPatternSubstituter::new(
@@ -215,11 +273,23 @@ pub async fn evaluate_update(
                 }
             }
         }
+
+        operations.push(UpdateOperationExplanation {
+            operation: operation.clone(),
+            query_explanation,
+            execution_latency: Some(op_start.elapsed()),
+        });
     }
 
+    let commit_start = Instant::now();
     transaction.commit().await?;
+    let commit_latency = commit_start.elapsed();
 
-    Ok(())
+    Ok(UpdateExplanation {
+        operations,
+        commit_latency: Some(commit_latency),
+        execution_latency: Some(update_start.elapsed()),
+    })
 }
 
 /// Renames all blank nodes in a plain-term encoded quads [`RecordBatch`].
