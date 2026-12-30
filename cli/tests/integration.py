@@ -66,7 +66,7 @@ def run(args: list[str], check: bool = True) -> subprocess.CompletedProcess:
     result = subprocess.run(
         [str(BIN), *args],
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         timeout=COMMAND_TIMEOUT_S,
     )
     if check and result.returncode != 0:
@@ -116,7 +116,10 @@ class Server:
         self.update_url = f"{self.base_url}/repositories/default/update"
         self.data_url = f"{self.base_url}/repositories/default/data"
         self.optimize_url = f"{self.base_url}/repositories/default/optimize"
-        self.log_file = tempfile.NamedTemporaryFile(prefix="rdf-fusion-serve-", suffix=".log")
+        # Windows cannot open the file a second time (see `log`) if it is deleted automatically.
+        self.log_file = tempfile.NamedTemporaryFile(
+            prefix="rdf-fusion-serve-", suffix=".log", delete=False
+        )
         self.process = subprocess.Popen(
             [str(BIN), *storage.args("serve", "--bind", f"127.0.0.1:{self.port}", *args)],
             stdin=subprocess.DEVNULL,
@@ -139,6 +142,7 @@ class Server:
         self.process.kill()
         self.process.wait()
         self.log_file.close()
+        os.unlink(self.log_file.name)
 
     def wait_until_ready(self) -> None:
         deadline = time.monotonic() + SERVER_STARTUP_TIMEOUT_S
@@ -157,7 +161,7 @@ class Server:
         raise AssertionError(f"`rdf-fusion serve` did not become ready\n{self.log()}")
 
     def log(self) -> str:
-        return "--- server log ---\n" + Path(self.log_file.name).read_text(errors="replace")
+        return "--- server log ---\n" + Path(self.log_file.name).read_text(encoding="utf-8", errors="replace")
 
     def request(
         self,
@@ -255,7 +259,7 @@ class CommandTests(TempDirTestCase):
 
         storage.run("dump", str(dump), "--format", "nq", "--sort-by", "GSPO")
 
-        self.assertEqual(len(dump.read_text().splitlines()), SPIDERMAN_QUADS + PARIS_QUADS)
+        self.assertEqual(len(dump.read_text(encoding="utf-8").splitlines()), SPIDERMAN_QUADS + PARIS_QUADS)
         # Loading the dump into a new storage must yield the same data.
         other = Storage.delta(tempfile.mkdtemp(dir=self.dir))
         other.run("load", str(dump))
@@ -269,7 +273,7 @@ class CommandTests(TempDirTestCase):
             "dump", str(dump), "--graph", PARIS_GRAPH, "--triple-fallback", "ignore"
         )
 
-        self.assertEqual(len(dump.read_text().splitlines()), PARIS_QUADS)
+        self.assertEqual(len(dump.read_text(encoding="utf-8").splitlines()), PARIS_QUADS)
 
     def test_query_demo_parquet(self):
         storage = Storage.parquet(demo_data("spiderman.parquet"))

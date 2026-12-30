@@ -331,7 +331,11 @@ fn is_remote_location(location: &Url) -> bool {
 /// If the location is a URL (other than `file://`), it is returned as is.
 /// If the location is a local file path or a `file://` URL, it is resolved to an absolute `file://` URL.
 fn resolve_location(location: &str) -> anyhow::Result<String> {
-    let stripped = location.strip_prefix("file://").unwrap_or(location);
+    let stripped = match location.strip_prefix("file://") {
+        Some(path) if cfg!(windows) => strip_slash_before_drive(path),
+        Some(path) => path,
+        None => location,
+    };
     if location.contains("://") && !location.starts_with("file://") {
         Ok(location.to_owned())
     } else {
@@ -349,6 +353,15 @@ fn resolve_location(location: &str) -> anyhow::Result<String> {
             url.push('/');
         }
         Ok(url)
+    }
+}
+
+/// Removes the leading `/` of the path of a `file://` URL if it is followed by a Windows drive letter
+/// (e.g., `/C:/dataset` -> `C:/dataset`), as Windows would otherwise not treat the path as absolute.
+fn strip_slash_before_drive(path: &str) -> &str {
+    match path.as_bytes() {
+        [b'/', drive, b':', ..] if drive.is_ascii_alphabetic() => &path[1..],
+        _ => path,
     }
 }
 
@@ -600,6 +613,23 @@ mod tests {
         assert_eq!(
             resolve_location("s3a://bucket/dataset/").unwrap(),
             "s3a://bucket/dataset/"
+        );
+    }
+
+    #[test]
+    fn strip_slash_before_drive_only_changes_drive_paths() {
+        assert_eq!(strip_slash_before_drive("/C:/dataset/"), "C:/dataset/");
+        assert_eq!(strip_slash_before_drive("C:/dataset/"), "C:/dataset/");
+        assert_eq!(strip_slash_before_drive("/tmp/dataset/"), "/tmp/dataset/");
+        assert_eq!(strip_slash_before_drive("/"), "/");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resolve_location_supports_file_urls_with_drive() {
+        assert_eq!(
+            resolve_location("file:///C:/dataset/").unwrap(),
+            "file:///C:/dataset/"
         );
     }
 

@@ -44,6 +44,7 @@ runs:
         targets: ${{ inputs.targets }}
 
     - name: Rust Cache
+      if: inputs.cache == 'true'
       uses: https://github.com/Swatinem/rust-cache@v2
       with:
         cache-on-failure: "true"

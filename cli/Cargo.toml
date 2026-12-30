@@ -43,6 +43,10 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 url.workspace = true
 
+# With CMake, snmalloc uses a function that only exists in glibc to clean up threads.
+[target.'cfg(target_env = "musl")'.dependencies]
+snmalloc-rs = { workspace = true, features = ["build_cc"] }
+
 [build-dependencies]
 clap = { workspace = true, features = ["derive"] }
 clap_complete.workspace = true
